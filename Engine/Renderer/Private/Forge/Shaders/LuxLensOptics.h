@@ -64,7 +64,9 @@ float3 LensGhosts(float2 uv) {
             const float2 stepUv = .009f * aspect * float2(cos(theta), sin(theta));
             for (int tap = 1; tap <= 3; ++tap) {
                 const float2 d = float(tap * tap) * stepUv;
-                spikes += (FlareSource(uv + d) + FlareSource(uv - d)) / float(tap * tap);
+                const float3 forward = FlareSource(uv + d);
+                const float3 backward = FlareSource(uv - d);
+                spikes += (forward + backward) / float(tap * tap);
             }
         }
         ghosts += spikes * (.018f / float(axes));

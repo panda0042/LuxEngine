@@ -83,7 +83,8 @@ TemporalOutput PS_MAIN(FullscreenOutput In)
     // screen edges, fall back to a renormalized footprint containing only matching samples.
     const int2 base = int2(floor(previous));
     const float2 f = previous - float2(base);
-    const float4 wx = TemporalCubicWeights(f.x), wy = TemporalCubicWeights(f.y);
+    const float4 wx = TemporalCubicWeights(f.x);
+    const float4 wy = TemporalCubicWeights(f.y);
     const float epsilon = water ? max(0.023f, expectedDepth * 0.006f) : max(0.045f, expectedDepth * 0.012f);
     float3 cubic = float3(0, 0, 0), bilinear = float3(0, 0, 0);
     float confidence = 0.0f;

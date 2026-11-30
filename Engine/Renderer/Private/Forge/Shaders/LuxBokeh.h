@@ -67,7 +67,8 @@ float3 ApplyLens(int2 pixel, int2 upper, float4 center, float focus) {
             const float sz = EyeDepth(int2(round(p)));
             if (sz >= z - nearBias)
                 continue;
-            const float nearRadius = -BlurRadius(sz, focus);
+            const float signedRadius = BlurRadius(sz, focus);
+            const float nearRadius = -signedRadius;
             // Radial sample position in normalized aperture space, also valid for a polygon.
             const float needed = sqrt((float(i) + 0.5f) / 12.0f) * maxRadius;
             const float w = smoothstep(needed - 0.5f, needed + 0.5f, nearRadius);

@@ -1000,7 +1000,10 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
             }
             if (RayEffect(LUX_RAY_DENOISE))
                 denoisedSpec = gRestirLighting[receiver + 4u];
-            if (RayEffect(LUX_RESTIR_GI) || (RayEffect(LUX_RAY_DENOISE) && RayEffect(8u)))
+            const bool restirIndirect = RayEffect(LUX_RESTIR_GI);
+            const bool rayDenoiser = RayEffect(LUX_RAY_DENOISE);
+            const bool diffuseIndirect = RayEffect(8u);
+            if (restirIndirect || (rayDenoiser && diffuseIndirect))
                 restirGI = gRestirLighting[receiver + 3u];
         }
     }
