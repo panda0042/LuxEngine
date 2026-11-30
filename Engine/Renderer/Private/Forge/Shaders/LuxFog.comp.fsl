@@ -8,11 +8,13 @@
 #include "LuxFogSampling.h"
 #include "LuxVirtualShadow.h"
 
+#include "LuxLightAttenuation.h"
+
 float FogShadow(float3 position) {
 #if defined(LUX_FOG_RAY)
     const float3 towardSun = gFog.lightDirection.xyz;
-    return RayOccluded(position + towardSun * 0.002f, towardSun, gFog.shadowOptions.w) ? 0.0f
-                                                                                      : 1.0f;
+    return RaySunVisibility(position + towardSun * 0.002f, towardSun, gFog.shadowOptions.w,
+                            gFog.sunShape.x);
 #else
     if (gFog.shadowOptions.x < 0.5f)
         return 1.0f;
@@ -80,13 +82,20 @@ float MediumExtinction(float3 position) {
 float3 FogPointLights(float3 position, float3 viewRay, float g) {
     float3 radiance = float3(0.0f,0.0f,0.0f);
     for (uint i=0u; i<uint(gFog.noiseOrigin.w); ++i) {
+        const float4 color = gFog.pointRadiance[i];
+        if (color.w <= 0.0f) continue;
         const float4 source = gFog.pointPosition[i];
         const float3 delta = source.xyz - position;
         const float distance = length(delta);
         if (distance >= source.w) continue;
-        const float falloff = 1.0f - distance/max(source.w,.0001f);
-        const float4 color = gFog.pointRadiance[i];
-        radiance += color.rgb * color.w * falloff * falloff *
+        const float attenuation = LocalLightAttenuation(delta, source.w,
+                    gFog.pointDirectionOuter[i], gFog.pointPhotometry[i]);
+        if (attenuation <= 0.0f) continue;
+#if defined(LUX_FOG_RAY)
+        if (distance > 0.008f && RayOccluded(position, delta / distance, distance - 0.004f))
+            continue;
+#endif
+        radiance += color.rgb * color.w * attenuation *
                     FogPhase(dot(viewRay, delta/max(distance,.0001f)), g);
     }
     return radiance;

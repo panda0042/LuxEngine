@@ -8,6 +8,7 @@ DECL_BUFFER(Persistent, Buffer(float4), gRayTriangles)
 DECL_TEXTURE(Persistent, TexCube(float4), gRestirEnvironment)
 DECL_TEXTURE(Persistent, Tex2D(float4), gRaySkyGloss)
 DECL_TEXTURE(Persistent, Tex2D(float4), gRaySkySH)
+DECL_TEXTURE(Persistent, Tex2D(float4), gRestirCloud)
 DECL_RWBUFFER(Persistent, RWBuffer(float4), gRestirCandidates)
 #else
 DECL_BUFFER(Persistent, Buffer(float4), gRestirCandidates)

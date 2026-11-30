@@ -260,7 +260,12 @@ Buffer* DispatchRestir(LuxForgeDevice* device, const LuxForgeScene& scene, uint3
     const bool dynamicSky = scene.skyLighting[0] > .5f;
     auto* gloss = dynamicSky ? device->skyCache.stages[2].output.target->pTexture : fallback;
     auto* harmonics = dynamicSky ? device->skyCache.stages[1].output.target->pTexture : fallback;
-    DescriptorData init[9] = {};
+    auto* clouds = scene.skyLighting[1] > 0.f
+                       ? device->skyCache.stages[3].output.target->pTexture
+                       : fallback;
+    DescriptorData init[10] = {};
+    init[9].mIndex = SRT_RES_IDX(LuxRestirInitSrt, Persistent, gRestirCloud);
+    init[9].ppTextures = &clouds;
     init[7].mIndex = SRT_RES_IDX(LuxRestirInitSrt, Persistent, gRaySkyGloss);
     init[7].ppTextures = &gloss;
     init[8].mIndex = SRT_RES_IDX(LuxRestirInitSrt, Persistent, gRaySkySH);

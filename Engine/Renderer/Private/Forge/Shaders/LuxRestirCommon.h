@@ -1,6 +1,8 @@
 #ifndef LUX_RESTIR_COMMON_H
 #define LUX_RESTIR_COMMON_H
 
+#include "LuxLightAttenuation.h"
+
 #include "LuxRestirGrid.h"
 
 uint RestirHash(uint value) {
@@ -20,10 +22,10 @@ float3 RestirPointContribution(uint index, float3 position, float3 base, float m
     const float4 source = gLights.pointPositionRadius[index];
     const float4 color = gLights.pointColorIntensity[index];
     const float3 delta = source.xyz - position;
-    const float distance = length(delta);
-    const float falloff = saturate(1.0f - distance / max(source.w, 1e-5f));
+    const float attenuation = LocalLightAttenuation(delta, source.w,
+                    gLights.pointDirectionOuter[index], gLights.pointPhotometry[index]);
     return Brdf(base, metallic, roughness, normal, view, SafeDirection(delta, normal)) * color.rgb *
-           max(color.w, 0.0f) * falloff * falloff;
+           max(color.w, 0.0f) * attenuation;
 }
 
 #endif

@@ -144,6 +144,10 @@ struct GpuPointLight {
     float radius = 0.0f;
     Vec3 color;
     float intensity = 0.0f;
+    Vec3 direction{};
+    float outerConeCos = -1.f;
+    float innerConeCos = 1.f;
+    bool inverseSquare = false;
 };
 
 struct GpuLighting {

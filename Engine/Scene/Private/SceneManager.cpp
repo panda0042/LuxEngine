@@ -184,6 +184,7 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
         render.sun.direction = newRender.sun.direction;
     inheritVec3(render.sun.color, oldRender.sun.color, newRender.sun.color);
     inherit(render.sun.intensity, oldRender.sun.intensity, newRender.sun.intensity);
+    inherit(render.localLights, oldRender.localLights, newRender.localLights);
     inheritVec3(render.environmentColor, oldRender.environmentColor, newRender.environmentColor);
     inherit(render.environmentIntensity, oldRender.environmentIntensity,
             newRender.environmentIntensity);

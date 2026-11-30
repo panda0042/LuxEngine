@@ -220,7 +220,7 @@ struct LuxForgeDevice {
     };
 
     static constexpr uint32_t kMaxLightBlocks = 256; // SetLighting calls per frame
-    static constexpr uint32_t kLightStride = 768;    // 576-byte block, CBV aligned
+    static constexpr uint32_t kLightStride = 1280;   // 1088-byte block, CBV aligned
 
     struct PendingTexture {
         uint64_t frame;
@@ -442,7 +442,7 @@ static_assert(std::is_standard_layout_v<LuxSceneData> &&
 static_assert(offsetof(LuxSceneData, shadowMatrix) == 96);
 static_assert(offsetof(LuxSceneData, rayOptions) == 192);
 static_assert(offsetof(LuxSceneData, virtualShadowPages) == 224);
-static_assert(sizeof(LuxSceneData) == 464 && sizeof(LuxSceneData) <= LuxForgeDevice::kSceneStride);
+static_assert(sizeof(LuxSceneData) == 480 && sizeof(LuxSceneData) <= LuxForgeDevice::kSceneStride);
 
 #if defined(DIRECT3D12)
 constexpr DescriptorType UniformBufferDescriptor = DESCRIPTOR_TYPE_UNDEFINED;
@@ -2315,9 +2315,8 @@ int SetLighting(LuxForgeDevice* device, const LuxForgeLighting* lighting) {
     float* out = reinterpret_cast<float*>(
         static_cast<uint8_t*>(device->lightBuffers[device->frameSlot]->pCpuMappedAddress) +
         static_cast<size_t>(block) * LuxForgeDevice::kLightStride);
-    std::memset(out, 0, 576);
-    // LuxLights layout: direction, colorIntensity, count (uint4), camera, positions[16],
-    // colours[16].
+    // LuxLights has four fixed vec4s and four arrays of sixteen vec4s.
+    std::memset(out, 0, sizeof(float[4]) * (4 + 16 * 4));
     float dx = lighting->direction[0], dy = lighting->direction[1], dz = lighting->direction[2];
     const float length = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (length > 0)
@@ -2338,6 +2337,8 @@ int SetLighting(LuxForgeDevice* device, const LuxForgeLighting* lighting) {
         position[3] = p.radius;
         colour[0] = p.color[0], colour[1] = p.color[1], colour[2] = p.color[2],
         colour[3] = p.intensity;
+        std::copy_n(p.directionOuter, 4, out + 144 + i * 4);
+        std::copy_n(p.photometry, 4, out + 208 + i * 4);
     }
     device->currentLight = block;
     return 1;
@@ -3382,6 +3383,7 @@ uint8_t* WriteSceneConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
     std::memcpy(constants.shadowMatrix, scene.shadowMatrix, sizeof constants.shadowMatrix);
     const auto* m = scene.shadowMatrix;
     constants.shadowMetrics[3] = static_cast<float>(scene.postDebugView);
+    constants.sunShape[0] = scene.shadowLightAngularRadius;
     const float density = std::hypot(m[0], m[4], m[8]);
     if (density > 0 && scene.shadowResolution) {
         constants.shadowMetrics[0] = 2.f / (density * scene.shadowResolution);

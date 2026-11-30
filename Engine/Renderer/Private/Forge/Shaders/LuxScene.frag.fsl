@@ -1,5 +1,7 @@
 #include "LuxSceneResources.h"
 
+#include "LuxLightAttenuation.h"
+
 STRUCT(MeshOutput)
 {
     DATA(float4, position, SV_Position);
@@ -682,13 +684,19 @@ float4 PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
             const float4 source = gLights.pointPositionRadius[i];
             const float4 sourceColor = gLights.pointColorIntensity[i];
             const float3 delta = source.xyz - In.world;
-            const float distance = length(delta);
-            const float falloff = saturate(1.0f - distance / max(source.w, 1e-5f));
+            const float attenuation = LocalLightAttenuation(delta, source.w,
+                    gLights.pointDirectionOuter[i], gLights.pointPhotometry[i]);
+            if (attenuation <= 0.0f || sourceColor.w <= 0.0f)
+                continue;
+#ifdef LUX_RAY_QUERY
+            if (RayEffect(1u) && LocalLightOccluded(In.world, normal, source.xyz))
+                continue;
+#endif
             const float3 l = SafeDirection(delta, normal);
             float3 response = PrincipledLighting(color.rgb, metal, rough, normal, v, l, surfaceTangent, coatNormal, thickness, geometric, skinFraction);
             if (scattering)
                 response += SubsurfaceDiffuse(color.rgb, metal, normal, l, curvature, thickness) * skinFraction;
-            result += response * sourceColor.rgb * max(sourceColor.w, 0.0f) * falloff * falloff;
+            result += response * sourceColor.rgb * max(sourceColor.w, 0.0f) * attenuation;
         }
     const float materialAO = (maps & 8u) != 0u ? lerp(1.0f, SampleMaterial(gOcclusionTexture, materialUV).r, gDraw.materialOptions.y) : 1.0f;
     if (debug == LUX_DEBUG_MATERIAL_AO)

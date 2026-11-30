@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-#define LUX_FORGE_API_VERSION 25u
+#define LUX_FORGE_API_VERSION 26u
 #define LUX_FORGE_SAMPLING_UNLIT 8u
 #define LUX_FORGE_NORMAL_VARIANCE 32u
 #define LUX_FORGE_LAYER_NORMAL_VARIANCE 64u
@@ -117,6 +117,8 @@ typedef struct LuxForgePointLight {
     float radius;
     float color[3];
     float intensity;
+    float directionOuter[4];
+    float photometry[4];
 } LuxForgePointLight;
 
 typedef struct LuxForgeLighting {

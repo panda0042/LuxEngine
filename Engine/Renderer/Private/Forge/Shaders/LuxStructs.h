@@ -50,6 +50,8 @@ STRUCT(LuxLights) {
     DATA(float4, camera, None);
     DATA(float4, pointPositionRadius[16], None);
     DATA(float4, pointColorIntensity[16], None);
+    DATA(float4, pointDirectionOuter[16], None);
+    DATA(float4, pointPhotometry[16], None);
 };
 
 // Constants of one HDR scene pass (Shaders/Scene3D.hlsli SceneData; filled by LuxForge.cpp).
@@ -76,6 +78,7 @@ STRUCT(LuxSceneData) {
     DATA(float4, solarSource, None);
     DATA(float4, shadowCascades[4], None);
     DATA(float4, shadowMetrics, None);
+    DATA(float4, sunShape, None); // x: angular radius in radians for ray shadows
 };
 
 #endif

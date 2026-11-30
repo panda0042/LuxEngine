@@ -1,3 +1,4 @@
+#include <LuxEngine/Environment/Atmosphere.hpp>
 #include "Forge/LuxForgeApi.h"
 #include "LuxVirtualShadowPages.hpp"
 #include "RHI/RenderBackend.hpp"
@@ -9,6 +10,7 @@
 #include <LuxEngine/Renderer/Renderer3D/Renderer3D.hpp>
 #include <LuxEngine/Renderer/Water/OceanSpectrum.hpp>
 #include <algorithm>
+#include <numbers>
 #include <array>
 #include <bit>
 #include <cfloat>
@@ -58,7 +60,6 @@ float AlphaMaskCutoff(const Material3D& material) {
 
 constexpr size_t MaxSceneSubmissions = 65536;
 constexpr size_t MaxShadowOnlySubmissions = 16384;
-constexpr size_t MaxPointLights = 16;
 
 void ExtendBounds(Vec3& minimum, Vec3& maximum, const Vec3& position) {
     minimum = {std::min(minimum.x, position.x), std::min(minimum.y, position.y),
@@ -618,25 +619,49 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
         impl_->modern->ClearDraws();
     impl_->lastError.clear();
 
-    if (points.size() > MaxPointLights)
-        Log::Warn("Renderer3D uses the first " + std::to_string(MaxPointLights) + " of " +
-                  std::to_string(points.size()) + " point lights");
+    const auto frameLightCount = std::min(points.size(), MaxSceneLocalLights);
+    const auto count = frameLightCount +
+                       std::min(settings.localLights.size(), MaxSceneLocalLights - frameLightCount);
+    if (points.size() > frameLightCount || count - frameLightCount < settings.localLights.size())
+        Log::Warn("Renderer3D local light limit reached");
     if (impl_->LockValidState()) {
         const auto finite = [](Vec3 v) {
             return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
         };
-        std::array<GpuPointLight, MaxPointLights> gpuPoints{};
-        const auto count = std::min(points.size(), MaxPointLights);
+        std::array<GpuPointLight, MaxSceneLocalLights> gpuPoints{};
         for (size_t i = 0; i < count; ++i) {
-            const auto& p = points[i];
+            const auto& p = i < frameLightCount ? points[i] : settings.localLights[i - frameLightCount];
             gpuPoints[i] = {finite(p.position) ? p.position : Vec3{},
                             std::isfinite(p.radius) ? std::max(0.f, p.radius) : 0.f,
                             finite(p.color) ? p.color : Vec3{},
                             std::isfinite(p.intensity) ? std::max(0.f, p.intensity) : 0.f};
+            auto& light = gpuPoints[i];
+            light.inverseSquare = p.units == LocalLightUnits::Candela;
+            if (light.inverseSquare)
+                light.intensity /= settings.physicalCamera.luminanceScale;
+            const double directionLength = std::sqrt(p.direction.Dot(p.direction));
+            if (std::isfinite(directionLength) && directionLength > 1e-8 &&
+                std::isfinite(p.outerConeDegrees) && p.outerConeDegrees > 0.f) {
+                const float outer = std::min(p.outerConeDegrees, 90.f);
+                const float inner = std::isfinite(p.innerConeDegrees)
+                                        ? std::clamp(p.innerConeDegrees, 0.f, outer) : 0.f;
+                constexpr float radians = std::numbers::pi_v<float> / 180.f;
+                light.direction = p.direction * (1. / directionLength);
+                light.outerConeCos = std::cos(outer * radians);
+                light.innerConeCos = std::cos(inner * radians);
+            }
         }
-        impl_->device->SetLighting({settings.sun.direction, settings.sun.color,
-                                    settings.sun.intensity, std::span(gpuPoints.data(), count),
-                                    camera.GetPosition(), true});
+        DirectionalLight sun = settings.sun;
+        if (settings.dynamicAtmosphere && settings.atmosphereSolarIrradiance > 0) {
+            const auto transmission = AtmosphereSolarTransmittance(
+                sun.direction * -1., std::clamp(camera.GetPosition().y, 2., 99000.),
+                settings.aerosolDensity);
+            sun.color = {sun.color.x * transmission.x, sun.color.y * transmission.y,
+                         sun.color.z * transmission.z};
+            sun.intensity = settings.atmosphereSolarIrradiance;
+        }
+        impl_->device->SetLighting({sun.direction, sun.color, sun.intensity,
+                                    std::span(gpuPoints.data(), count), camera.GetPosition(), true});
     }
     impl_->stats = {};
     impl_->submittedVertices.clear();

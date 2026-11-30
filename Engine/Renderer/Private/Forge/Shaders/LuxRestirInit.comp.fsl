@@ -7,6 +7,9 @@
 #include "LuxSkyLighting.h"
 #undef LUX_SKY_GLOSS
 #undef LUX_SKY_SH
+#define LUX_CLOUD_TEXTURE gRestirCloud
+#include "LuxCloudVisibility.h"
+#undef LUX_CLOUD_TEXTURE
 
 float3 RestirSky(float3 direction, float mip) {
     if (gScene.skyLighting.x > .5f) return SkySpecularLighting(direction,mip/7.0f) * gScene.environment.w;
@@ -40,9 +43,12 @@ float3 RestirSecondaryLighting(RestirSurface surface, float limit, bool addSky) 
     const float3 sunDirection = -gLights.direction.xyz;
     const float sunCosine = saturate(dot(surface.normal, sunDirection));
     const float3 origin = surface.position + surface.normal * 0.004f;
-    if (sunCosine > 0.0f && gLights.colorIntensity.w > 0.0f &&
-        !RayOccluded(origin, sunDirection, limit))
+    if (sunCosine > 0.0f && gLights.colorIntensity.w > 0.0f)
         irradiance += sunCosine * gLights.colorIntensity.rgb * gLights.colorIntensity.w *
+                      RaySunVisibility(origin, sunDirection, limit, gScene.sunShape.x) *
+                      CloudShadowTransmittance(surface.position, sunDirection,
+                                               gScene.skyLighting.y, gScene.atmosphere.z,
+                                               gScene.atmosphere.w) *
                       (1.0f / 3.141592653589793f);
 
     const uint count = min(gLights.count.x, 16u);
@@ -51,12 +57,13 @@ float3 RestirSecondaryLighting(RestirSurface surface, float limit, bool addSky) 
         const float4 color = gLights.pointColorIntensity[i];
         const float3 delta = light.xyz - surface.position;
         const float range = length(delta);
-        const float falloff = saturate(1.0f - range / max(light.w, 1e-5f));
+        const float attenuation = LocalLightAttenuation(delta, light.w,
+                    gLights.pointDirectionOuter[i], gLights.pointPhotometry[i]);
         const float3 direction = SafeDirection(delta, surface.normal);
         const float cosine = saturate(dot(surface.normal, direction));
-        if (falloff > 0.0f && cosine > 0.0f && color.w > 0.0f &&
+        if (attenuation > 0.0f && cosine > 0.0f && color.w > 0.0f &&
             (range < 0.01f || !RayOccluded(origin, direction, max(range - 0.006f, 0.0011f))))
-            irradiance += color.rgb * color.w * falloff * falloff * cosine *
+            irradiance += color.rgb * color.w * attenuation * cosine *
                           (1.0f / 3.141592653589793f);
     }
     return diffuse * irradiance;

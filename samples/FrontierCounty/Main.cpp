@@ -1,3 +1,4 @@
+#include <LuxEngine/Environment/Atmosphere.hpp>
 #include "Characters.hpp"
 #include "Game.hpp"
 #include "PropModels.hpp"
@@ -23,7 +24,6 @@
 namespace Frontier {
 namespace {
 using namespace LuxEngine;
-constexpr double Tau = 2 * std::numbers::pi;
 constexpr unsigned WorldSeed = 4805;
 constexpr unsigned TreeCandidates = 1024;
 constexpr int StreamRadius = 2;
@@ -294,26 +294,19 @@ void FrontierApp::OnUpdate(double dt) {
 }
 
 void FrontierApp::UpdateLight() {
-    const double angle = Tau * (game_.Hour() - 6) / 24;
-    const double height = std::sin(angle);
-    const double daylight = std::clamp(height * 4 + .12, 0., 1.);
-    const double dusk = std::max(0., 1 - 4 * std::abs(height)) * daylight;
+    // A mid-latitude autumn day. Shift the local clock to UTC before evaluating the Sun.
+    const double utc = game_.Hour() + 7.;
+    const Vec3 sun = SolarDirection({45., -105., utc >= 24. ? 265u : 264u, std::fmod(utc, 24.)});
+    const double daylight = std::clamp(sun.y * 4 + .12, 0., 1.);
+    const double dusk = std::max(0., 1 - 4 * std::abs(sun.y)) * daylight;
     const float clouds = game_.CloudCover();
     settings_.weatherTime = time_;
     settings_.aerosolDensity = .85f + clouds * 1.4f;
     settings_.cloudCoverage = .25f + .68f * clouds;
     settings_.windVelocity = {2.5 + 7. * clouds, 1.2 + 3. * clouds};
-    settings_.sun.direction = Vec3{-.78 * std::cos(angle) - .29, -height, -.64}.Normalized();
-    const Vec3 solarColor{1, .97 - .32 * dusk, .93 - .5 * dusk};
-    settings_.sun.color = solarColor * (1. / solarColor.Dot({.2126, .7152, .0722}));
-    // Authored clear-sky direct-normal illuminance is 100 klx at noon. Camera scaling
-    // converts reflected radiance back to cd/m² once, after integration in the BRDF.
-    const double airMass = std::clamp(1. / std::max(.04, height), 1., 25.);
+    settings_.sun.direction = sun * -1.;
+    settings_.sun.color = {1., 1., 1.};
     settings_.atmosphereSolarIrradiance = float(118000. / settings_.physicalCamera.luminanceScale);
-    const double directLux = height > 0 ? 100000. * std::exp(-.16 * (airMass - 1.)) : 0.;
-    settings_.sun.intensity =
-        float((directLux * (1. - .88 * clouds) + game_.StormFlash() * 65000.) /
-              settings_.physicalCamera.luminanceScale);
     settings_.colorGrade.temperatureK = float(6500. + 160. * dusk - 180. * clouds);
     settings_.colorGrade.vibrance = float(.025 * daylight * (1 - clouds));
     settings_.environmentColor = {.115 + daylight * .24, .143 + daylight * .24,
@@ -526,8 +519,13 @@ void FrontierApp::OnRender(float) {
     if (drawWater && (!lake_.SetTime(time_) || !lake_.SyncGpu(gpu)))
         throw std::runtime_error("Silverlake GPU upload failed: " + gpu.GetLastError());
     const auto hour = game_.Hour();
-    const float lamp = float(42 * std::clamp((std::abs(hour - 12) - 5.) / 2., 0., 1.));
-    const std::array lights{PointLight{OnGround(Depot, WorldSeed, 5), {1, .69, .42}, lamp, 26}};
+    const float lamp = float(18000 * std::clamp((std::abs(hour - 12) - 5.) / 2., 0., 1.));
+    const float flash = game_.StormFlash();
+    const std::array lights{
+        PointLight{OnGround(Depot, WorldSeed, 5), {1, .69, .42}, lamp, 26,
+                   LocalLightUnits::Candela, {0, -1, 0}, 30, 65},
+        PointLight{{LakeCenter.x - 70, 280, LakeCenter.y + 110}, {.68, .8, 1}, flash * 9.f, 1300},
+    };
     const auto pedestrian = game_.Player(), truck = game_.Truck();
     settings_.foliageInteractions = {
         FoliageInteraction{{pedestrian.x, pedestrian.z}, .60f, game_.Driving() ? 0.f : .9f},

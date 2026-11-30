@@ -1,6 +1,6 @@
 // Compiled inside LuxForge.cpp alongside the scene and device resource helpers.
 
-constexpr uint32_t kFogUniformStride = 1024;
+constexpr uint32_t kFogUniformStride = 1536;
 constexpr ResourceState kFogVolumeSample = RESOURCE_STATE_SHADER_RESOURCE;
 constexpr ResourceState kFogVolumeWrite = RESOURCE_STATE_UNORDERED_ACCESS;
 
@@ -20,9 +20,11 @@ struct FogConstants {
     float media[4], local[4][4], localDensity[4], noiseOrigin[4];
     float cloud[4], previousViewProjection[16], displacement[4];
     float pointPosition[16][4], pointRadiance[16][4];
+    float pointDirectionOuter[16][4], pointPhotometry[16][4];
+    float sunShape[4];
 };
 
-static_assert(sizeof(FogConstants) == 960 && sizeof(FogConstants) <= kFogUniformStride);
+static_assert(sizeof(FogConstants) == 1488 && sizeof(FogConstants) <= kFogUniformStride);
 
 void ShutdownFog(LuxForgeDevice* device) {
     auto* fog = device->fog;
@@ -184,6 +186,7 @@ void FillFogConstants(LuxForgeDevice* device, const LuxForgeScene& scene, bool s
     fog.cloud[0] = scene.skyLighting[1];
     fog.cloud[1] = scene.atmosphere[2];
     fog.cloud[2] = scene.atmosphere[3];
+    fog.sunShape[0] = scene.shadowLightAngularRadius;
     fog.cloud[3] = scene.postDebugView == 28u ? 1.f : 0.f;
     std::memcpy(fog.shadowMatrix, scene.shadowMatrix, sizeof(fog.shadowMatrix));
     if (shadows)
@@ -204,6 +207,8 @@ void FillFogConstants(LuxForgeDevice* device, const LuxForgeScene& scene, bool s
     fog.noiseOrigin[3] = static_cast<float>(pointCount);
     std::memcpy(fog.pointPosition, lights + 16, pointCount * sizeof(float[4]));
     std::memcpy(fog.pointRadiance, lights + 80, pointCount * sizeof(float[4]));
+    std::memcpy(fog.pointDirectionOuter, lights + 144, pointCount * sizeof(float[4]));
+    std::memcpy(fog.pointPhotometry, lights + 208, pointCount * sizeof(float[4]));
     for (uint32_t axis = 0; axis < 3; ++axis) {
         fog.lightDirection[axis] = -lights[axis];
         fog.lightRadiance[axis] = std::max(lights[axis + 4], 0.f) * std::max(lights[7], 0.f);

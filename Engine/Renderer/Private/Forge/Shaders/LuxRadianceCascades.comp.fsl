@@ -12,6 +12,11 @@
 #include "LuxSkyLighting.h"
 #undef LUX_SKY_GLOSS
 #undef LUX_SKY_SH
+#define LUX_CLOUD_TEXTURE gCascadeCloud
+#include "LuxCloudVisibility.h"
+#undef LUX_CLOUD_TEXTURE
+
+#include "LuxLightAttenuation.h"
 
 float3 CascadeRayDirection(uint2 cell, uint angles) {
     // A uniform azimuth and uniform cosine of the polar angle give equal solid angles.
@@ -39,9 +44,11 @@ float3 CascadeSurfaceRadiance(float3 position, float3 normal, float3 base, float
     const float cosine = max(dot(sunny, normal), 0.0f);
     const float3 surfaceOrigin = position + normal * 0.002f;
     float3 irradiance = float3(0.0f, 0.0f, 0.0f);
-    if (cosine > 0.0f && gLights.colorIntensity.w > 0.0f &&
-        !RayOccluded(surfaceOrigin, sunny, gCascade.optics.w))
-        irradiance += gLights.colorIntensity.rgb * gLights.colorIntensity.w * cosine;
+    if (cosine > 0.0f && gLights.colorIntensity.w > 0.0f)
+        irradiance += gLights.colorIntensity.rgb * gLights.colorIntensity.w * cosine *
+                      RaySunVisibility(surfaceOrigin, sunny, gCascade.optics.w, gCascade.cloud.w) *
+                      CloudShadowTransmittance(position, sunny, gCascade.cloud.x, gCascade.cloud.y,
+                                               gCascade.cloud.z);
 
     for (uint light = 0u; light < min(gLights.count.x, 16u); ++light) {
         const float4 source = gLights.pointPositionRadius[light];
@@ -50,10 +57,11 @@ float3 CascadeSurfaceRadiance(float3 position, float3 normal, float3 base, float
         const float distance = length(delta);
         const float3 travel = delta / max(distance, 1e-5f);
         const float facing = max(dot(normal, travel), 0.0f);
-        const float falloff = saturate(1.0f - distance / max(source.w, 1e-5f));
-        if (facing > 0.0f && falloff > 0.0f && intensity.w > 0.0f && distance > 0.004f &&
+        const float attenuation = LocalLightAttenuation(delta, source.w,
+                    gLights.pointDirectionOuter[light], gLights.pointPhotometry[light]);
+        if (facing > 0.0f && attenuation > 0.0f && intensity.w > 0.0f && distance > 0.004f &&
             !RayOccluded(surfaceOrigin, travel, distance - 0.002f))
-            irradiance += intensity.rgb * (intensity.w * facing * falloff * falloff);
+            irradiance += intensity.rgb * (intensity.w * facing * attenuation);
     }
     const float3 sky = gCascade.optics.y > 1.5f ? SkyDiffuseLighting(normal) * gCascade.environment.w
                                             : gCascade.environment.rgb * gCascade.environment.w;

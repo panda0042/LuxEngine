@@ -24,6 +24,9 @@ STRUCT(LuxFogData) {
     DATA(float4, displacement, None);
     DATA(float4, pointPosition[16], None);
     DATA(float4, pointRadiance[16], None);
+    DATA(float4, pointDirectionOuter[16], None);
+    DATA(float4, pointPhotometry[16], None);
+    DATA(float4, sunShape, None);
 };
 
 #define LUX_FOG_COLUMNS 64u

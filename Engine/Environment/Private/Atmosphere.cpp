@@ -154,6 +154,42 @@ Vec3 SkyRay(Vec3 observer, Vec3 direction, Vec3 sun, const AtmosphereSettings& s
 }
 } // namespace
 
+Vec3 SolarDirection(const SolarLocation& location) {
+    const double yearDays = location.leapYear ? 366. : 365.;
+    if (!std::isfinite(location.latitudeDegrees) || std::abs(location.latitudeDegrees) > 90 ||
+        !std::isfinite(location.longitudeDegrees) || std::abs(location.longitudeDegrees) > 180 ||
+        !std::isfinite(location.utcHours) || location.utcHours < 0 || location.utcHours >= 24 ||
+        location.dayOfYear < 1 || location.dayOfYear > yearDays)
+        throw std::invalid_argument("Invalid solar location or time");
+    const double year = (2 * Pi / yearDays) *
+                        (location.dayOfYear - 1 + (location.utcHours - 12) / 24);
+    const double equationOfTime =
+        229.18 * (.000075 + .001868 * std::cos(year) - .032077 * std::sin(year) -
+                  .014615 * std::cos(2 * year) - .040849 * std::sin(2 * year));
+    const double declination =
+        .006918 - .399912 * std::cos(year) + .070257 * std::sin(year) -
+        .006758 * std::cos(2 * year) + .000907 * std::sin(2 * year) -
+        .002697 * std::cos(3 * year) + .00148 * std::sin(3 * year);
+    const double hourAngle =
+        (location.utcHours * 15 + equationOfTime / 4 + location.longitudeDegrees - 180) * Pi / 180;
+    const double latitude = location.latitudeDegrees * Pi / 180;
+    const double horizontal = std::cos(declination) * std::cos(hourAngle);
+    return {-std::cos(declination) * std::sin(hourAngle),
+            std::sin(latitude) * std::sin(declination) + std::cos(latitude) * horizontal,
+            std::sin(latitude) * horizontal - std::cos(latitude) * std::sin(declination)};
+}
+
+Vec3 AtmosphereSolarTransmittance(Vec3 towardSun, double altitude, double aerosol) {
+    const double lengthSquared = towardSun.Dot(towardSun);
+    if (!std::isfinite(lengthSquared) || lengthSquared <= 1e-12 || !std::isfinite(altitude) ||
+        altitude < 0 || altitude > AtmosphereHeight || !std::isfinite(aerosol) ||
+        aerosol < 0 || aerosol > 10)
+        throw std::invalid_argument("Invalid atmospheric solar transmittance inputs");
+    const double radius = GroundRadius + altitude;
+    return SunTransmission({0, radius, 0}, radius, towardSun * (1 / std::sqrt(lengthSquared)),
+                           aerosol);
+}
+
 AtmospherePanorama BakeAtmospherePanorama(const AtmosphereSettings& settings) {
     const auto inRange = [](double value, double low, double high) {
         return std::isfinite(value) && value >= low && value <= high;
