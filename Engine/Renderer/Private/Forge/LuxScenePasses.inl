@@ -81,7 +81,7 @@ void DrawHdrPass(const ScenePass& pass, uint32_t entry, bool showSkybox, bool wa
 }
 
 void DrawWaterPass(const ScenePass& pass, uint32_t entry, bool waterRayTracing, bool rayTracing,
-                   bool compositeBlend) {
+                   bool compositeBlend, const WaterTemporalFrame& waterTemporal) {
     auto* device = pass.device;
     auto* cmd = pass.command;
     Transition(cmd, device->sceneDepth, RESOURCE_STATE_SHADER_RESOURCE);
@@ -106,14 +106,48 @@ void DrawWaterPass(const ScenePass& pass, uint32_t entry, bool waterRayTracing, 
     BindDescriptors(device, cmd, entry, device->sceneSet);
     cmdDraw(cmd, 3, 0);
     ++device->frameStats.drawCalls;
+    if (waterTemporal.active) {
+        cmdBindRenderTargets(cmd, nullptr);
+        auto& reflection = device->waterTemporal.reflection[waterTemporal.output];
+        auto& guide = device->waterTemporal.guide[waterTemporal.output];
+        Transition(cmd, reflection, RESOURCE_STATE_RENDER_TARGET);
+        Transition(cmd, guide, RESOURCE_STATE_RENDER_TARGET);
+        bind.mRenderTargetCount = 3;
+        bind.mRenderTargets[0].mLoadAction = LOAD_ACTION_LOAD;
+        bind.mDepthStencil.mLoadAction = LOAD_ACTION_LOAD;
+        bind.mRenderTargets[1].pRenderTarget = reflection.target;
+        bind.mRenderTargets[2].pRenderTarget = guide.target;
+        for (unsigned i = 1; i < bind.mRenderTargetCount; ++i) {
+            bind.mRenderTargets[i].mLoadAction = LOAD_ACTION_CLEAR;
+            bind.mRenderTargets[i].mStoreAction = STORE_ACTION_STORE;
+            bind.mRenderTargets[i].mClearValue = {{0, 0, 0, 0}};
+            bind.mRenderTargets[i].mOverrideClearValue = 1;
+        }
+        cmdBindRenderTargets(cmd, &bind);
+        SetSceneViewport(device, cmd);
+    }
     // Both the opaque snapshot and the composite are stable until subsequent frames on
     // this queue. Water writes the composite's depth before standard transparent geometry.
     DrawColorMeshes(device, cmd, pass.draws.meshes, pass.firstDraw, pass.draws.opaqueEnd,
-                    pass.draws.waterEnd, entry, waterRayTracing);
-    if (!compositeBlend)
+                    pass.draws.waterEnd, entry, waterRayTracing, waterTemporal.active);
+    const bool drawBlend = !compositeBlend && pass.draws.waterEnd < pass.draws.colorEnd;
+    if (waterTemporal.active) {
+        cmdBindRenderTargets(cmd, nullptr);
+        Transition(cmd, device->waterTemporal.reflection[waterTemporal.output],
+                   RESOURCE_STATE_SHADER_RESOURCE);
+        Transition(cmd, device->waterTemporal.guide[waterTemporal.output],
+                   RESOURCE_STATE_SHADER_RESOURCE);
+        if (drawBlend) {
+            bind.mRenderTargetCount = 1;
+            cmdBindRenderTargets(cmd, &bind);
+            SetSceneViewport(device, cmd);
+        }
+    }
+    if (drawBlend)
         DrawColorMeshes(device, cmd, pass.draws.meshes, pass.firstDraw, pass.draws.waterEnd,
                         pass.draws.colorEnd, entry, rayTracing);
-    cmdBindRenderTargets(cmd, nullptr);
+    if (!waterTemporal.active || drawBlend)
+        cmdBindRenderTargets(cmd, nullptr);
     Transition(cmd, device->waterHdr, RESOURCE_STATE_SHADER_RESOURCE);
     device->waterHdr.lastUsedFrame = device->waterDepth.lastUsedFrame = pass.frame;
 }

@@ -144,6 +144,14 @@
       "files": 5,
       "version": "Poly Haven glTF 2.0 / 8k",
       "manifest_sha256": "dab6e796670f71b7ff438cccac7d4cc5796cbff6d502f21c80899de41e13def4"
+    },
+    {
+      "name": "TropicalRock",
+      "source": "https://polyhaven.com/a/rock_3",
+      "license": "CC0-1.0",
+      "files": 4,
+      "version": "2K Rock 3",
+      "manifest_sha256": "f710e9bb455672c6a59ebfb578dfc51ad838c5d2e184e47c14f829488624c274"
     }
   ],
   "admission": "Existing CC0 graphics/audio plus the official Public Domain DungGeunMo Korean font; source grants, archive CRC/SHA-256 and copied-byte roster verified manually."

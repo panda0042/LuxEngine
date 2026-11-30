@@ -201,6 +201,10 @@ bool Renderer3D::Context::IsEnvironmentReady() const {
     return impl_ && impl_->modern && impl_->modern->EnvironmentReady();
 }
 
+bool Renderer3D::Context::IsWaterReflectionReady() const {
+    return impl_ && impl_->modern && impl_->modern->WaterReflectionReady();
+}
+
 double Renderer3D::Context::GetEnvironmentPreparationMs() const {
     return impl_ && impl_->modern ? impl_->modern->EnvironmentPreparationMs() : 0;
 }
@@ -589,7 +593,8 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
         exposure > 16)
         throw std::invalid_argument("Invalid 3D rendering settings");
     if (coastalWater && !(coastalWater->timeSeconds >= 0 && coastalWater->timeSeconds <= 256 &&
-                          coastalWater->breakerHeight >= 0 && coastalWater->breakerHeight <= 4))
+                          coastalWater->breakerHeight >= 0 && coastalWater->breakerHeight <= 4 &&
+                          coastalWater->shoreRunup >= 0 && coastalWater->shoreRunup <= 1))
         throw std::invalid_argument("Invalid coastal water frame");
     impl_->settings = settings;
     ApplyPostProcessVolumes(impl_->settings, camera.GetPosition());
@@ -876,6 +881,8 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
         (material.textureSampling.addressMode == TextureAddressMode::Repeat ? 1u : 0u) |
         (material.textureSampling.anisotropic ? 2u : 0u) | (alphaCoverage ? 4u : 0u) |
         (textures.unlitSprite ? LUX_FORGE_SAMPLING_UNLIT : 0u) |
+        (material.water && material.specularAntialiasing ? LUX_FORGE_SAMPLING_WATER_SPECULAR_AA
+                                                         : 0u) |
         (terrainColor && terrainRoughness && material.terrainLayer->palette
              ? LUX_FORGE_SAMPLING_TERRAIN_PALETTE
              : 0u);
@@ -948,6 +955,12 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
             found->second->GetSize() == mesh.vertices_->GetSize())
             prior = found->second;
     }
+    const float projectionScale =
+        material.alphaMode == MaterialAlphaMode::Opaque && !material.water &&
+                !material.terrainLayer && !material.surface && material.parallaxDepth == 0 &&
+                !textures.unlitSprite && std::isfinite(material.triplanarScale)
+            ? std::clamp(material.triplanarScale, 0.f, 512.f)
+            : 0.f;
     if (!impl_->modern->AddDraw(
             {mesh.vertices_->handle_,
              mesh.indices_->handle_,
@@ -990,7 +1003,8 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
              optics,
              specular,
              surfaceMaps,
-             material.lodTransition}))
+             material.lodTransition,
+             projectionScale}))
         return;
     ++impl_->stats.meshCount;
     lockedState->RetainGeometry(mesh.vertices_, mesh.indices_);
@@ -1422,13 +1436,27 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
         drawable.heightTexture.clear();
         drawable.terrainLayer.reset();
     }
-    const auto* imported =
-        gltf && cached.model && static_cast<size_t>(modelSubmesh) < cached.model->submeshes.size()
+    const auto* source =
+        cached.model && modelSubmesh >= 0 &&
+                static_cast<size_t>(modelSubmesh) < cached.model->submeshes.size()
             ? SubmeshMaterial(*cached.model,
                               cached.model->submeshes[static_cast<size_t>(modelSubmesh)])
             : nullptr;
+    if (source && !drawable.overrideEmissive && drawable.emissive.x == 0 &&
+        drawable.emissive.y == 0 && drawable.emissive.z == 0)
+        drawable.emissive = source->emissive;
+    const auto emissive =
+        source && cached.hasUvs && drawable.emissiveTexture.empty() &&
+                drawable.emissive.Dot(drawable.emissive) > 0
+            ? ResolveTexture(path, drawable.textureSampling, TextureColorSpace::Srgb, 0,
+                             cached.model, source->emissiveTexture)
+            : nullptr;
+    const auto* imported = gltf ? source : nullptr;
     if (!imported) {
-        DrawMesh(*cached.mesh, transform, drawable);
+        const auto base = ResolveTexture(drawable.baseColorTexture, drawable.textureSampling,
+                                         TextureColorSpace::Srgb, AlphaMaskCutoff(drawable));
+        DrawMeshWithTextures(*cached.mesh, transform, drawable,
+                             {.baseColor = base.get(), .emissive = emissive.get()});
         return impl_->stats.meshCount > previous;
     }
     drawable.albedoColor = imported->baseColor;
@@ -1441,8 +1469,6 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
     drawable.alphaCutoff = imported->alphaCutoff;
     drawable.normalScale = imported->normalScale;
     drawable.occlusionStrength = imported->occlusionStrength;
-    if (drawable.emissive.x == 0 && drawable.emissive.y == 0 && drawable.emissive.z == 0)
-        drawable.emissive = imported->emissive;
     if (cached.hasUvs) {
         const auto sample = drawable.textureSampling;
         const auto base =
@@ -1473,10 +1499,6 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
             map(imported->roughnessTexture, drawable.roughnessTexture, TextureChannel::Green);
         const auto occlusion =
             map(imported->occlusionTexture, drawable.occlusionTexture, TextureChannel::Red);
-        const auto emissive = drawable.emissiveTexture.empty()
-                                  ? ResolveTexture(path, sample, TextureColorSpace::Srgb, 0,
-                                                   cached.model, imported->emissiveTexture)
-                                  : nullptr;
         DrawMeshWithTextures(*cached.mesh, transform, drawable,
                              {.baseColor = base.get(),
                               .normal = normal.get(),

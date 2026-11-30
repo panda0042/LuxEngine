@@ -26,6 +26,24 @@ The default capture tick is 120, which is two seconds of simulation. The sample 
 
 Run `SampleLakesideOcean --benchmark --rt on` and `--benchmark --rt off` on a backend with GPU timestamp support. The sample warms up for 120 frames and reports observed frame rate, GPU time, and frame submission intervals over 240 completed frames. With a swimmer asset, `--benchmark-paced` uses a native VSync interval on supported backends and display-aware software pacing elsewhere.
 
+## 청록빛 해안
+
+`--beach`를 선택하면 밝은 모래, 젖은 해안 띠, 화강암, 야자수가 있는 열대 해안을 렌더링합니다. 얕은 수심에 맞춰 굴절 광로를 줄이고, 포말과 해저 카우스틱을 월드 좌표에 고정합니다. 바다의 쇄파와 해안선의 포말을 함께 표현합니다. Jolt의 정적 해저 콜라이더는 화면에 보이는 해안과 같은 높이 함수를 사용합니다. 부표가 움직이는 수면으로 진입하는 위치와 상대 속도로 물보라와 잔거품을 발생시킵니다.
+
+- `WASD`는 기본 시점에서 이동하고, 마우스 오른쪽 버튼을 드래그하면 시점을 돌립니다.
+- `V`는 해안 시점과 기본 시점을 전환합니다. `P`는 앞쪽 부표에 위쪽 임펄스를 주어 재입수 반응을 볼 수 있게 합니다.
+- `--ocean-grid 128|256`으로 FFT 격자를 선택합니다. 기본 해변 모드는 256을 사용합니다. `R`은 수면 반사·굴절과 방향광의 하드웨어 그림자를 전환합니다.
+
+가까운 해안 바위는 2K 촬영 기반 PBR 맵을 1.5m 길이로 삼면 투영합니다. 배포 폴더에서 맵을 찾을 수 없으면 절차 재질을 사용합니다. [Rock 3 · Rob Tuytel · CC0](https://polyhaven.com/a/rock_3)
+
+```powershell
+.\SampleLakesideOcean.exe --beach --size 1920x1080
+.\SampleLakesideOcean.exe --beach --size 1920x1080 --view waterline --capture beach.ppm --tick 120
+.\SampleLakesideOcean.exe --beach --size 1920x1080 --benchmark --ocean-grid 128
+.\SampleLakesideOcean.exe --beach --size 1920x1080 --benchmark --ocean-grid 256
+.\SampleLakesideOcean.exe --beach --smoke-test
+```
+
 ## 해랑이 수영
 
 `--swimmer PATH.fbx`로 모델을 지정하거나 실행 파일 옆 `assets/HaerangSwim/swimmer.fbx`에 모델과 텍스처를 두면 지형이 없는 열린 바다와 캐릭터 카메라가 활성화됩니다. 카메라 주변에 FFT 수면 패치를 배치하며, 해랑이는 물 위에서 평영하거나 제자리에서 물을 밟습니다. 마우스 오른쪽 버튼을 누른 채 드래그하면 카메라가 회전합니다. 휠로 확대·축소하고 **Home**으로 카메라를 초기화합니다. **WASD**는 카메라 방향을 기준으로 이동합니다.

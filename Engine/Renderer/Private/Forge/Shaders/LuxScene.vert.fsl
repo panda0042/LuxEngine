@@ -19,6 +19,7 @@ STRUCT(MeshOutput)
     DATA(float3, world, TEXCOORD1);
     DATA(float3, normal, TEXCOORD2);
     DATA(float4, options, TEXCOORD3);
+    DATA(float3, objectPosition, TEXCOORD5);
 };
 
 // HDR scene meshes: same as LuxMesh.vert.fsl (port of Shaders/Basic.vert.hlsl).
@@ -32,6 +33,7 @@ MeshOutput VS_MAIN(VSInput In)
     if (gDraw.water.w > 1.0f)
         Out.color.a = In.color.a;
     Out.uv = In.uv;
+    Out.objectPosition = In.position;
     Out.options = gDraw.colorOptions;
     const float3x3 m = float3x3(gDraw.model[0].xyz, gDraw.model[1].xyz, gDraw.model[2].xyz);
     const float3x3 cofactors = float3x3(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));

@@ -310,6 +310,8 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
     inherit(rays.restirDirect, oldRays.restirDirect, newRays.restirDirect);
     inherit(rays.restirIndirect, oldRays.restirIndirect, newRays.restirIndirect);
     inherit(rays.waterReflections, oldRays.waterReflections, newRays.waterReflections);
+    inherit(rays.inheritWaterReflections, oldRays.inheritWaterReflections,
+            newRays.inheritWaterReflections);
     auto& water = render.waterReflection;
     inherit(water.environmentPath, oldRender.waterReflection.environmentPath,
             newRender.waterReflection.environmentPath);
@@ -317,6 +319,8 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
     inherit(water.intensity, oldRender.waterReflection.intensity,
             newRender.waterReflection.intensity);
     inherit(water.faceSize, oldRender.waterReflection.faceSize, newRender.waterReflection.faceSize);
+    inherit(water.temporalAntialiasing, oldRender.waterReflection.temporalAntialiasing,
+            newRender.waterReflection.temporalAntialiasing);
     inherit(render.radianceCascades.strength, oldRender.radianceCascades.strength,
             newRender.radianceCascades.strength);
     inherit(render.radianceCascades.spacing, oldRender.radianceCascades.spacing,

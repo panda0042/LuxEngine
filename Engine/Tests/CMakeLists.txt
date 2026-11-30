@@ -174,6 +174,8 @@ set_tests_properties(Engine_csharp PROPERTIES LABELS "headless;scripting" TIMEOU
 add_executable(LuxForgeBackendTests ForgeBackendTest.cpp)
 target_link_libraries(LuxForgeBackendTests PRIVATE LuxEngine::Engine)
 target_include_directories(LuxForgeBackendTests PRIVATE "${PROJECT_SOURCE_DIR}/Engine/Renderer/Private")
+target_compile_definitions(LuxForgeBackendTests PRIVATE
+    LUX_EMISSIVE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Fixtures")
 lux_set_target_warnings(LuxForgeBackendTests)
 lux_copy_runtime(LuxForgeBackendTests)
 foreach(suite environment_quality diagnostics basics misuse ownership resize lifecycle frames drawing meshes scene3d postfx lens_optics materials material_textures screen_lighting large_mips scene_submission water_composite ocean_fft froxel_fog ray_traced_lighting restir_lighting object_motion taa_quality radiance_cascades virtual_shadow_map)

@@ -963,6 +963,9 @@ void EditorWindow::RefreshInspector() {
                                          material.alphaMode == LuxEngine::MaterialAlphaMode::Mask);
         materialDoubleSided_->setChecked(material.doubleSided);
         materialDoubleSided_->setEnabled(mesh);
+        overrideEmissive_->setChecked(material.overrideEmissive ||
+                                      material.emissive.Dot(material.emissive) > 0);
+        overrideEmissive_->setEnabled(mesh);
         const std::array<double, 3> emission{material.emissive.x, material.emissive.y,
                                              material.emissive.z};
         for (size_t i = 0; i < emissive_.size(); ++i) {
@@ -1275,9 +1278,15 @@ void EditorWindow::OnMeshChanged(const LuxUI::Widget* field) {
                     materialAddressMode_->currentIndex());
             else if (field == materialAnisotropic_)
                 material.textureSampling.anisotropic = materialAnisotropic_->isChecked();
-            if (field == emissive_[0] || field == emissive_[1] || field == emissive_[2])
+            else if (field == overrideEmissive_) {
+                material.overrideEmissive = overrideEmissive_->isChecked();
+                if (!material.overrideEmissive)
+                    material.emissive = {};
+            } else if (field == emissive_[0] || field == emissive_[1] || field == emissive_[2]) {
                 material.emissive = {emissive_[0]->value(), emissive_[1]->value(),
                                      emissive_[2]->value()};
+                material.overrideEmissive = true;
+            }
             const std::array<std::string*, 6> paths{
                 &material.normalTexture,    &material.metallicTexture, &material.roughnessTexture,
                 &material.occlusionTexture, &material.emissiveTexture, &material.heightTexture};
@@ -1601,6 +1610,8 @@ void EditorWindow::CopyEntity() {
         options.insert(LUX_UI_TEXT("anisotropic"), m.textureSampling.anisotropic);
         options.insert(LUX_UI_TEXT("emissive"),
                        LuxUI::JsonArray{m.emissive.x, m.emissive.y, m.emissive.z});
+        if (m.overrideEmissive)
+            options.insert(LUX_UI_TEXT("overrideEmissive"), true);
         const std::array<std::pair<const char*, const std::string*>, 5> maps{
             {{"normalTexture", &m.normalTexture},
              {"metallicTexture", &m.metallicTexture},
@@ -2005,12 +2016,15 @@ bool ValidateClipboardJson(const LuxUI::JsonObject& object, ValidatedClipboardEn
                 static_cast<LuxEngine::TextureAddressMode>(address.toInt());
             comp.material.textureSampling.anisotropic =
                 options.value(LUX_UI_TEXT("anisotropic")).toBool();
-            if (options.contains(LUX_UI_TEXT("emissive")) &&
-                !ParseVec3(options.value(LUX_UI_TEXT("emissive")), comp.material.emissive, 0,
-                           65504)) {
+            const auto emissionOverride = options.value(LUX_UI_TEXT("overrideEmissive"));
+            if ((options.contains(LUX_UI_TEXT("overrideEmissive")) && !emissionOverride.isBool()) ||
+                (options.contains(LUX_UI_TEXT("emissive")) &&
+                 !ParseVec3(options.value(LUX_UI_TEXT("emissive")), comp.material.emissive, 0,
+                            LuxEngine::MaxEmissiveRadiance))) {
                 errorMsg = LUX_UI_TEXT("재질 발광 색의 형식 또는 범위가 올바르지 않습니다.");
                 return false;
             }
+            comp.material.overrideEmissive = emissionOverride.toBool();
             const std::array<std::pair<const char*, std::string*>, 5> maps{
                 {{"normalTexture", &comp.material.normalTexture},
                  {"metallicTexture", &comp.material.metallicTexture},

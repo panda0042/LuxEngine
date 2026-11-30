@@ -72,6 +72,7 @@ struct LuxRayHit {
     float distance;
     float3 normal;
     float3 base;
+    float3 emissive;
     float metal;
     float roughness;
     float ior;
@@ -83,6 +84,7 @@ LuxRayHit TraceClosestSurface(float3 origin, float3 direction) {
     surface.distance = -1.0f;
     surface.normal = float3(0.0f, 1.0f, 0.0f);
     surface.base = float3(0.0f, 0.0f, 0.0f);
+    surface.emissive = float3(0.0f, 0.0f, 0.0f);
     surface.metal = 0.0f;
     surface.roughness = 1.0f;
     surface.ior = 1.0f;
@@ -104,15 +106,18 @@ LuxRayHit TraceClosestSurface(float3 origin, float3 direction) {
         const uint primitive = asuint(optics.z) + RayQueryPrimitiveIndex(hit);
         const float4 surfaceData = gRayTriangles[primitive];
         const float3 local = surfaceData.xyz;
-        const float3 geometricNormal = float3(dot(gRayInstances[instance + 2u].xyz, local),
-                                              dot(gRayInstances[instance + 3u].xyz, local),
-                                              dot(gRayInstances[instance + 4u].xyz, local));
+        const float4 rowX = gRayInstances[instance + 2u];
+        const float4 rowY = gRayInstances[instance + 3u];
+        const float4 rowZ = gRayInstances[instance + 4u];
+        const float3 geometricNormal =
+            float3(dot(rowX.xyz, local), dot(rowY.xyz, local), dot(rowZ.xyz, local));
         surface.distance = RayQueryRayT(hit);
         surface.normal = SafeDirection(geometricNormal, -direction);
         const uint packedColor = asuint(surfaceData.w);
         const uint3 vertexColor =
             (uint3(packedColor, packedColor, packedColor) >> uint3(0u, 10u, 20u)) & 1023u;
         surface.base = material.rgb * (float3(vertexColor) / 1023.0f);
+        surface.emissive = float3(rowX.w, rowY.w, rowZ.w);
         surface.metal = material.w;
         surface.roughness = optics.x;
         surface.ior = optics.y;
@@ -183,7 +188,8 @@ float4 TraceRayPath(float3 origin, float3 direction, float roughness, uint bounc
         const float3 diffuse = RayDiffuseEnvironment(normal) * surface.base *
                                (1.0f - surface.metal) * (1.0f - fresnel);
         const float3 direct = ShadeRayHit(hitPosition, normal, -direction, surface);
-        radiance += throughput * (direct + diffuse) * (1.0f - surface.transmission);
+        radiance +=
+            throughput * (surface.emissive + (direct + diffuse) * (1.0f - surface.transmission));
 
         const float eta = entering ? rcp(surface.ior) : surface.ior;
         const float3 transmitted = refract(direction, normal, eta);

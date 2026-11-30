@@ -69,6 +69,7 @@ endif()
 # -------------------------------------------------------------
 # Subdirectories
 # -------------------------------------------------------------
+set(LUX_FORGE_ROOT "${CMAKE_SOURCE_DIR}/Engine/ThirdParty/TheForge" CACHE PATH "The Forge source checkout")
 add_subdirectory(Engine)
 add_subdirectory(samples)
 if(LUX_BUILD_TOOLS)

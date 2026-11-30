@@ -96,6 +96,9 @@ struct Material3D {
     float windAmplitude = 0;       // Maximum vertex displacement, in world metres.
     Vec3 subsurfaceRadius{};       // RGB diffusion lengths, in metres.
     float subsurfaceThickness = 0; // Authored thickness for thin-sheet transmission, in metres.
+    bool overrideEmissive = false;
+    bool specularAntialiasing = false;
+    float triplanarScale = 0.f;
     Vec3 emissive{};             // Linear HDR radiance added after lighting, before camera effects.
     std::string emissiveTexture; // sRGB color multiplied by emissive.
     std::string heightTexture;   // Linear height, sampled for opaque mesh relief.
@@ -237,6 +240,7 @@ private:
 struct CoastalWaterFrame {
     float timeSeconds = 0;
     float breakerHeight = 0;
+    float shoreRunup = 0;
 };
 
 class LUX_API Renderer3D {
@@ -290,6 +294,7 @@ public:
         Statistics GetStats() const;
         const std::string& GetLastAssetError() const;
         bool IsEnvironmentReady() const;
+        bool IsWaterReflectionReady() const;
         double GetEnvironmentPreparationMs() const;
         bool GetMeshBounds(const std::string& path, Vec3& minimum, Vec3& maximum) const;
 

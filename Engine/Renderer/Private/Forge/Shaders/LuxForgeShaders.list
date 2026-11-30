@@ -51,6 +51,12 @@
 #include "LuxScene.frag.fsl"
 #end
 
+#frag FT_RAYTRACING luxscene_water_temporal.frag
+#define LUX_RAY_QUERY
+#define LUX_WATER_TEMPORAL
+#include "LuxScene.frag.fsl"
+#end
+
 #vert luxshadow.vert
 #include "LuxShadow.vert.fsl"
 #end

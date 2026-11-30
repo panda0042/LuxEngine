@@ -34,7 +34,9 @@ float4 PS_MAIN(FullscreenOutput In)
                  (smoothstep(.99998919f-aa,.99998919f+aa,cosAngle)/.00006793f);
         }
     } else {
-        sky=SampleLvlTexCube(gSkyEnv,gSamplerTrilinearClamp,RotateEnvironment(direction),0).rgb*gScene.environment.w;
+        const float3 environmentDirection = RotateEnvironment(direction);
+        sky = SampleLvlTexCube(gSkyEnv, gSamplerTrilinearClamp, environmentDirection, 0).rgb *
+              gScene.environment.w;
         float visibleSky;
         sky=CloudTransport(sky,direction,sun,gScene.atmosphere.z,
                   float3(gScene.weatherOrigin.z,gScene.atmosphere.w,gScene.weatherOrigin.w),solarIrradiance,visibleSky);

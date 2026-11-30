@@ -48,18 +48,21 @@ Json ToJson(Render3DMode value) {
 }
 
 Json ToJson(const RayTracingSettings& rays) {
-    return {{"shadows", rays.shadows},
-            {"reflections", rays.reflections},
-            {"refractions", rays.refractions},
-            {"indirect_diffuse", rays.indirectDiffuse},
-            {"max_bounces", rays.maxBounces},
-            {"max_distance", rays.maxDistance},
-            {"indirect_strength", rays.indirectStrength},
-            {"restir_direct", rays.restirDirect},
-            {"restir_indirect", rays.restirIndirect},
-            {"water_reflections", rays.waterReflections},
-            {"temporal_restir", rays.temporalRestir},
-            {"denoiser", rays.denoiser}};
+    Json value = {{"shadows", rays.shadows},
+                  {"reflections", rays.reflections},
+                  {"refractions", rays.refractions},
+                  {"indirect_diffuse", rays.indirectDiffuse},
+                  {"max_bounces", rays.maxBounces},
+                  {"max_distance", rays.maxDistance},
+                  {"indirect_strength", rays.indirectStrength},
+                  {"restir_direct", rays.restirDirect},
+                  {"restir_indirect", rays.restirIndirect},
+                  {"water_reflections", rays.waterReflections},
+                  {"temporal_restir", rays.temporalRestir},
+                  {"denoiser", rays.denoiser}};
+    if (!rays.inheritWaterReflections)
+        value["inherit_water_reflections"] = false;
+    return value;
 }
 
 Json ToJson(const VolumetricFogSettings& fog) {
@@ -171,6 +174,8 @@ void ReadJsonValue(const Json& json, RayTracingSettings& rays) {
         ReadJsonValue(json.at("restir_indirect"), rays.restirIndirect);
     if (json.contains("water_reflections"))
         ReadJsonValue(json.at("water_reflections"), rays.waterReflections);
+    if (json.contains("inherit_water_reflections"))
+        ReadJsonValue(json.at("inherit_water_reflections"), rays.inheritWaterReflections);
     if (json.contains("temporal_restir"))
         ReadJsonValue(json.at("temporal_restir"), rays.temporalRestir);
     if (json.contains("denoiser"))
@@ -518,11 +523,14 @@ bool Scene::SerializeToString(std::string& output) {
             render["virtual_shadows"] = true;
         const auto& water = settings_.render3D.waterReflection;
         if (!water.environmentPath.empty() || water.rotation != 0 || water.intensity != 1 ||
-            water.faceSize != WaterReflectionSettings{}.faceSize)
+            water.faceSize != WaterReflectionSettings{}.faceSize || water.temporalAntialiasing) {
             render["water_reflection"] = {{"environment", water.environmentPath},
                                           {"rotation", water.rotation},
                                           {"intensity", water.intensity},
                                           {"face_size", water.faceSize}};
+            if (water.temporalAntialiasing)
+                render["water_reflection"]["temporal_antialiasing"] = true;
+        }
         const auto& cascades = settings_.render3D.radianceCascades;
         if (cascades.strength != 0 || cascades.spacing != RadianceCascadeSettings{}.spacing)
             render["radiance_cascades"] = {{"strength", cascades.strength},
@@ -615,7 +623,8 @@ bool Scene::SerializeToString(std::string& output) {
                     value["subsurface_radius"] = ToJson(component->material.subsurfaceRadius);
                 if (component->material.subsurfaceThickness > 0)
                     value["subsurface_thickness"] = component->material.subsurfaceThickness;
-                if (component->material.emissive.Dot(component->material.emissive) > 0)
+                if (component->material.overrideEmissive ||
+                    component->material.emissive.Dot(component->material.emissive) > 0)
                     value["emissive"] = ToJson(component->material.emissive);
                 if (!component->material.heightTexture.empty())
                     value["height_texture"] = component->material.heightTexture;
@@ -1087,6 +1096,8 @@ bool Scene::DeserializeJson(const std::string& data) {
             ReadJsonValue(water.at("intensity"), reflection.intensity);
             if (water.contains("face_size"))
                 ReadJsonValue(water.at("face_size"), reflection.faceSize);
+            if (water.contains("temporal_antialiasing"))
+                ReadJsonValue(water.at("temporal_antialiasing"), reflection.temporalAntialiasing);
         }
         if (render.contains("radiance_cascades")) {
             const auto& cascades = render.at("radiance_cascades");
@@ -1235,8 +1246,10 @@ bool Scene::DeserializeJson(const std::string& data) {
                     if (value.contains("subsurface_thickness"))
                         ReadJsonValue(value.at("subsurface_thickness"),
                                       component.material.subsurfaceThickness);
-                    if (value.contains("emissive"))
+                    if (value.contains("emissive")) {
                         ReadJsonValue(value.at("emissive"), component.material.emissive);
+                        component.material.overrideEmissive = true;
+                    }
                     if (value.contains("height_texture"))
                         ReadJsonValue(value.at("height_texture"), component.material.heightTexture);
                     if (value.contains("parallax_depth"))

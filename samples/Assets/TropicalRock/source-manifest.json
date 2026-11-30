@@ -1,0 +1,49 @@
+{
+  "name": "TropicalRock",
+  "source": "https://polyhaven.com/a/rock_3",
+  "license": "CC0-1.0",
+  "credits": [
+    "Rob Tuytel"
+  ],
+  "tileWidthMeters": 1.5,
+  "files": [
+    {
+      "path": "License.txt",
+      "bytes": 249,
+      "sha256": "a36c5093376d4196862389dcb0c18e292772735bc9992ecfe51bc9985ab88906"
+    },
+    {
+      "path": "albedo.jpg",
+      "bytes": 3274198,
+      "sha256": "2e7d3905a272ac7a83b0011e8d453909a6a69bb020bfa99ea1e203c9f7d549df",
+      "conversion": "Original 2048 × 2048 sRGB albedo",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/rock_3/rock_3_diff_2k.jpg",
+        "bytes": 3274198,
+        "md5": "634318bbac171f66dd76493a52f4bb14"
+      }
+    },
+    {
+      "path": "normal.png",
+      "bytes": 9071299,
+      "sha256": "4d092e7bc2a852ee3b92ce7f63c2c173a0e42518cd311a58209119be36907c20",
+      "conversion": "OpenGL tangent normal, linear RGB, 8 bits per channel",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/2k/rock_3/rock_3_nor_gl_2k.png",
+        "bytes": 8784332,
+        "md5": "9c894aae6ffa61e94209b8551f87e5d8"
+      }
+    },
+    {
+      "path": "roughness.png",
+      "bytes": 2413531,
+      "sha256": "73e7ce7af109f13f7dbdce68191fa36ef638f877cf86014820643479d4d32f9b",
+      "conversion": "Linear red-channel roughness, 8-bit grayscale PNG",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/rock_3/rock_3_rough_2k.jpg",
+        "bytes": 1334746,
+        "md5": "1d4bc808776fdf7a18eb5d7404db8c94"
+      }
+    }
+  ]
+}

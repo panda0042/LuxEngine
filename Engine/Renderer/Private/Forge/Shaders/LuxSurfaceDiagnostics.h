@@ -45,8 +45,9 @@ float4 GeometryDiagnostic(uint debug, MeshOutput In, float3 shadowNormal, bool p
             return float4(0, 0, 0, 1);
         const int2 coord = int2(In.position.xy) / 16;
         const float2 bounds = LoadTex2D(gDepthSixteenth, NO_SAMPLER, coord, 0).rg;
-        const float2 metric =
-            log2(1.0f + float2(ScreenEyeDepth(bounds.x), ScreenEyeDepth(bounds.y))) / 12.0f;
+        const float nearDepth = ScreenEyeDepth(bounds.x);
+        const float farDepth = ScreenEyeDepth(bounds.y);
+        const float2 metric = log2(1.0f + float2(nearDepth, farDepth)) / 12.0f;
         return float4(saturate(metric), 0, 1);
     }
     if (debug >= LUX_DEBUG_SHADOW_MAP && debug <= LUX_DEBUG_VIRTUAL_SHADOW_PAGE) {

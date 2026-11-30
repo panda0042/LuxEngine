@@ -75,6 +75,23 @@
             "tone_mapping": {
               "type": "boolean"
             },
+            "ray_tracing": {
+              "type": "object",
+              "properties": {
+                "inherit_water_reflections": { "type": "boolean" }
+              }
+            },
+            "water_reflection": {
+              "type": "object",
+              "properties": {
+                "environment": { "type": "string" },
+                "rotation": { "type": "number" },
+                "intensity": { "type": "number" },
+                "face_size": { "type": "integer", "enum": [128, 256, 512] },
+                "temporal_antialiasing": { "type": "boolean" }
+              },
+              "required": ["environment", "rotation", "intensity"]
+            },
             "shadows": {
               "type": "boolean"
             },
@@ -402,6 +419,19 @@
         },
         "occlusion_texture": {
           "type": "string"
+        },
+        "emissive_texture": {
+          "type": "string"
+        },
+        "emissive": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 65504
+          }
         },
         "alpha_mode": {
           "type": "integer",

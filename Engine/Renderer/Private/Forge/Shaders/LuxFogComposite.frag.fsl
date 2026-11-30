@@ -38,8 +38,11 @@ float4 SampleFog(float2 uv, float depth) {
     // Recover positive eye depth from hardware Z without amplifying sky/far plane error.
     const float eyeDepth = EyeFogDepth(depth);
     const float4 spatial = float4((1.0f-t.x)*(1.0f-t.y),t.x*(1.0f-t.y),(1.0f-t.x)*t.y,t.x*t.y);
-    const float4 bilateral = spatial * float4(FogDepthWeight(a,eyeDepth),FogDepthWeight(uint2(b.x,a.y),eyeDepth),
-                                               FogDepthWeight(uint2(a.x,b.y),eyeDepth),FogDepthWeight(b,eyeDepth));
+    const float w00 = FogDepthWeight(a, eyeDepth);
+    const float w10 = FogDepthWeight(uint2(b.x, a.y), eyeDepth);
+    const float w01 = FogDepthWeight(uint2(a.x, b.y), eyeDepth);
+    const float w11 = FogDepthWeight(b, eyeDepth);
+    const float4 bilateral = spatial * float4(w00, w10, w01, w11);
     const float total = dot(bilateral,float4(1,1,1,1));
     const float4 weight = total > .0001f ? bilateral / total : spatial;
     const float zScale = FogDepthScale(maxDistance);

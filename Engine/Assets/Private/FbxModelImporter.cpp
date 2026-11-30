@@ -272,8 +272,6 @@ void ReadMaterials(const ufbx_scene& scene, ModelAsset& model) {
         material.baseColor.w = pbr.opacity.has_value ? Scalar(pbr.opacity.value_real) : 1.0f;
         material.metallic = pbr.metalness.has_value ? Scalar(pbr.metalness.value_real) : 0.0f;
         material.roughness = pbr.roughness.has_value ? Scalar(pbr.roughness.value_real) : 1.0f;
-        material.emissive =
-            pbr.emission_color.has_value ? Vector(pbr.emission_color.value_vec3) : Vec3{};
         material.baseColorTexture = TextureIndex(pbr.base_color, textureIndices);
         if (material.baseColorTexture < 0)
             material.baseColorTexture = TextureIndex(source->fbx.diffuse_color, textureIndices);
@@ -281,6 +279,20 @@ void ReadMaterials(const ufbx_scene& scene, ModelAsset& model) {
         material.metallicTexture = TextureIndex(pbr.metalness, textureIndices);
         material.roughnessTexture = TextureIndex(pbr.roughness, textureIndices);
         material.emissiveTexture = TextureIndex(pbr.emission_color, textureIndices);
+        if (material.emissiveTexture < 0)
+            material.emissiveTexture = TextureIndex(source->fbx.emission_color, textureIndices);
+        const auto& emission =
+            pbr.emission_color.has_value ? pbr.emission_color : source->fbx.emission_color;
+        const auto& emissionFactor =
+            pbr.emission_factor.has_value ? pbr.emission_factor : source->fbx.emission_factor;
+        if (emission.has_value)
+            material.emissive = Vector(emission.value_vec3);
+        else if (material.emissiveTexture >= 0)
+            material.emissive = {1, 1, 1};
+        const double strength =
+            emissionFactor.has_value ? std::max(0.0, Scalar(emissionFactor.value_real)) : 1.0;
+        for (auto* channel : {&material.emissive.x, &material.emissive.y, &material.emissive.z})
+            *channel = std::clamp(*channel * strength, 0.0, MaxEmissiveRadiance);
         material.occlusionTexture = TextureIndex(pbr.ambient_occlusion, textureIndices);
         material.doubleSided = source->features.double_sided.enabled;
         model.materials.push_back(std::move(material));

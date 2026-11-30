@@ -127,6 +127,7 @@ void Test() {
     settings.render3D.temporalSharpness = .55f;
     settings.render3D.rayTracing.shadows = true;
     settings.render3D.rayTracing.waterReflections = true;
+    settings.render3D.rayTracing.inheritWaterReflections = false;
     settings.render3D.rayTracing.restirIndirect = true;
     settings.render3D.rayTracing.maxBounces = 3;
     settings.render3D.rayTracing.temporalRestir = false;
@@ -175,7 +176,7 @@ void Test() {
     settings.render3D.fog.densityVariation = .5f;
     settings.render3D.fog.volumes.push_back({{1000000000.125, 5, -7}, 9.f, .0625f});
     settings.render3D.virtualShadows = true;
-    settings.render3D.waterReflection = {"Assets/lakeside.hdr", -112, 4, 256};
+    settings.render3D.waterReflection = {"Assets/lakeside.hdr", -112, 4, 256, true};
     settings.render3D.radianceCascades = {.5f, 4};
     Check(scene.SetSettings(settings), "render settings setup");
     std::string text;
@@ -216,14 +217,22 @@ void Test() {
 
     auto previousRayJson = json;
     previousRayJson["settings"]["render3d"]["ray_tracing"].erase("water_reflections");
+    previousRayJson["settings"]["render3d"]["ray_tracing"].erase("inherit_water_reflections");
+    previousRayJson["settings"]["render3d"]["water_reflection"].erase("temporal_antialiasing");
     Scene previousRayScene;
     Check(previousRayScene.DeserializeFromString(previousRayJson.dump()) &&
               previousRayScene.GetSettings().render3D.rayTracing.shadows &&
-              !previousRayScene.GetSettings().render3D.rayTracing.waterReflections,
-          "legacy ray tracing blocks load with water reflections disabled");
+              !previousRayScene.GetSettings().render3D.rayTracing.waterReflections &&
+              previousRayScene.GetSettings().render3D.rayTracing.inheritWaterReflections &&
+              !previousRayScene.GetSettings().render3D.waterReflection.temporalAntialiasing,
+          "legacy ray tracing blocks retain the prior water reflection defaults");
 
     Scene restored;
+    const auto emptySceneInstance = restored.GetRenderInstanceId(root.GetId());
     Check(restored.DeserializeFromString(text), "all component types load");
+    Check(restored.GetRenderInstanceId(root.GetId()) != scene.GetRenderInstanceId(root.GetId()) &&
+              restored.GetRenderInstanceId(root.GetId()) != emptySceneInstance,
+          "a loaded scene cannot reuse another scene or session's motion history");
     const auto& render = restored.GetSettings().render3D;
     Check(render.colorGrade == settings.render3D.colorGrade &&
               render.metering == settings.render3D.metering &&
@@ -253,7 +262,8 @@ void Test() {
           "authored visual settings survive scene serialization");
     Check(render.screenSpaceAntialiasing && render.temporalAntialiasing &&
               render.motionBlurShutter == .65f && render.temporalSharpness == .55f &&
-              render.rayTracing.waterReflections,
+              render.rayTracing.waterReflections && !render.rayTracing.inheritWaterReflections &&
+              render.waterReflection.temporalAntialiasing,
           "antialiasing and water reflection options survive a save and reload");
     Check(render.rayTracing.shadows && render.rayTracing.maxBounces == 3 &&
               render.fog.density == .0625f && render.fog.baseHeight == 1000000000.25 &&
@@ -270,12 +280,22 @@ void Test() {
     Check(lamp.wettingResponse == .75f && lamp.water && lamp.water->rippleStrength == .375f &&
               render.surfaceWetness == .35f,
           "water ripples and surface wetness survive a scene round trip");
-    Check(lamp.emissive.x == 3 && lamp.emissive.y == .25 &&
+    Check(lamp.emissive.x == 3 && lamp.emissive.y == .25 && lamp.overrideEmissive &&
               lamp.emissiveTexture == "Assets/lamp.png" && lamp.parallaxDepth == .04f &&
               lamp.heightTexture == "Assets/gravel-height.png" && lamp.terrainLayer &&
               lamp.terrainLayer->heightTexture == "Assets/grass-height.png" &&
               lamp.terrainLayer->heightBlend == .8f,
           "HDR emissive color and texture survive scene serialization");
+    auto zeroEmissionJson = json;
+    zeroEmissionJson["entities"][0]["components"]["mesh"]["emissive"] = {0, 0, 0};
+    Scene zeroEmissionScene;
+    Check(zeroEmissionScene.DeserializeFromString(zeroEmissionJson.dump()) &&
+              zeroEmissionScene.GetComponent<MeshRendererComponent>(root.GetId())
+                  .material.overrideEmissive &&
+              zeroEmissionScene.SerializeToString(second) &&
+              Json::parse(second)["entities"][0]["components"]["mesh"]["emissive"] ==
+                  Json::array({0, 0, 0}),
+          "an explicit black emissive override survives serialization");
     const auto& loadedCamera = restored.GetComponent<CameraComponent>(root.GetId());
     Check(loadedCamera.nearClip == .25f && loadedCamera.farClip == 2500.f,
           "camera clipping settings survive scene roundtrip");

@@ -695,9 +695,16 @@ void EditorWindow::BuildLayout() {
     meshLayout->addRow(LUX_UI_TEXT("표면 모드"), materialAlphaMode_);
     meshLayout->addRow(LUX_UI_TEXT("알파 임계값"), materialAlphaCutoff_);
     meshLayout->addRow(materialDoubleSided_);
+    overrideEmissive_ = new LuxUI::CheckBox(LUX_UI_TEXT("모델 발광 재정의"), meshGroup);
+    overrideEmissive_->setObjectName(LUX_UI_TEXT("materialOverrideEmissive"));
+    overrideEmissive_->setToolTip(
+        LUX_UI_TEXT("선택하면 아래 RGB를 적용합니다. RGB가 0이면 모델의 발광을 끕니다."));
+    meshLayout->addRow(overrideEmissive_);
+    connect(overrideEmissive_, &LuxUI::CheckBox::toggled, this,
+            [this] { OnMeshChanged(overrideEmissive_); });
     auto* emissionRow = new LuxUI::HBoxLayout;
     for (size_t i = 0; i < emissive_.size(); ++i) {
-        auto* channel = Number(meshGroup, 0, 65504, 0, .1);
+        auto* channel = Number(meshGroup, 0, LuxEngine::MaxEmissiveRadiance, 0, .1);
         channel->setObjectName(LUX_UI_TEXT("materialEmission%1").arg(i));
         emissionRow->addWidget(channel);
         emissive_[i] = channel;

@@ -387,6 +387,7 @@ private:
     LuxUI::CheckBox* materialDoubleSided_ = nullptr;
     std::array<LuxUI::LineEdit*, 6> materialMapPaths_{};
     std::array<LuxUI::DoubleSpinBox*, 3> emissive_{};
+    LuxUI::CheckBox* overrideEmissive_ = nullptr;
     LuxUI::DoubleSpinBox* materialParallaxDepth_ = nullptr;
     LuxUI::DoubleSpinBox* materialNormalScale_ = nullptr;
     LuxUI::DoubleSpinBox* materialOcclusionStrength_ = nullptr;

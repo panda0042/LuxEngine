@@ -24,9 +24,11 @@
 namespace {
 using Float3 = std::array<float, 3>;
 using Float4 = std::array<float, 4>;
-using InstanceData = std::array<Float4, 5>;
+constexpr uint32_t InstanceStride = 5;
+using InstanceData = std::array<Float4, InstanceStride>;
 constexpr uint32_t MaxTriangles = 2'000'000;
 constexpr uint32_t MaxInstances = 16'384;
+constexpr uint64_t InstanceBufferIdleFrames = 60;
 constexpr uint32_t VertexStride = sizeof(LuxForgeVertex);
 constexpr uint32_t PositionBytes = sizeof(Float3);
 constexpr uint32_t ColorOffset = offsetof(LuxForgeVertex, color);
@@ -72,8 +74,14 @@ struct RayMesh {
 
 struct FrameScene {
     AccelerationStructure* acceleration;
-    Buffer* instances;
+    Buffer* transientInstances;
     uint64_t frame;
+};
+
+struct InstanceSlot {
+    Buffer* buffer = nullptr;
+    uint32_t capacity = 0;
+    uint64_t lastFrame = 0;
 };
 
 struct RetiredAcceleration {
@@ -180,6 +188,7 @@ struct ForgeRayTracing {
     std::unordered_map<MeshKey, RayMesh, MeshKeyHash> meshes;
     std::vector<RayMesh*> scratch;
     std::vector<FrameScene> scenes;
+    std::vector<InstanceSlot> instanceSlots;
     std::vector<RetiredAcceleration> retiredAcceleration;
     std::vector<RetiredBuffer> retiredBuffers;
     Buffer* triangles = nullptr;
@@ -312,7 +321,7 @@ struct ForgeRayTracing {
     }
 };
 
-ForgeRayTracing* CreateForgeRayTracing(Renderer* renderer) {
+ForgeRayTracing* CreateForgeRayTracing(Renderer* renderer, uint32_t instancePoolSlots) {
     if (!renderer || !renderer->pGpu->mRayQuerySupported)
         return nullptr;
 #if defined(VULKAN)
@@ -336,6 +345,7 @@ ForgeRayTracing* CreateForgeRayTracing(Renderer* renderer) {
     auto* ray = new ForgeRayTracing;
     ray->renderer = renderer;
     ray->backend = backend;
+    ray->instanceSlots.resize(instancePoolSlots);
     return ray;
 }
 
@@ -352,9 +362,18 @@ void CollectForgeRayTracing(ForgeRayTracing* ray, uint64_t completedFrame) {
         if (scene.frame > complete)
             return false;
         removeAccelerationStructure(ray->backend, scene.acceleration);
-        removeResource(scene.instances);
+        if (scene.transientInstances)
+            removeResource(scene.transientInstances);
         return true;
     });
+    for (auto& slot : ray->instanceSlots) {
+        if (slot.buffer && slot.lastFrame <= completedFrame &&
+            (completedFrame == UINT64_MAX ||
+             completedFrame - slot.lastFrame >= InstanceBufferIdleFrames)) {
+            removeResource(slot.buffer);
+            slot = {};
+        }
+    }
     collect(ray->retiredAcceleration,
             [ray](const RetiredAcceleration& acceleration, uint64_t complete) {
                 if (acceleration.frame > complete)
@@ -445,6 +464,7 @@ void ForgetForgeRayBuffer(ForgeRayTracing* ray, Buffer* buffer, uint64_t frame) 
 }
 
 ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
+                                 uint64_t completedFrame, uint32_t instanceSlot,
                                  const ForgeRayDraw* draws, size_t count) {
     if (!ray || !count)
         return {};
@@ -486,14 +506,35 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
                        std::isfinite(draw.metallic) ? std::clamp(draw.metallic, 0.f, 1.f) : 0};
         material[1] = {std::isfinite(draw.roughness) ? std::clamp(draw.roughness, .045f, 1.f) : .5f,
                        water ? draw.water[3] : 1.f, 0, water ? 1.f : 0.f};
+        const auto* emissiveTint = input.emissiveTextureColor;
+        for (size_t channel = 0; channel < 3; ++channel)
+            material[2 + channel][3] =
+                draw.emissive[channel] * (emissiveTint ? emissiveTint[channel] : 1.f);
         materials.push_back(material);
         meshes.push_back(mesh);
     }
     if (instances.empty())
         return {};
 
+    const auto used = static_cast<uint32_t>(instances.size());
+    auto* slot = instanceSlot < ray->instanceSlots.size() &&
+                         ray->instanceSlots[instanceSlot].lastFrame <= completedFrame
+                     ? &ray->instanceSlots[instanceSlot]
+                     : nullptr;
+    const bool reuse = slot && slot->capacity >= used;
+    uint32_t instanceCapacity = used;
+    if (slot && !reuse) {
+        instanceCapacity = 1;
+        while (instanceCapacity < used)
+            instanceCapacity *= 2;
+    }
     auto* instanceBuffer =
-        CreateMetadata(static_cast<uint32_t>(instances.size()) * 5, "LuxForge ray instances");
+        reuse ? slot->buffer
+              : CreateMetadata(instanceCapacity * InstanceStride, "LuxForge ray instances");
+    if (!instanceBuffer && instanceCapacity != used) {
+        instanceCapacity = used;
+        instanceBuffer = CreateMetadata(used * InstanceStride, "LuxForge ray instances");
+    }
     if (!instanceBuffer)
         return {};
     for (size_t i = 0; i < meshes.size(); ++i) {
@@ -510,8 +551,20 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
     AccelerationStructure* tlas = nullptr;
     addAccelerationStructure(ray->backend, &desc, &tlas);
     if (!tlas) {
-        removeResource(instanceBuffer);
-        return {};
+        if (!reuse)
+            removeResource(instanceBuffer);
+        ForgeRayScene failed;
+        failed.instanceBufferAllocations = reuse ? 0u : 1u;
+        return failed;
+    }
+    if (slot) {
+        if (!reuse) {
+            if (slot->buffer)
+                removeResource(slot->buffer);
+            slot->buffer = instanceBuffer;
+            slot->capacity = instanceCapacity;
+        }
+        slot->lastFrame = frame;
     }
 
     uint32_t builds = 0;
@@ -548,12 +601,12 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                      VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
 #endif
-    ray->scenes.push_back({tlas, instanceBuffer, frame});
-    return {tlas, instanceBuffer, ray->triangles, builds + 1};
+    ray->scenes.push_back({tlas, slot ? nullptr : instanceBuffer, frame});
+    return {tlas, instanceBuffer, ray->triangles, builds + 1, reuse ? 0u : 1u, reuse ? 1u : 0u};
 }
 
 #else
-ForgeRayTracing* CreateForgeRayTracing(Renderer*) {
+ForgeRayTracing* CreateForgeRayTracing(Renderer*, uint32_t) {
     return nullptr;
 }
 
@@ -568,7 +621,8 @@ void UpdateForgeRayBuffer(ForgeRayTracing*, Buffer*, int, uint32_t, const void*,
 
 void ForgetForgeRayBuffer(ForgeRayTracing*, Buffer*, uint64_t) {}
 
-ForgeRayScene BuildForgeRayScene(ForgeRayTracing*, Cmd*, uint64_t, const ForgeRayDraw*, size_t) {
+ForgeRayScene BuildForgeRayScene(ForgeRayTracing*, Cmd*, uint64_t, uint64_t, uint32_t,
+                                 const ForgeRayDraw*, size_t) {
     return {};
 }
 #endif
