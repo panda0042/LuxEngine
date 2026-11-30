@@ -37,8 +37,18 @@
 #endif
 
 namespace LuxEngine {
-Scene::Scene() = default;
+namespace {
+std::atomic<uint32> nextRenderInstanceScope{1};
+}
+
+Scene::Scene()
+    : renderInstanceScope_(nextRenderInstanceScope.fetch_add(1, std::memory_order_relaxed)) {}
+
 Scene::~Scene() = default;
+
+uint64 Scene::GetRenderInstanceId(uint32 id) const {
+    return (static_cast<uint64>(renderInstanceScope_) << 32) | id;
+}
 
 Entity Scene::CreateEntity(const std::string& name) {
     if (nextEntityId_ == std::numeric_limits<uint32>::max())
@@ -607,7 +617,7 @@ void Scene::OnRender3D() {
         if (Finite(meshComp.material.albedoColor) && Finite(meshComp.material.metallic) &&
             Finite(meshComp.material.roughness)) {
             auto material = meshComp.material;
-            material.motionInstance = static_cast<uint64>(entity.GetId()) + 1;
+            material.motionInstance = GetRenderInstanceId(entity.GetId());
             for (auto* path : MaterialTexturePaths(material))
                 if (!path->empty())
                     *path = ResolveAssetPath(*path);
@@ -625,12 +635,12 @@ void Scene::OnRender3D() {
                     continue;
                 }
                 const auto* animation = entity.TryGetComponent<ModelAnimationComponent>();
-                Renderer3D::DrawMeshAsset(path, world, material, meshComp.modelSubmesh,
-                                          animation ? animation->clip : -1,
-                                          animation ? animation->time : 0.0, entity.GetId(),
-                                          animation ? animation->mixedPose.get() : nullptr,
-                                          animation ? animation->poseRevision : 0,
-                                          animation ? animation->mixedPose : nullptr);
+                Renderer3D::DrawMeshAsset(
+                    path, world, material, meshComp.modelSubmesh, animation ? animation->clip : -1,
+                    animation ? animation->time : 0.0, material.motionInstance,
+                    animation ? animation->mixedPose.get() : nullptr,
+                    animation ? animation->poseRevision : 0,
+                    animation ? animation->mixedPose : nullptr);
             }
         }
     }
@@ -1636,6 +1646,7 @@ void Scene::AdoptLoadedScene(Scene& parsed) {
     referenceIdentities_.swap(parsed.referenceIdentities_);
     entitiesByReferenceIdentity_.swap(parsed.entitiesByReferenceIdentity_);
     nextEntityId_ = parsed.nextEntityId_;
+    std::swap(renderInstanceScope_, parsed.renderInstanceScope_);
     std::swap(settings_, parsed.settings_);
     ResetPhysicsTiming();
     physics2D_.reset();

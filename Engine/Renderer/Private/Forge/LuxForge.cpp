@@ -269,7 +269,7 @@ struct LuxForgeDevice {
     double timestampFrequency = 0;
     uint32_t shadowQueries[8] = {};
     static constexpr uint32_t kSceneDescriptors = 7; // opaque, tone, water, screen capture
-    static constexpr uint32_t kSceneStride = 512;    // LuxSceneData block, CBV aligned
+    static constexpr uint32_t kSceneStride = 768;    // LuxSceneData block, CBV aligned
     static constexpr uint32_t kSceneIdleFrames = 60; // unused targets are released after this
 
     struct SceneTarget {
@@ -309,8 +309,8 @@ struct LuxForgeDevice {
     Sampler* materialSamplers[4] = {};
     float materialAnisotropy = 1;
     static constexpr uint32_t kMaterialBankSize = 4096;
-    Pipeline* materialPipelines[12] = {};
-    Pipeline* rayMaterialPipelines[12] = {};
+    Pipeline* materialPipelines[8] = {};
+    Pipeline* rayMaterialPipelines[8] = {};
     Pipeline* pipelineShadow = nullptr;
     Pipeline* pipelineOpaqueShadow = nullptr;
     Pipeline* pipelineSky = nullptr;
@@ -422,6 +422,18 @@ struct LuxForgeDevice {
         bool compositeAttempted = false;
     } temporal;
 
+    struct WaterTemporalState {
+        Shader* shader = nullptr;
+        Pipeline* pipelines[4] = {};
+        SceneTarget reflection[2], guide[2];
+        std::array<float, 16> matrix{};
+        std::array<double, 3> origin{};
+        std::array<float, 3> forward{};
+        uint64_t frame = 0, view = 0;
+        uint32_t environment = 0, waterEnvironment = 0, effects = 0, index = 0;
+        bool attempted = false, pipelineFailed = false;
+    } waterTemporal;
+
     std::vector<PendingTarget> pendingTargets;
     std::vector<EnvironmentSlot> environments = std::vector<EnvironmentSlot>(1); // id 0 unused
     std::vector<uint32_t> freeEnvironmentIds;
@@ -442,7 +454,7 @@ static_assert(std::is_standard_layout_v<LuxSceneData> &&
 static_assert(offsetof(LuxSceneData, shadowMatrix) == 96);
 static_assert(offsetof(LuxSceneData, rayOptions) == 192);
 static_assert(offsetof(LuxSceneData, virtualShadowPages) == 224);
-static_assert(sizeof(LuxSceneData) == 464 && sizeof(LuxSceneData) <= LuxForgeDevice::kSceneStride);
+static_assert(sizeof(LuxSceneData) == 576 && sizeof(LuxSceneData) <= LuxForgeDevice::kSceneStride);
 
 #if defined(DIRECT3D12)
 constexpr DescriptorType UniformBufferDescriptor = DESCRIPTOR_TYPE_UNDEFINED;
@@ -1388,7 +1400,10 @@ LuxForgeDevice* Create(const LuxForgeInitDesc* desc, char* error, size_t errorSi
 #endif
     }
     device->renderer = g_SharedRenderer;
-    device->rayTracing = CreateForgeRayTracing(device->renderer);
+    device->rayTracing = CreateForgeRayTracing(
+        device->renderer, desc->disableRayInstancePool
+                              ? 0
+                              : device->framesInFlight * LuxForgeDevice::kMaxScenePasses);
     ++g_RendererUsers;
     QueueDesc queue = {};
     queue.mType = QUEUE_TYPE_GRAPHICS;
@@ -1515,9 +1530,13 @@ int BeginFrame(LuxForgeDevice* device) {
     device->frameStats.computeDispatches = 0;
     device->frameStats.rayTracedPasses = 0;
     device->frameStats.accelerationStructureBuilds = 0;
+    device->frameStats.rayInstanceBufferAllocations = 0;
+    device->frameStats.rayInstanceBufferReuses = 0;
     device->frameStats.volumetricFogPasses = 0;
     device->frameStats.rayVolumetricFogPasses = 0;
     device->frameStats.waterReflectionPasses = 0;
+    device->frameStats.waterTemporalResolvePasses = 0;
+    device->frameStats.waterTemporalHistoryPasses = 0;
     device->frameStats.temporalResolvePasses = 0;
     device->frameStats.temporalHistoryPasses = 0;
     device->frameStats.restirPasses = 0;
@@ -2522,7 +2541,7 @@ void RetirePostTargets(LuxForgeDevice* device) {
     for (auto& history : post.exposure) {
         for (auto& target : history.values)
             RetireTarget(device, target);
-        history = {};
+        history = LuxForgeDevice::PostState::Exposure{};
     }
     post.frame = 0;
 }
@@ -2548,12 +2567,23 @@ void ShutdownPost(LuxForgeDevice* device) {
             removeShader(device->renderer, shader);
     if (post.constants)
         removeResource(post.constants);
-    post = {};
+    post = LuxForgeDevice::PostState{};
+}
+
+void RetireWaterTemporal(LuxForgeDevice* device) {
+    auto& temporal = device->waterTemporal;
+    for (unsigned i = 0; i < 2; ++i) {
+        RetireTarget(device, temporal.reflection[i]);
+        RetireTarget(device, temporal.guide[i]);
+    }
+    temporal.frame = 0;
+    temporal.index = 0;
 }
 
 void RetireWaterTargets(LuxForgeDevice* device) {
     RetireTarget(device, device->waterHdr);
     RetireTarget(device, device->waterDepth);
+    RetireWaterTemporal(device);
 }
 
 void RetireTemporal(LuxForgeDevice* device) {
@@ -2624,6 +2654,9 @@ void BeginSceneFrame(LuxForgeDevice* device) {
     if (device->waterHdr.target &&
         last - device->waterHdr.lastUsedFrame >= LuxForgeDevice::kSceneIdleFrames)
         RetireWaterTargets(device);
+    else if (device->waterTemporal.reflection[0].target && last >= device->waterTemporal.frame &&
+             last - device->waterTemporal.frame >= LuxForgeDevice::kSceneIdleFrames)
+        RetireWaterTemporal(device);
     if (device->hdr.target &&
         last - device->hdr.lastUsedFrame >= LuxForgeDevice::kSceneIdleFrames) {
         RetireTarget(device, device->hdr);
@@ -2681,8 +2714,10 @@ BlendStateDesc SceneBlendState() {
     return blend;
 }
 
+template <size_t N>
 bool CreateMaterialPipelines(LuxForgeDevice* device, PipelineDesc desc, Shader* shader,
-                             Pipeline* (&pipelines)[12]) {
+                             Pipeline* (&pipelines)[N], uint32_t targetCount = 1,
+                             uint32_t variants = UINT32_MAX) {
     VertexLayout layout;
     MeshVertexLayout(layout);
     DepthStateDesc depth = {};
@@ -2690,25 +2725,27 @@ bool CreateMaterialPipelines(LuxForgeDevice* device, PipelineDesc desc, Shader* 
     depth.mDepthFunc = CMP_LEQUAL;
     RasterizerStateDesc raster = {};
     BlendStateDesc blend = SceneBlendState();
-    TinyImageFormat format = kHdrFormat;
+    TinyImageFormat formats[] = {kHdrFormat, kHdrFormat, kHdrFormat};
     auto& graphics = desc.mGraphicsDesc;
     graphics.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
     graphics.mSampleCount = SAMPLE_COUNT_1;
     graphics.mDepthStencilFormat = kDepthFormat;
-    graphics.mRenderTargetCount = 1;
-    graphics.pColorFormats = &format;
+    graphics.mRenderTargetCount = targetCount;
+    graphics.pColorFormats = formats;
     graphics.pShaderProgram = shader;
     graphics.pVertexLayout = &layout;
     graphics.pRasterizerState = &raster;
     graphics.pDepthState = &depth;
-    for (uint32_t mode = 0; mode < 3; ++mode) {
-        depth.mDepthWrite = mode != 2;
-        graphics.pBlendState = mode == 2 ? &blend : nullptr;
+    for (uint32_t mode = 0; mode < N / 4; ++mode) {
+        depth.mDepthWrite = mode == 0;
+        graphics.pBlendState = mode == 0 ? nullptr : &blend;
         for (uint32_t sided = 0; sided < 2; ++sided) {
             raster.mCullMode = sided ? CULL_MODE_NONE : CULL_MODE_BACK;
             for (uint32_t mirrored = 0; mirrored < 2; ++mirrored) {
                 raster.mFrontFace = mirrored ? FRONT_FACE_CW : FRONT_FACE_CCW;
                 const uint32_t variant = (mode * 2 + sided) * 2 + mirrored;
+                if (!(variants & (1u << variant)) || pipelines[variant])
+                    continue;
                 addPipeline(device->renderer, &desc, &pipelines[variant]);
                 if (!pipelines[variant])
                     return false;
@@ -2744,6 +2781,37 @@ bool InitRayScene(LuxForgeDevice* device) {
     addDescriptorSet(device->renderer, &setDesc, &device->raySceneSet);
 #endif
     return device->raySceneSet != nullptr;
+}
+
+bool PrepareWaterTemporal(LuxForgeDevice* device, uint32_t variants) {
+    auto& temporal = device->waterTemporal;
+    if (!temporal.attempted) {
+        temporal.attempted = true;
+        temporal.shader = LoadShader(device, "luxscene.vert", "luxscene_water_temporal.frag");
+    }
+    if (!temporal.shader || temporal.pipelineFailed)
+        return false;
+    PipelineDesc desc = {};
+    desc.mType = PIPELINE_TYPE_GRAPHICS;
+    PIPELINE_LAYOUT_DESC(
+        desc, SRT_LAYOUT_DESC(LuxRaySceneSrt, Persistent), SRT_LAYOUT_DESC(LuxSceneSrt, PerFrame),
+        SRT_LAYOUT_DESC(LuxSceneSrt, PerBatch), SRT_LAYOUT_DESC(LuxSceneSrt, PerDraw));
+    if (!CreateMaterialPipelines(device, desc, temporal.shader, temporal.pipelines, 3, variants)) {
+        temporal.pipelineFailed = true;
+        return false;
+    }
+    if (temporal.reflection[0].target)
+        return true;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!AddSceneTarget(device, temporal.reflection[i], device->width, device->height,
+                            kHdrFormat, 8, "LuxForge water reflection history") ||
+            !AddSceneTarget(device, temporal.guide[i], device->width, device->height, kHdrFormat, 8,
+                            "LuxForge water reflection guide")) {
+            RetireWaterTemporal(device);
+            return false;
+        }
+    }
+    return true;
 }
 #endif
 
@@ -2944,6 +3012,11 @@ void ShutdownScene(LuxForgeDevice* device) {
             removePipeline(device->renderer, pipeline);
     if (device->shaderRayScene)
         removeShader(device->renderer, device->shaderRayScene);
+    for (auto* pipeline : device->waterTemporal.pipelines)
+        if (pipeline)
+            removePipeline(device->renderer, pipeline);
+    if (device->waterTemporal.shader)
+        removeShader(device->renderer, device->waterTemporal.shader);
     for (auto& frame : device->materialSets)
         for (auto*& bank : frame) {
             if (bank)
@@ -3161,6 +3234,11 @@ bool SceneDrawUsable(const LuxForgeDevice* device, const LuxForgeSceneDraw& draw
         if (texture &&
             (texture > LuxForgeDevice::kMaxTextures || !device->textures[texture].texture))
             return false;
+    if (!std::isfinite(draw.triplanarScale) || draw.triplanarScale < 0 ||
+        draw.triplanarScale > 512 ||
+        (draw.triplanarScale > 0 &&
+         (draw.alphaMode != 0 || WaterDraw(draw) || draw.terrainColor || draw.parallaxDepth > 0)))
+        return false;
     if (!std::isfinite(draw.parallaxDepth) || draw.parallaxDepth < 0 || draw.parallaxDepth > 1 ||
         !std::isfinite(draw.heightBlend) || draw.heightBlend < 0 || draw.heightBlend > 1)
         return false;
@@ -3255,17 +3333,24 @@ void BindPipeline(LuxForgeDevice* device, Cmd* cmd, Pipeline* pipeline) {
     ++device->frameStats.pipelineBinds;
 }
 
-Pipeline* MaterialPipeline(LuxForgeDevice* device, const LuxForgeSceneDraw& draw, bool rayTracing) {
-    const uint32_t mode = WaterDraw(draw) ? 0 : draw.alphaMode;
-    const uint32_t variant =
-        (mode * 2 + (draw.doubleSided ? 1 : 0)) * 2 + (MirroredTransform(draw.model) ? 1 : 0);
+uint32_t MaterialPipelineVariant(const LuxForgeSceneDraw& draw) {
+    const uint32_t mode = draw.alphaMode == 2 && !WaterDraw(draw) ? 1 : 0;
+    return (mode * 2 + (draw.doubleSided ? 1 : 0)) * 2 + (MirroredTransform(draw.model) ? 1 : 0);
+}
+
+Pipeline* MaterialPipeline(LuxForgeDevice* device, const LuxForgeSceneDraw& draw, bool rayTracing,
+                           bool waterTemporal = false) {
+    const uint32_t variant = MaterialPipelineVariant(draw);
+    if (waterTemporal)
+        return device->waterTemporal.pipelines[variant];
     return rayTracing ? device->rayMaterialPipelines[variant] : device->materialPipelines[variant];
 }
 
 Pipeline* DrawSceneMeshes(LuxForgeDevice* device, Cmd* cmd, const std::vector<SceneMesh>& draws,
                           uint32_t firstDraw, size_t begin, size_t end, Pipeline* pipeline,
                           uint32_t sceneEntry, Pipeline* shadowPipeline, bool rayTracing = false,
-                          uint32_t shadowPages = LUX_VIRTUAL_SHADOW_ALL_PAGES) {
+                          uint32_t shadowPages = LUX_VIRTUAL_SHADOW_ALL_PAGES,
+                          bool waterTemporal = false) {
     const uint32_t stride = LuxForgeDevice::kVertexStride;
     const uint64_t offset = 0;
     const bool opaqueShadow = shadowPipeline == device->pipelineOpaqueShadow;
@@ -3276,8 +3361,8 @@ Pipeline* DrawSceneMeshes(LuxForgeDevice* device, Cmd* cmd, const std::vector<Sc
         if (shadowPipeline &&
             (draw.alphaMode == 2 || WaterDraw(draw) || !(draw.shadowPageMask & shadowPages)))
             continue;
-        Pipeline* next =
-            shadowPipeline ? shadowPipeline : MaterialPipeline(device, draw, rayTracing);
+        Pipeline* next = shadowPipeline ? shadowPipeline
+                                        : MaterialPipeline(device, draw, rayTracing, waterTemporal);
         if (next != pipeline) {
             BindPipeline(device, cmd, next);
             if (shadowPipeline)
@@ -3312,18 +3397,18 @@ Pipeline* DrawSceneMeshes(LuxForgeDevice* device, Cmd* cmd, const std::vector<Sc
 }
 
 void DrawColorMeshes(LuxForgeDevice* device, Cmd* cmd, const std::vector<SceneMesh>& draws,
-                     uint32_t firstDraw, size_t begin, size_t end, uint32_t entry,
-                     bool rayTracing) {
+                     uint32_t firstDraw, size_t begin, size_t end, uint32_t entry, bool rayTracing,
+                     bool waterTemporal = false) {
     if (begin == end)
         return;
-    auto* pipeline = MaterialPipeline(device, *draws[begin].draw, rayTracing);
+    auto* pipeline = MaterialPipeline(device, *draws[begin].draw, rayTracing, waterTemporal);
     BindPipeline(device, cmd, pipeline);
     BindDescriptors(device, cmd, entry, rayTracing ? device->raySceneSet : device->sceneSet);
     BindDescriptors(device, cmd,
                     device->frameSlot * LuxForgeDevice::kMaxLightBlocks + device->currentLight,
                     device->lightSet);
-    DrawSceneMeshes(device, cmd, draws, firstDraw, begin, end, pipeline, entry, nullptr,
-                    rayTracing);
+    DrawSceneMeshes(device, cmd, draws, firstDraw, begin, end, pipeline, entry, nullptr, rayTracing,
+                    LUX_VIRTUAL_SHADOW_ALL_PAGES, waterTemporal);
 }
 
 void WriteSceneMaterial(LuxForgeDevice* device, uint32_t materialIndex,
@@ -3367,6 +3452,8 @@ void WriteSceneMaterial(LuxForgeDevice* device, uint32_t materialIndex,
 #include "LuxTemporal.inl"
 #include "LuxVirtualShadow.inl"
 
+#include "LuxWaterTemporal.inl"
+
 #include "LuxScenePasses.inl"
 
 uint8_t* WriteSceneConstants(LuxForgeDevice* device, const LuxForgeScene& scene, uint32_t pass,
@@ -3408,6 +3495,13 @@ uint8_t* WriteSceneConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
                 sizeof scene.foliageContacts);
     std::memcpy(constants.weatherOrigin, scene.weatherOrigin, sizeof constants.weatherOrigin);
     constants.waterReflection[0] = customWaterEnvironment ? 1.f : 0.f;
+    if (scene.waterReflection[3] >= 1.f && scene.shoreRunup > 0.f &&
+        std::isfinite(scene.shoreRunup) && std::isfinite(scene.temporalOrigin[0]) &&
+        std::isfinite(scene.temporalOrigin[2])) {
+        constants.coastalShore[0] = std::clamp(scene.shoreRunup, 0.f, 1.f);
+        constants.coastalShore[1] = static_cast<float>(std::fmod(scene.temporalOrigin[0], 256.));
+        constants.coastalShore[2] = static_cast<float>(std::fmod(scene.temporalOrigin[2], 256.));
+    }
     std::memcpy(constants.virtualShadowPages, shadowPlan.packed.data(),
                 sizeof constants.virtualShadowPages);
     auto* destination =
@@ -3447,6 +3541,9 @@ uint32_t WriteSceneDraws(LuxForgeDevice* device, const LuxForgeScene& scene,
                                ((draw.sampling & LUX_FORGE_LAYER_NORMAL_VARIANCE) ? 1024 : 0));
         std::copy_n(draw.emissive, 3, block.emissive);
         block.emissive[3] = draw.emissiveTexture ? 1.f : 0.f;
+        block.projectionOptions[0] = draw.triplanarScale;
+        block.projectionOptions[1] =
+            (draw.sampling & LUX_FORGE_SAMPLING_WATER_SPECULAR_AA) ? 1.f : 0.f;
         std::copy_n(draw.lobes, 4, block.lobes);
         std::copy_n(draw.optics, 4, block.optics);
         std::copy_n(draw.specular, 4, block.specular);
@@ -3641,7 +3738,8 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
                                  : environment.maps[3];
     }
     constexpr uint32_t commonDescriptors = 18;
-    DescriptorData params[commonDescriptors + 6] = {};
+    constexpr uint32_t rayDescriptors = 8;
+    DescriptorData params[commonDescriptors + rayDescriptors] = {};
     for (uint32_t i = 0; i < 8; ++i) {
         params[i].mIndex = indices[i];
         params[i].ppTextures = &textures[i];
@@ -3748,6 +3846,7 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
     bool rayTracing = false;
     bool waterRayTracing = false;
     AccelerationStructure* fogRays = nullptr;
+    WaterTemporalFrame waterTemporal;
 #if defined(VULKAN) || defined(DIRECT3D12)
 #if defined(VULKAN)
     const bool cascades = scene->cascadeOptions[0] > 0;
@@ -3776,11 +3875,17 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
             if (!slot.ocean && !slot.skin)
                 rayDraws.push_back(
                     {&draw, slot.buffer, device->buffers[draw.indexBuffer].buffer,
-                     draw.texture ? device->textures[draw.texture].rayTint.data() : nullptr});
+                     draw.texture ? device->textures[draw.texture].rayTint.data() : nullptr,
+                     draw.emissiveTexture ? device->textures[draw.emissiveTexture].rayTint.data()
+                                          : nullptr});
         }
-        auto result = BuildForgeRayScene(device->rayTracing, cmd, thisFrame, rayDraws.data(),
-                                         rayDraws.size());
+        const auto instanceSlot = device->frameSlot * LuxForgeDevice::kMaxScenePasses + pass;
+        auto result =
+            BuildForgeRayScene(device->rayTracing, cmd, thisFrame, device->completedFrames,
+                               instanceSlot, rayDraws.data(), rayDraws.size());
         device->frameStats.accelerationStructureBuilds += result.builds;
+        device->frameStats.rayInstanceBufferAllocations += result.instanceBufferAllocations;
+        device->frameStats.rayInstanceBufferReuses += result.instanceBufferReuses;
         if (rayFog)
             fogRays = result.scene;
         if (result.scene && rayShading) {
@@ -3823,22 +3928,41 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
             rayParams[4].ppBuffers = &restirLighting;
             rayParams[5].mIndex = SRT_RES_IDX(LuxRaySceneSrt, Persistent, gCascadeIrradiance);
             rayParams[5].ppBuffers = &cascadeLighting;
+            auto* previousReflection = device->textures[device->whiteTexture].texture;
+            auto* previousGuide = previousReflection;
+            rayParams[6].mIndex = SRT_RES_IDX(LuxRaySceneSrt, Persistent, gWaterPreviousReflection);
+            rayParams[6].ppTextures = &previousReflection;
+            rayParams[7].mIndex = SRT_RES_IDX(LuxRaySceneSrt, Persistent, gWaterPreviousGuide);
+            rayParams[7].ppTextures = &previousGuide;
             if (device->raySceneSet != device->sceneSet) {
                 setSurface(entry, device->raySceneSet);
                 if (water)
                     setSurface(waterEntry, device->raySceneSet);
             }
             textures[5] = textures[6] = environment.maps[3];
-            updateDescriptorSet(device->renderer, entry, device->raySceneSet, commonDescriptors + 6,
-                                params);
+            updateDescriptorSet(device->renderer, entry, device->raySceneSet,
+                                commonDescriptors + rayDescriptors, params);
             if (water) {
                 textures[5] = device->hdr.target->pTexture;
                 textures[6] = device->sceneDepth.target->pTexture;
+                uint32_t variants = 0;
+                if (pass == 0 && scene->waterReflectionTemporal && (activeEffects & 128u))
+                    for (size_t i = opaqueEnd; i < waterEnd; ++i)
+                        variants |= 1u << MaterialPipelineVariant(*visible[i].draw);
+                if (variants && PrepareWaterTemporal(device, variants)) {
+                    PrepareWaterTemporalFrame(device, *scene, thisFrame, activeEffects,
+                                              sceneUniforms, waterTemporal);
+                    if (waterTemporal.historyValid) {
+                        const auto& state = device->waterTemporal;
+                        previousReflection = state.reflection[state.index].target->pTexture;
+                        previousGuide = state.guide[state.index].target->pTexture;
+                    }
+                }
                 updateDescriptorSet(device->renderer, waterEntry, device->raySceneSet,
-                                    commonDescriptors + 6, params);
+                                    commonDescriptors + rayDescriptors, params);
             }
             rayTracing = (activeEffects & ~waterOnlyEffects) != 0;
-            waterRayTracing = water && (activeEffects & (1u | 2u | waterOnlyEffects)) != 0;
+            waterRayTracing = water && (activeEffects & (1u | waterOnlyEffects)) != 0;
             device->frameStats.rayTracedPasses += rayTracing || waterRayTracing ? 1u : 0u;
         }
     }
@@ -3858,7 +3982,10 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
     DrawHdrPass(recording, entry, scene->options[3] > 0.5f, water || compositeBlend, rayTracing,
                 device->hdr, device->sceneDepth);
     if (water)
-        DrawWaterPass(recording, waterEntry, waterRayTracing, rayTracing, compositeBlend);
+        DrawWaterPass(recording, waterEntry, waterRayTracing, rayTracing, compositeBlend,
+                      waterTemporal);
+    if (waterTemporal.active)
+        RecordWaterTemporal(device, *scene, thisFrame, waterTemporal);
 
     Texture* resolved = nullptr;
     if (trackMotion) {
@@ -3895,18 +4022,19 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
     }
 
     // Tone mapping onto the swap chain (keeps its contents and the main depth buffer).
+    const bool fogEnabled = scene->fogColorDensity[3] > 0 || scene->fogMedia[3] > 0;
+    const bool fogSpatialAA = fogEnabled && (static_cast<uint32_t>(scene->options[2]) & 2u);
     const bool postEnabled =
-        scene->postEffects[0] > 0 || scene->postEffects[2] > 0 || scene->physicalCocFraction > 0 ||
-        scene->autoExposure > 0 || scene->localExposure > 0 || scene->lensFlareStrength > 0 ||
+        fogSpatialAA || scene->postEffects[0] > 0 || scene->postEffects[2] > 0 ||
+        scene->physicalCocFraction > 0 || scene->autoExposure > 0 || scene->localExposure > 0 ||
+        scene->lensFlareStrength > 0 ||
         std::any_of(std::begin(scene->optics), std::end(scene->optics),
                     [](float v) { return v != 0; }) ||
         ((scene->gradingTexture || scene->gradingTextureB) && scene->gradingStrength > 0) ||
         scene->gradeControls[3] > 0 || scene->meterResponse[2] != 0 || scene->postDebugView != 0;
     uint32_t postLevels = 0;
     if (postEnabled && PreparePost(device, *scene, pass, postLevels)) {
-        auto* fogTarget = (scene->fogColorDensity[3] > 0 || scene->fogMedia[3] > 0)
-                              ? &device->post.fogColor
-                              : nullptr;
+        auto* fogTarget = fogEnabled ? &device->post.fogColor : nullptr;
         auto& color = water ? device->waterHdr : device->hdr;
         auto& depth = water ? device->waterDepth : device->sceneDepth;
         Texture* source = resolved ? resolved : color.target->pTexture;

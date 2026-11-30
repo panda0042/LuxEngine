@@ -151,6 +151,7 @@ bool ForgeBackend::Initialize(Window& window, const GpuDeviceConfig& config) {
     desc.vsync = config.vsync ? 1 : 0;
     desc.validation = config.validation == GpuValidation::Off ? 0 : 1;
     desc.maxFrameVertexBytes = config.maxFrameVertexBytes;
+    desc.disableRayInstancePool = config.disableRayInstancePool;
     char error[512] = {};
     lib->device = lib->api->create(&desc, error, sizeof(error));
     if (!lib->device)
@@ -237,9 +238,13 @@ void ForgeBackend::CollectFrameStats(GpuFrameStats& frame) const {
     frame.computeDispatches = stats.computeDispatches;
     frame.rayTracedPasses = stats.rayTracedPasses;
     frame.accelerationStructureBuilds = stats.accelerationStructureBuilds;
+    frame.rayInstanceBufferAllocations = stats.rayInstanceBufferAllocations;
+    frame.rayInstanceBufferReuses = stats.rayInstanceBufferReuses;
     frame.volumetricFogPasses = stats.volumetricFogPasses;
     frame.rayVolumetricFogPasses = stats.rayVolumetricFogPasses;
     frame.waterReflectionPasses = stats.waterReflectionPasses;
+    frame.waterTemporalResolvePasses = stats.waterTemporalResolvePasses;
+    frame.waterTemporalHistoryPasses = stats.waterTemporalHistoryPasses;
     frame.temporalResolvePasses = stats.temporalResolvePasses;
     frame.temporalHistoryPasses = stats.temporalHistoryPasses;
     frame.restirPasses = stats.restirPasses;
@@ -668,6 +673,7 @@ public:
         d.metallicTexture = static_cast<uint32_t>(draw.metallicTexture);
         d.roughnessTexture = static_cast<uint32_t>(draw.roughnessTexture);
         d.occlusionTexture = static_cast<uint32_t>(draw.occlusionTexture);
+        d.triplanarScale = draw.triplanarScale;
         d.emissiveTexture = static_cast<uint32_t>(draw.emissiveTexture);
         d.emissive[0] = float(draw.emissive.x);
         d.emissive[1] = float(draw.emissive.y);
@@ -719,6 +725,13 @@ public:
                environment_.activeRevision == environment_.requestedRevision && !environment_.job;
     }
 
+    bool WaterReflectionReady() const override {
+        return waterEnvironmentRequested_ &&
+               waterEnvironment_.Matches(waterEnvironment_.requestedPath) &&
+               waterEnvironment_.activeRevision == waterEnvironment_.requestedRevision &&
+               !waterEnvironment_.job;
+    }
+
     double EnvironmentPreparationMs() const override {
         return environment_.preparationMs;
     }
@@ -750,12 +763,15 @@ public:
                         settings.imageBasedLighting || settings.showSkybox);
         const bool active = environment_.Matches(settings.environmentPath);
         const auto& water = settings.waterReflection;
-        if (!water.environmentPath.empty())
+        waterEnvironmentRequested_ = !water.environmentPath.empty();
+        if (waterEnvironmentRequested_)
             PollEnvironment(*lib, waterEnvironment_, water.environmentPath, true, water.faceSize);
 
         LuxForgeScene scene = {};
         CopyMatrix(scene.viewProjection, viewProjection);
         scene.temporalView = temporalView_;
+        scene.waterReflectionTemporal = water.temporalAntialiasing ? temporalView_ : 0;
+        scene.shoreRunup = coastalWater ? coastalWater->shoreRunup : 0.f;
         scene.postView = temporalView_;
         Copy4(scene.optics, {settings.vignette, settings.filmGrain, settings.chromaticAberration,
                              settings.lensDistortion});
@@ -926,10 +942,12 @@ public:
         if (coastalWater)
             scene.waterReflection[3] = coastalWater->timeSeconds + 1.f;
         const auto& rays = settings.rayTracing;
+        const bool waterReflections =
+            rays.waterReflections || (rays.reflections && rays.inheritWaterReflections);
         const unsigned effects = (rays.shadows ? 1u : 0u) | (rays.reflections ? 2u : 0u) |
                                  (rays.refractions ? 4u : 0u) | (rays.indirectDiffuse ? 8u : 0u) |
                                  (rays.restirDirect ? 16u : 0u) | (rays.restirIndirect ? 32u : 0u) |
-                                 (rays.waterReflections ? 128u : 0u);
+                                 (waterReflections ? 128u : 0u);
         Copy4(scene.rayOptions, {static_cast<float>(effects), rays.maxDistance,
                                  static_cast<float>(rays.maxBounces), rays.indirectStrength});
         const auto& fog = settings.fog;
@@ -1159,6 +1177,7 @@ private:
     std::string gradingError_;
     SceneEnvironment environment_;
     SceneEnvironment waterEnvironment_;
+    bool waterEnvironmentRequested_ = false;
 };
 
 std::unique_ptr<Rhi::Scene3DRenderer> ForgeBackend::CreateScene3DRenderer() {

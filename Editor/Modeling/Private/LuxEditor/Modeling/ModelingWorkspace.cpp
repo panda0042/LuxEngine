@@ -86,6 +86,7 @@ bool SameMaterial(Scene& scene, const Material3D& left, const Material3D& right)
                           value.emissive.x,
                           value.emissive.y,
                           value.emissive.z,
+                          value.overrideEmissive,
                           value.textureSampling.mipmaps,
                           value.textureSampling.addressMode,
                           value.textureSampling.anisotropic,

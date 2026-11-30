@@ -2345,6 +2345,191 @@ std::array<int, 4> At(const GpuFrameCapture& c, float fx, float fy) {
     return {p[0], p[1], p[2], p[3]};
 }
 
+void EmissiveModelPostProcessing() {
+    const std::string gltf = LUX_EMISSIVE_FIXTURE_DIR "/EmissiveQuad.gltf";
+    const std::string fbx = LUX_EMISSIVE_FIXTURE_DIR "/EmissiveQuad.fbx";
+    std::string error;
+    const auto gltfAsset = ModelAsset::Load(gltf, error);
+    if (!gltfAsset || gltfAsset->materials.empty()) {
+        std::printf("  glTF emissive fixture: %s\n", error.c_str());
+        return Check(false, "glTF emissive fixture imports");
+    }
+    const auto fbxAsset = ModelAsset::Load(fbx, error);
+    if (!fbxAsset || fbxAsset->materials.empty()) {
+        std::printf("  FBX emissive fixture: %s\n", error.c_str());
+        return Check(false, "FBX emissive fixture imports");
+    }
+    const auto& gltfMaterial = gltfAsset->materials.front();
+    const auto& fbxMaterial = fbxAsset->materials.front();
+    Check(gltfMaterial.emissiveTexture >= 0 && std::abs(gltfMaterial.emissive.x - 1.95) < .001 &&
+              std::abs(fbxMaterial.emissive.z - 1.7) < .001,
+          "glTF and FBX retain authored HDR emission factors and the glTF texture");
+
+    Session session(320, 180, {}, true);
+    if (!session.ok)
+        return Check(false, "session for imported emissive models");
+    uint32 width = 0, height = 0;
+    if (!session.window.GetFramebufferSize(width, height) || !width || !height)
+        return Check(false, "emissive test framebuffer has a usable size");
+    PerspectiveCamera camera(ToRadians(60), double(width) / height, .1, 100);
+    camera.SetPosition({0, 0, 3});
+    camera.SetTarget({0, 0, 0});
+    Renderer3D::Context context(&session.gpu);
+    Render3DSettings settings;
+    settings.imageBasedLighting = settings.shadows = settings.toneMapping = false;
+    settings.sun.intensity = settings.environmentIntensity = 0;
+    settings.environmentColor = {};
+    settings.bloomThreshold = .15f;
+    Material3D material;
+    material.albedoColor = {0, 0, 0, 1};
+    material.doubleSided = true;
+    Material3D backdrop;
+    backdrop.albedoColor = {0, 0, 0, 1};
+    const auto capture = [&](GpuFrameCapture& frame) {
+        return CaptureFrame(session, frame, [&] {
+            if (!session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            context.BeginScene(camera, settings, 1);
+            context.DrawCube({0, 0, -2}, {12, 12, .1}, backdrop);
+            const bool gltfDrawn =
+                context.DrawMeshAsset(gltf, Mat4::Translate({-.73, 0, 0}), material, 0);
+            const bool fbxDrawn =
+                context.DrawMeshAsset(fbx, Mat4::Translate({.73, 0, 0}), material, 0);
+            context.EndScene();
+            return gltfDrawn && fbxDrawn && context.GetLastAssetError().empty();
+        });
+    };
+    GpuFrameCapture base, bloom, suppressed;
+    if (!capture(base))
+        return Check(false, "imported emissive models capture with lighting and bloom disabled");
+    settings.bloomIntensity = 1;
+    if (!capture(bloom) || bloom.width != base.width || bloom.height != base.height)
+        return Check(false, "imported emissive models capture with bloom enabled");
+    settings.bloomIntensity = 0;
+    material.overrideEmissive = true;
+    if (!capture(suppressed))
+        return Check(false, "imported emissive models capture with a zero RGB override");
+
+    const auto darkRed = At(base, .34f, .5f);
+    const auto brightRed = At(base, .43f, .5f);
+    const auto blue = At(base, .62f, .5f);
+    Check(darkRed[0] > 40 && brightRed[0] > darkRed[0] + 45 && brightRed[0] > brightRed[1] + 45,
+          "the glTF emissive texture modulates output with scene lighting disabled");
+    Check(blue[2] > 115 && blue[2] > blue[1] + 45,
+          "the FBX material emits blue with scene lighting disabled");
+    int redHalo = 0, blueHalo = 0;
+    for (uint32 y = 0; y < base.height; ++y)
+        for (uint32 x = 0; x < base.width; ++x) {
+            const auto* before = Pixel(base, x, y);
+            if (before[0] > 1 || before[1] > 1 || before[2] > 1)
+                continue;
+            const auto* after = Pixel(bloom, x, y);
+            if (x < base.width / 2)
+                redHalo = std::max(redHalo, int(after[0]) - before[0]);
+            else
+                blueHalo = std::max(blueHalo, int(after[2]) - before[2]);
+        }
+    std::printf("  imported bloom halo on dark HDR surfaces: glTF +%d red, FBX +%d blue\n", redHalo,
+                blueHalo);
+    Check(redHalo > 3 && blueHalo > 3, "both imported emissions bloom onto the dark backdrop");
+    Check(At(suppressed, .43f, .5f)[0] < 5 && At(suppressed, .62f, .5f)[2] < 5,
+          "an explicit zero RGB material override silences both imported emissions");
+}
+
+void FogAndGlassAntialiasing() {
+    Session session(128, 128, {}, true);
+    if (!session.ok)
+        return Check(false, "session for fog and glass antialiasing");
+    const std::array<Vertex3D, 4> quad{{{{-.5, -.5, 0}, {0, 0, 1}, {0, 0}},
+                                        {{.5, -.5, 0}, {0, 0, 1}, {1, 0}},
+                                        {{.5, .5, 0}, {0, 0, 1}, {1, 1}},
+                                        {{-.5, .5, 0}, {0, 0, 1}, {0, 1}}}};
+    const std::array<uint32, 6> indices{0, 1, 2, 0, 2, 3};
+    Mesh3D plane;
+    if (!plane.Upload(&session.gpu, quad, indices))
+        return Check(false, "fog antialiasing fixture uploads");
+
+    Renderer3D::Context context(&session.gpu);
+    PerspectiveCamera camera(ToRadians(60), 1, .1, 100);
+    camera.SetTarget({0, 0, -1});
+    camera.SetPosition({0, 0, 0});
+    Render3DSettings settings;
+    settings.imageBasedLighting = settings.shadows = settings.toneMapping = false;
+    settings.sun.intensity = 0;
+    settings.environmentColor = {1, 1, 1};
+    settings.fog.color = {};
+    settings.fog.heightFalloff = 0;
+    const auto capture = [&](GpuFrameCapture& frame, std::optional<double> glassX = {}) {
+        return CaptureFrame(session, frame, [&] {
+            if (!session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            context.BeginScene(camera, settings, 1);
+            Material3D wall;
+            wall.albedoColor = {.01f, .01f, .01f, 1};
+            context.DrawMesh(plane, Mat4::Translate({0, 0, -5}) * Mat4::Scale({12, 12, 1}), wall);
+            wall.albedoColor = {1, 1, 1, 1};
+            context.DrawMesh(plane, Mat4::Translate({2, 0, -4}) * Mat4::Scale({4, 8, 1}), wall);
+            if (glassX) {
+                Material3D glass;
+                glass.alphaMode = MaterialAlphaMode::Blend;
+                glass.albedoColor = {1, 0, 0, .8f};
+                context.DrawMesh(
+                    plane, Mat4::Translate({*glassX, 0, -2.5}) * Mat4::Scale({.6, .6, 1}), glass);
+            }
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        });
+    };
+
+    GpuFrameCapture noFog, fog, fogWithAA;
+    if (!capture(noFog))
+        return Check(false, "the opaque edge fixture captures without fog");
+    settings.fog.density = .08f;
+    if (!capture(fog))
+        return Check(false, "the opaque edge fixture captures with fog");
+    settings.screenSpaceAntialiasing = true;
+    if (!capture(fogWithAA))
+        return Check(false, "the opaque edge fixture captures with fog and spatial AA");
+    const int brightInterior = At(fog, .75f, .5f)[0];
+    int edgeChange = 0;
+    for (int dx = -4; dx <= 4; ++dx) {
+        const float x = .5f + float(dx) / fog.width;
+        edgeChange = std::max(edgeChange, std::abs(At(fog, x, .5f)[0] - At(fogWithAA, x, .5f)[0]));
+    }
+    Check(session.gpu.GetFrameStats().volumetricFogPasses == 1 &&
+              brightInterior + 10 < At(noFog, .75f, .5f)[0] && edgeChange >= 8 &&
+              std::abs(At(fogWithAA, .75f, .5f)[0] - brightInterior) <= 2,
+          "fog attenuates the scene while spatial AA acts only near the opaque edge");
+
+    settings.fog.density = 0;
+    settings.screenSpaceAntialiasing = false;
+    settings.temporalAntialiasing = true;
+    GpuFrameCapture opaque, glass, movedGlass, foggedGlass;
+    if (!capture(opaque) || !capture(glass, 1))
+        return Check(false, "opaque and first glass frames capture with TAA");
+    auto stats = session.gpu.GetFrameStats();
+    Check(stats.temporalResolvePasses == 1 && stats.temporalHistoryPasses == 1,
+          "adding glass preserves the opaque scene's temporal history");
+    if (!capture(movedGlass, -1))
+        return Check(false, "moved glass frame captures with TAA");
+    const auto rightGlass = At(glass, .84f, .5f);
+    const auto leftGlass = At(movedGlass, .16f, .5f);
+    Check(session.gpu.GetFrameStats().temporalHistoryPasses == 1 &&
+              rightGlass[0] > rightGlass[1] + 30 && leftGlass[0] > leftGlass[1] + 30 &&
+              std::abs(At(movedGlass, .84f, .5f)[1] - At(opaque, .84f, .5f)[1]) <= 3,
+          "moved glass blends at its present position without coloring the opaque history");
+
+    settings.fog.density = .08f;
+    settings.screenSpaceAntialiasing = true;
+    if (!capture(foggedGlass, -1))
+        return Check(false, "glass captures with fog, spatial AA and TAA enabled together");
+    stats = session.gpu.GetFrameStats();
+    Check(stats.volumetricFogPasses == 1 && stats.temporalHistoryPasses == 1 &&
+              At(foggedGlass, .16f, .5f)[0] + 10 < leftGlass[0],
+          "fog attenuates the glass overlay while opaque temporal history continues");
+    Check(session.gpu.GetCounters().validationErrors == 0, "fog and glass AA transitions validate");
+}
+
 void PostProcessing() {
     Session s(256, 256);
     if (!s.ok)
@@ -3732,6 +3917,51 @@ void WaterComposite() {
     const int waterGlint = glint(1.333f);
     Check(lowIorGlint > 0 && waterGlint > lowIorGlint + 20,
           "directional glint uses the water material's index of refraction");
+
+    settings.sun.intensity = 0;
+    settings.rayTracing.waterReflections = true;
+    settings.waterReflection.temporalAntialiasing = true;
+    const auto waterHistory = [&](uint32 resolve, uint32 history, const char* description) {
+        const auto capture = draw(&mesh, {}, 1.5, backgroundBlue, false, false);
+        const auto stats = session.gpu.GetFrameStats();
+        Check(!capture.rgba.empty() && stats.waterTemporalResolvePasses == resolve &&
+                  stats.waterTemporalHistoryPasses == history && stats.temporalResolvePasses == 0,
+              description);
+        return capture.width;
+    };
+    if (!session.gpu.GetInfo().rayTracing) {
+        waterHistory(0, 0, "water reflection filtering preserves the raster fallback");
+    } else {
+        waterHistory(1, 0, "water reflection filtering starts without scene TAA");
+        waterHistory(1, 1, "water reflection filtering reuses its own history");
+        settings.waterReflection.temporalAntialiasing = false;
+        waterHistory(0, 0, "turning off water reflection filtering stops its resolve");
+        settings.waterReflection.temporalAntialiasing = true;
+        waterHistory(1, 0, "re-enabled water reflection filtering starts with fresh history");
+        const auto width = waterHistory(1, 1, "water reflection history rebuilds before resize");
+        if (!session.window.SetSize(216, 216))
+            return Check(false, "the water history test window resizes");
+        const auto resized = waterHistory(1, 0, "resize invalidates water reflection history");
+        Check(resized > width, "water filtering renders at the resized dimensions");
+
+        settings.waterReflection.temporalAntialiasing = false;
+        waterHistory(0, 0, "a frame without either filter clears the consecutive water history");
+        settings.waterReflection.temporalAntialiasing = true;
+        settings.temporalAntialiasing = true;
+        auto previousFrame = session.gpu.GetFrameStats().frameIndex;
+        for (uint32 history : {0u, 1u}) {
+            const auto capture = draw(&mesh, {}, 1.5, backgroundBlue, false, false);
+            const auto stats = session.gpu.GetFrameStats();
+            Check(!capture.rgba.empty() && stats.frameIndex == previousFrame + 1 &&
+                      stats.submissions == 1 && stats.waterTemporalResolvePasses == 1 &&
+                      stats.temporalResolvePasses == 1 &&
+                      stats.waterTemporalHistoryPasses == history &&
+                      stats.temporalHistoryPasses == history,
+                  history ? "submitted frame reports both water and scene TAA histories"
+                          : "submitted frame starts both water and scene TAA resolves");
+            previousFrame = stats.frameIndex;
+        }
+    }
     Check(session.gpu.GetCounters().validationErrors == 0,
           "the opaque color and depth snapshots introduce no GPU validation errors");
 }
@@ -4173,6 +4403,109 @@ void RayTracedLighting() {
           "ray-traced water refraction sees geometry absent from opaque scene color");
     Check(session.gpu.GetCounters().validationErrors == 0,
           "ray queries and acceleration structure barriers validate");
+}
+
+void RayInstancePool() {
+    const auto verify = [](uint32 framesInFlight, bool pooled) {
+        GpuDeviceConfig config;
+        config.vsync = false;
+        config.framesInFlight = framesInFlight;
+        config.disableRayInstancePool = !pooled;
+        Session session(128, 128, config, true);
+        if (!session.ok)
+            return Check(false, "session for ray instance buffer lifetime");
+        const auto info = session.gpu.GetInfo();
+        if (!info.rayTracing)
+            return;
+
+        constexpr std::array<Vertex3D, 4> vertices{{
+            {{-.5, -.5, 0}, {0, 0, 1}, {0, 0}},
+            {{.5, -.5, 0}, {0, 0, 1}, {1, 0}},
+            {{.5, .5, 0}, {0, 0, 1}, {1, 1}},
+            {{-.5, .5, 0}, {0, 0, 1}, {0, 1}},
+        }};
+        constexpr std::array<uint32, 6> indices{0, 1, 2, 0, 2, 3};
+        Mesh3D plane;
+        if (!plane.Upload(&session.gpu, vertices, indices))
+            return Check(false, "ray instance buffer geometry uploads");
+        Renderer3D::Context context(&session.gpu);
+        PerspectiveCamera camera(ToRadians(35), 1, .1, 50);
+        camera.SetPosition({0, 0, 3});
+        camera.SetTarget({0, 0, 0});
+        Render3DSettings settings;
+        settings.imageBasedLighting = settings.shadows = settings.toneMapping = false;
+        settings.sun.intensity = settings.environmentIntensity = 0;
+        settings.environmentColor = {};
+        settings.rayTracing.reflections = true;
+        settings.rayTracing.maxBounces = 1;
+        Material3D mirror, light;
+        mirror.albedoColor = {1, 1, 1, 1};
+        mirror.roughness = .045f;
+        mirror.metallic = 1;
+        light.albedoColor = {0, 0, 0, 1};
+
+        const auto draw = [&](unsigned emitterCopies) {
+            if (!session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            for (int side : {-1, 1}) {
+                context.BeginScene(camera, settings, 1);
+                context.DrawMesh(
+                    plane, Mat4::Translate({.43 * side, 0, 0}) * Mat4::Scale({.5, .5, .5}), mirror);
+                light.emissive = side < 0 ? Vec3{4, 0, 0} : Vec3{0, 4, 0};
+                const unsigned copies = side < 0 ? 1 : emitterCopies;
+                for (unsigned i = 0; i < copies; ++i)
+                    context.DrawMesh(plane,
+                                     Mat4::Translate({0, 0, 4 + .02 * i}) * Mat4::Scale({4, 4, 4}),
+                                     light);
+                context.EndScene();
+                if (!context.GetLastAssetError().empty())
+                    return false;
+            }
+            return true;
+        };
+        const auto submit = [&](unsigned emitterCopies) {
+            return Begin(session.window, session.gpu) && draw(emitterCopies) &&
+                   session.gpu.EndFrame();
+        };
+        const auto counts = [&](uint32 allocations, uint32 reuses) {
+            const auto stats = session.gpu.GetFrameStats();
+            return stats.rayTracedPasses == 2 &&
+                   stats.rayInstanceBufferAllocations == allocations &&
+                   stats.rayInstanceBufferReuses == reuses;
+        };
+
+        bool warmed = true;
+        for (uint32 frame = 0; frame <= info.framesInFlight; ++frame) {
+            if (!submit(1))
+                return Check(false, "two ray scenes submit during instance buffer warmup");
+            const bool reuse = pooled && frame == info.framesInFlight;
+            warmed &= counts(reuse ? 0 : 2, reuse ? 2 : 0);
+        }
+        Check(warmed, "each ray pass allocates once per completed frame slot with pooling");
+        GpuFrameCapture frame;
+        if (!CaptureFrame(session, frame, [&] { return draw(1); }))
+            return Check(false, "same-frame ray metadata capture");
+        const auto left = At(frame, .27f, .5f), right = At(frame, .73f, .5f);
+        Check(left[0] > 170 && left[1] < 25 && right[0] < 25 && right[1] > 170 &&
+                  counts(pooled ? 0 : 2, pooled ? 2 : 0),
+              "same-frame ray passes preserve separate metadata with and without pooling");
+        if (pooled) {
+            bool grew = true;
+            for (uint32 frame = 0; frame <= info.framesInFlight; ++frame) {
+                if (!submit(5))
+                    return Check(false, "ray pass grows its metadata capacity");
+                const bool needsCapacity = frame < info.framesInFlight;
+                grew &= counts(needsCapacity ? 1 : 0, needsCapacity ? 1 : 2);
+            }
+            Check(grew, "only the growing ray pass reallocates each completed frame slot");
+        }
+        Check(session.gpu.WaitIdle() && session.gpu.GetCounters().validationErrors == 0,
+              "ray instance buffers complete without validation errors");
+    };
+
+    verify(1, true);
+    verify(3, true);
+    verify(3, false);
 }
 
 void VirtualShadowMap() {
@@ -4903,12 +5236,19 @@ int main(int argc, char** argv) {
     run("drawing", Drawing);
     run("meshes", Meshes);
     run("scene3d", Scene3D);
-    run("postfx", PostProcessing);
+    run("postfx", [] {
+        PostProcessing();
+        EmissiveModelPostProcessing();
+        FogAndGlassAntialiasing();
+    });
     run("lens_optics", LensOptics);
     run("scene_submission", SceneSubmission);
     run("water_composite", WaterComposite);
     run("ocean_fft", OceanFft);
-    run("ray_traced_lighting", RayTracedLighting);
+    run("ray_traced_lighting", [] {
+        RayTracedLighting();
+        RayInstancePool();
+    });
     run("restir_lighting", RestirLighting);
     run("object_motion", ObjectMotion);
     run("taa_quality", TemporalDetails);

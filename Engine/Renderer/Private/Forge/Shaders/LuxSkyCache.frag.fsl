@@ -120,10 +120,10 @@ float4 PS_MAIN(FullscreenOutput In)
     const float2 uv = ((float2(pixel.x % 34,pixel.y % 34) + .5f) - 17.0f) / 16.0f;
     const float3 d = SkyFaceDirection(pixel.x/34,uv);
 #ifdef LUX_SKY_GLOSS
-    const int level = pixel.y / 34;
-    if (level == 0)
+    const int roughnessLevel = pixel.y / 34;
+    if (roughnessLevel == 0)
         RETURN(float4(SampleLvlTex2D(gSkySource,gSamplerTrilinearClamp,SkyAtlasUV(d,0,1),0).rgb,1));
-    const float rough = float(level) * .25f;
+    const float rough = float(roughnessLevel) * .25f;
     const float a2 = rough * rough * rough * rough;
     const float3 t = normalize(cross(abs(d.y) < .99f ? float3(0,1,0) : float3(1,0,0),d));
     const float3 b = cross(d,t);

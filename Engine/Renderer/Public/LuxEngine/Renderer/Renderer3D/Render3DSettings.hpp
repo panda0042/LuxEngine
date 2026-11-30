@@ -29,6 +29,7 @@ struct RayTracingSettings {
     bool restirDirect = false;
     bool restirIndirect = false;
     bool waterReflections = false;
+    bool inheritWaterReflections = true;
     bool temporalRestir = true;
     bool denoiser = false;
 
@@ -64,6 +65,7 @@ struct WaterReflectionSettings {
     float rotation = 0; // Degrees about the vertical axis.
     float intensity = 1;
     uint32 faceSize = 128; // Pixels per reflection cube face, either 128, 256 or 512.
+    bool temporalAntialiasing = false;
 };
 
 struct RadianceCascadeSettings {

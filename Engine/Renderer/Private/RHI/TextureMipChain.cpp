@@ -73,21 +73,29 @@ bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8
                             const float sourceAlpha = pixel[3] / 255.f;
                             const float alpha =
                                 fromMask ? float(sourceAlpha >= alphaMaskCutoff) : sourceAlpha;
+                            float normalWeight = area;
+                            if (variance) {
+                                if (sourceIsBase) {
+                                    const float x = pixel[0] / 127.5f - 1.f;
+                                    const float y = pixel[1] / 127.5f - 1.f;
+                                    const float z = pixel[2] / 127.5f - 1.f;
+                                    normalWeight /= std::sqrt(x * x + y * y + z * z);
+                                } else {
+                                    normalWeight *= sourceAlpha;
+                                }
+                            }
                             for (unsigned channel = 0; channel < 3; ++channel) {
                                 float value = pixel[channel] / 255.f;
-                                if (normalMap) {
+                                if (normalMap)
                                     value = value * 2.f - 1.f;
-                                    if (variance && !sourceIsBase)
-                                        value *= sourceAlpha; // Restore length before the next area
-                                                              // average.
-                                } else if (roughness) {
+                                else if (roughness) {
                                     value *= value;
                                     value *= value;
                                 } else if (colorSpace == TextureColorSpace::Srgb)
                                     value = SrgbToLinear[pixel[channel]] * alpha;
                                 else if (alphaWeighted)
                                     value *= alpha;
-                                sum[channel] += value * area;
+                                sum[channel] += value * normalWeight;
                             }
                             sum[3] += alpha * area;
                             alphaWeight += alpha * area;

@@ -11,7 +11,8 @@
 extern "C" {
 #endif
 
-#define LUX_FORGE_API_VERSION 25u
+#define LUX_FORGE_API_VERSION 26u
+#define LUX_FORGE_SAMPLING_WATER_SPECULAR_AA 128u
 #define LUX_FORGE_SAMPLING_UNLIT 8u
 #define LUX_FORGE_NORMAL_VARIANCE 32u
 #define LUX_FORGE_LAYER_NORMAL_VARIANCE 64u
@@ -45,6 +46,7 @@ typedef struct LuxForgeInitDesc {
     int vsync;
     int validation;
     uint64_t maxFrameVertexBytes; // 0 = 256 MiB
+    int disableRayInstancePool;
 } LuxForgeInitDesc;
 
 typedef struct LuxForgeInfo {
@@ -93,9 +95,10 @@ typedef struct LuxForgeStats {
     uint32_t computeDispatches;
     uint32_t rayTracedPasses;
     uint32_t accelerationStructureBuilds;
+    uint32_t rayInstanceBufferAllocations, rayInstanceBufferReuses;
     uint32_t volumetricFogPasses;
     uint32_t rayVolumetricFogPasses;
-    uint32_t waterReflectionPasses;
+    uint32_t waterReflectionPasses, waterTemporalResolvePasses, waterTemporalHistoryPasses;
     uint32_t temporalResolvePasses, temporalHistoryPasses;
     uint32_t restirPasses, temporalRestirPasses, rayDenoiserPasses, objectMotionDraws;
     uint32_t deformedMotionDraws, waterMotionDraws, skinningDispatches;
@@ -166,6 +169,7 @@ typedef struct LuxForgeSceneDraw {
     uint32_t shadowPageMask;
     uint32_t terrainColor, terrainNormal, terrainRoughness;
     uint64_t motionInstance, geometryRevision;
+    float triplanarScale;
     float surfaceWeather[4];
     float foliage[4], subsurfaceThickness;
     float emissive[3];
@@ -206,6 +210,8 @@ typedef struct LuxForgeScene {
     float cascadeOptions[4];  // strength, finest spacing, reserved, reserved
     float cascadeOrigin[4];   // offset from camera to the snapped probe lattice
     uint32_t virtualShadows;
+    uint64_t waterReflectionTemporal;
+    float shoreRunup;
     uint64_t temporalView; // zero disables history; independent contexts have distinct IDs
     double temporalOrigin[3];
     uint32_t temporalAntialiasing, temporalRestir, rayDenoiser;

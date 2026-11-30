@@ -635,7 +635,7 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
             const auto world = scene.GetWorldMatrix(entity.GetId());
             if (const auto* mesh = entity.TryGetComponent<LuxEngine::MeshRendererComponent>()) {
                 auto material = mesh->material;
-                material.motionInstance = static_cast<LuxEngine::uint64>(entity.GetId()) + 1;
+                material.motionInstance = scene.GetRenderInstanceId(entity.GetId());
                 for (auto* resource : LuxEngine::MaterialTexturePaths(material))
                     if (!resource->empty())
                         *resource = scene.ResolveAssetPath(*resource);
@@ -669,7 +669,7 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
                         entity.TryGetComponent<LuxEngine::ModelAnimationComponent>();
                     LuxEngine::Renderer3D::DrawMeshAsset(
                         path, world, material, mesh->modelSubmesh, animation ? animation->clip : -1,
-                        animation ? animation->time : 0.0, entity.GetId(),
+                        animation ? animation->time : 0.0, material.motionInstance,
                         animation ? animation->mixedPose.get() : nullptr,
                         animation ? animation->poseRevision : 0,
                         animation ? animation->mixedPose : nullptr);

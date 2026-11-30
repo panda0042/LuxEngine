@@ -473,7 +473,7 @@ struct Importer {
                 Require(strength >= 0, "glTF 발광 강도는 음수일 수 없습니다.");
                 material.emissive = material.emissive * strength;
                 Require(std::max({material.emissive.x, material.emissive.y, material.emissive.z}) <=
-                            65504,
+                            MaxEmissiveRadiance,
                         "glTF 발광 색이 HDR 렌더 타깃의 범위를 초과합니다.");
             }
             material.normalTexture = Texture(source.normal_texture);

@@ -61,6 +61,7 @@ public:
     uint32 GetParent(uint32 child) const;
     std::vector<uint32> GetChildren(uint32 parent) const;
     Mat4 GetWorldMatrix(uint32 id) const;
+    uint64 GetRenderInstanceId(uint32 id) const;
     TransformComponent GetWorldTransform(uint32 id) const;
     bool SetWorldTransform(uint32 id, const TransformComponent& value);
     bool ValidateHierarchy() const;
@@ -224,6 +225,7 @@ private:
     };
 
     uint32 nextEntityId_ = 1;
+    uint32 renderInstanceScope_;
     std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
     std::shared_ptr<int> scriptLifetime_ = std::make_shared<int>(0);
     std::unordered_set<uint32> entities_;

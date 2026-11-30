@@ -1,6 +1,7 @@
 #pragma once
 
 #include <LuxEngine/Renderer/RHI/GpuDevice.hpp>
+#include <array>
 #include <memory>
 #include <span>
 #include <string>
@@ -48,6 +49,7 @@ struct SceneDrawDesc {
     Vec4 lobes{}, optics{}, specular{};
     std::array<uint64, 5> surfaceMaps{};
     float lodTransition = 0;
+    float triplanarScale = 0;
 };
 
 // HDR scene path (PBR, shadows, image-based lighting) owned by a backend.
@@ -62,6 +64,7 @@ public:
                         float exposure, const CoastalWaterFrame* coastalWater,
                         std::string& error) = 0;
     virtual bool EnvironmentReady() const = 0;
+    virtual bool WaterReflectionReady() const = 0;
     virtual double EnvironmentPreparationMs() const = 0;
 };
 

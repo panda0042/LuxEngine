@@ -71,6 +71,15 @@ void Normals() {
                                TextureMipSemantic::NormalVariance) &&
               std::abs(int(levels.back().pixels[3]) - 181) <= 1,
           "mean normal length must retain subpixel variance");
+    const std::array<uint8, 16> varyingLength{159, 128, 159, 32,  128, 222, 222, 64,
+                                              159, 128, 159, 128, 128, 222, 222, 192};
+    Check(BuildTextureMipChain(4, 1, varyingLength, TextureColorSpace::Linear, true, levels, 0,
+                               TextureMipSemantic::NormalVariance),
+          "normal variance mips must accept non-unit input normals");
+    for (size_t level = 1; level < levels.size(); ++level)
+        Check(std::abs(int(levels[level].pixels[0]) - int(levels[level].pixels[1])) <= 2 &&
+                  std::abs(int(levels[level].pixels[3]) - 221) <= 2,
+              "normal variance must measure directional spread independently of input length");
     const std::array<uint8, 8> roughness{0, 0, 0, 255, 255, 255, 255, 255};
     Check(BuildTextureMipChain(2, 1, roughness, TextureColorSpace::Linear, false, levels, 0,
                                TextureMipSemantic::PerceptualRoughness) &&

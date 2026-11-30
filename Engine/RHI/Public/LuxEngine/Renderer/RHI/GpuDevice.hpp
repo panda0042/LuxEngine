@@ -53,6 +53,7 @@ struct GpuDeviceConfig {
     uint64 stagingFlushBytes = 64ull << 20;
     uint64 maxFrameVertexBytes = 256ull << 20;
     uint64 gpuTimeoutNs = 5'000'000'000ull;
+    bool disableRayInstancePool = false;
 };
 
 struct GpuDeviceInfo {
@@ -88,9 +89,13 @@ struct GpuFrameStats {
     uint32 computeDispatches = 0;
     uint32 rayTracedPasses = 0;
     uint32 accelerationStructureBuilds = 0;
+    uint32 rayInstanceBufferAllocations = 0;
+    uint32 rayInstanceBufferReuses = 0;
     uint32 volumetricFogPasses = 0;
     uint32 rayVolumetricFogPasses = 0;
     uint32 waterReflectionPasses = 0;
+    uint32 waterTemporalResolvePasses = 0;
+    uint32 waterTemporalHistoryPasses = 0;
     uint32 temporalResolvePasses = 0;
     uint32 temporalHistoryPasses = 0;
     uint32 restirPasses = 0;

@@ -29,6 +29,7 @@ STRUCT(LuxDraw) {
     DATA(float4, optics, None);
     DATA(float4, specular, None);
     DATA(float4, lod, None);
+    DATA(float4, projectionOptions, None);
     DATA(float4, previousCoast, None); // old unwrapped-minus-wrapped origin, breaker time
 };
 
@@ -76,6 +77,10 @@ STRUCT(LuxSceneData) {
     DATA(float4, solarSource, None);
     DATA(float4, shadowCascades[4], None);
     DATA(float4, shadowMetrics, None);
+    DATA(float4x4, previousWaterViewProjection, None);
+    DATA(float4, waterTemporal, None);
+    DATA(float4, waterPreviousCamera, None);
+    DATA(float4, coastalShore, None);
 };
 
 #endif
