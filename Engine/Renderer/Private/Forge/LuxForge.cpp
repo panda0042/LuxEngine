@@ -3242,11 +3242,13 @@ bool SceneDrawUsable(const LuxForgeDevice* device, const LuxForgeSceneDraw& draw
     if (!std::isfinite(draw.parallaxDepth) || draw.parallaxDepth < 0 || draw.parallaxDepth > 1 ||
         !std::isfinite(draw.heightBlend) || draw.heightBlend < 0 || draw.heightBlend > 1)
         return false;
-    if (draw.sampling > (7u | LUX_FORGE_SAMPLING_UNLIT | LUX_FORGE_SAMPLING_TERRAIN_PALETTE |
-                         LUX_FORGE_NORMAL_VARIANCE | LUX_FORGE_LAYER_NORMAL_VARIANCE) ||
-        !std::isfinite(draw.normalScale) || draw.normalScale < 0 || draw.normalScale > 16 ||
-        !std::isfinite(draw.occlusionStrength) || draw.occlusionStrength < 0 ||
-        draw.occlusionStrength > 1)
+    constexpr uint32_t samplingMask = 7u | LUX_FORGE_SAMPLING_UNLIT |
+                                      LUX_FORGE_SAMPLING_TERRAIN_PALETTE |
+                                      LUX_FORGE_NORMAL_VARIANCE | LUX_FORGE_LAYER_NORMAL_VARIANCE |
+                                      LUX_FORGE_SAMPLING_WATER_SPECULAR_AA;
+    if ((draw.sampling & ~samplingMask) != 0 || !std::isfinite(draw.normalScale) ||
+        draw.normalScale < 0 || draw.normalScale > 16 || !std::isfinite(draw.occlusionStrength) ||
+        draw.occlusionStrength < 0 || draw.occlusionStrength > 1)
         return false;
     const auto* index = buffer(draw.indexBuffer, LUX_FORGE_BUFFER_INDEX);
     return buffer(draw.vertexBuffer, LUX_FORGE_BUFFER_VERTEX) && index && draw.indexCount > 0 &&

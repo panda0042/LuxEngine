@@ -3903,6 +3903,7 @@ void WaterComposite() {
                 Material3D water = WaterSurface::MakeMaterial();
                 water.albedoColor = {0, 0, 0, 1};
                 water.roughness = .3f;
+                water.specularAntialiasing = true;
                 water.water->indexOfRefraction = indexOfRefraction;
                 context.DrawMesh(mesh, Mat4::Scale({2, 2, 1}), water);
                 context.EndScene();
