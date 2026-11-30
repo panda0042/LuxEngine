@@ -2668,6 +2668,48 @@ void PostProcessing() {
           "postprocessing completed with clean renderer diagnostics");
 }
 
+void LocalPhotometricLights() {
+    GpuDeviceConfig config;
+    config.vsync = false;
+    Session s(96, 96, config);
+    if (!s.ok)
+        return Check(false, "session for photometric lights");
+    Renderer3D::Context context(&s.gpu);
+    PerspectiveCamera camera(ToRadians(60), 1, .1, 20);
+    camera.SetPosition({0, 0, 4});
+    camera.SetTarget({0, 0, 0});
+    Render3DSettings settings;
+    settings.sun.intensity = 0;
+    settings.environmentIntensity = 0;
+    settings.imageBasedLighting = false;
+    settings.toneMapping = false;
+    settings.shadows = false;
+    settings.localLights = {{{0, 0, 1.1}, {1, 1, 1}, 1.f, 12.f,
+                              LocalLightUnits::Candela, {0, 0, -1}, 15.f, 30.f}};
+    auto& lamp = settings.localLights.front();
+    auto sample = [&] {
+        GpuFrameCapture capture;
+        const bool captured = CaptureFrame(s, capture, [&] {
+            s.gpu.Clear(0, 0, 0, 1);
+            context.BeginScene(camera, settings, 1);
+            Material3D material;
+            material.albedoColor = {.7f, .7f, .7f, 1};
+            context.DrawCube({0, 0, -.4}, {1, 1, 1}, material);
+            context.EndScene();
+            return true;
+        });
+        Check(captured, "capture photometric receiver");
+        return captured ? int(Pixel(capture, 48, 48)[0]) : 0;
+    };
+    const int near = sample();
+    lamp.position.z += 1;
+    const int far = sample();
+    lamp.direction = {1, 0, 0};
+    const int outside = sample();
+    Check(near > far + 16 && far > outside + 16 && outside < 5,
+          "photometric spotlight falls with distance and excludes its side");
+}
+
 void Scene3D() {
     std::printf("[scene3d]\n");
     GpuDeviceConfig config;
@@ -4024,6 +4066,61 @@ void OceanFft() {
     Check(session.gpu.GetCounters().validationErrors == 0, "GPU ocean barriers validate");
 }
 
+void SolarDiscShadow() {
+    GpuDeviceConfig config;
+    config.vsync = false;
+    Session session(96, 96, config, true);
+    if (!session.ok)
+        return Check(false, "session for solar disc shadows");
+    if (!session.gpu.GetInfo().rayTracing) {
+        std::printf("Solar disc fixture requires ray queries\n");
+        return;
+    }
+    const std::array<Vertex3D, 4> vertices{{{{-.5, -.5, 0}, {0, 0, 1}, {}},
+                                            {{.5, -.5, 0}, {0, 0, 1}, {}},
+                                            {{.5, .5, 0}, {0, 0, 1}, {}},
+                                            {{-.5, .5, 0}, {0, 0, 1}, {}}}};
+    const std::array<uint32, 6> indices{0, 1, 2, 0, 2, 3};
+    Mesh3D quad;
+    if (!quad.Upload(&session.gpu, vertices, indices))
+        return Check(false, "solar disc fixture geometry uploads");
+    Renderer3D::Context context(&session.gpu);
+    PerspectiveCamera camera(ToRadians(35), 1, .1, 20);
+    camera.SetPosition({0, 0, 3});
+    camera.SetTarget({0, 0, 0});
+    Render3DSettings settings;
+    settings.imageBasedLighting = false;
+    settings.environmentIntensity = 0;
+    settings.shadows = false;
+    settings.toneMapping = false;
+    settings.sun.direction = {-2, 0, -1};
+    settings.sun.intensity = 3;
+    settings.rayTracing.shadows = true;
+
+    auto brightness = [&](bool caster, float radius) {
+        GpuFrameCapture frame;
+        settings.shadowLightAngularRadius = radius;
+        const bool captured = CaptureFrame(session, frame, [&] {
+            session.gpu.Clear(0, 0, 0, 1);
+            context.BeginScene(camera, settings, 1);
+            const Material3D material;
+            context.DrawMesh(quad, Mat4::Scale({2, 2, 1}), material);
+            if (caster)
+                context.DrawMesh(quad, Mat4::Translate({2.3, 0, 1}) * Mat4::Scale({.8, .8, 1}),
+                                 material);
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        });
+        Check(captured, "capture solar disc shadow");
+        return captured ? int(Pixel(frame, 48, 48)[0]) : 0;
+    };
+    const int full = brightness(false, 0);
+    const int umbra = brightness(true, 0);
+    const int penumbra = brightness(true, .18f);
+    Check(umbra < 5 && penumbra > umbra + 16 && penumbra < full - 16,
+          "a partially blocked disc produces intermediate illumination");
+}
+
 void RayTracedLighting() {
     std::printf("[ray_traced_lighting]\n");
     GpuDeviceConfig config;
@@ -4893,6 +4990,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     run("environment_quality", EnvironmentQuality);
+    run("local_photometric_lights", LocalPhotometricLights);
     run("diagnostics", Diagnostics);
     run("basics", Basics);
     run("misuse", Misuse);
@@ -4909,6 +5007,7 @@ int main(int argc, char** argv) {
     run("water_composite", WaterComposite);
     run("ocean_fft", OceanFft);
     run("ray_traced_lighting", RayTracedLighting);
+    run("solar_disc_shadow", SolarDiscShadow);
     run("restir_lighting", RestirLighting);
     run("object_motion", ObjectMotion);
     run("taa_quality", TemporalDetails);

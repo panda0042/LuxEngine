@@ -21,6 +21,14 @@ settings.fog.rayTracedShadows = true;
 
 샘플에서 효과를 켜고 끄며 비교할 수 있다. [SampleRayTracing](../samples/RayTracing/README.md)
 
+## 태양광과 로컬 광원
+
+`SolarDirection`은 위도·경도·UTC 시각으로 태양을 향하는 단위 벡터를 계산한다. 동쪽은 +X, 북쪽은 −Z다. `Render3DSettings::sun.direction`은 빛이 진행하는 방향이므로 이 벡터에 −1을 곱해 지정한다. 동적 대기에서 `atmosphereSolarIrradiance`를 양수로 설정하면 대기 상단 광량으로 사용하고, 직접광은 관측 고도와 에어로졸에 따른 색별 투과율을 적용한다. 구름 차폐는 표면, 레이 히트, ReSTIR GI, Radiance Cascades, 포그의 직접 태양광에 적용된다.
+
+`shadowLightAngularRadius`는 라디안 단위이며 PCSS와 레이 쿼리 양쪽의 태양 크기를 제어한다. 0이면 레이 쿼리는 단일 방향을 사용한다. 양수이면 원반을 네 방향으로 샘플링한다. 적용할 수 있는 경로에서는 `rayTracing.shadows`가 로컬 광원에 대한 가림도 검사한다.
+
+`PointLight`의 기본 단위는 기존 상대 강도다. `LocalLightUnits::Candela`를 선택하면 거리의 역제곱으로 감쇠하고 `physicalCamera.luminanceScale`을 기준으로 HDR 단위에 맞춘다. `outerConeDegrees`가 양수인 경우 `direction`을 중심으로 하는 스포트라이트가 된다. 두 각도는 축에서 잰 반각이며 안쪽 각과 바깥쪽 각 사이에서 빛이 부드럽게 줄어든다. `Render3DSettings::localLights`는 씬과 함께 저장된다. 현재 한 패스에서 16개까지 사용하며, `BeginScene`에 따로 전달한 프레임 광원을 먼저 사용한다.
+
 ## ReSTIR, Radiance Cascades와 가상 섀도우 맵
 
 - `rayTracing.restirDirect`는 점광원 후보의 가중 reservoir를 생성한다. 깊이·법선·인스턴스가 맞는 주변 픽셀과 후보를 재표본화하고, 선택한 점광원으로 가시성 광선을 쏜다. 방향광은 기존 별도 경로로 계산한다.

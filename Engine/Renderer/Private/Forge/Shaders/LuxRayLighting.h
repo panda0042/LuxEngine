@@ -36,6 +36,14 @@ uint RestirReceiverIndex(float2 pixel, float3 position, float3 normal) {
     return index;
 }
 
+bool LocalLightOccluded(float3 position, float3 normal, float3 lightPosition) {
+    const float3 origin = BiasRayOrigin(position, normal, lightPosition - position);
+    const float3 delta = lightPosition - origin;
+    const float distance = length(delta);
+    return distance > 0.008f &&
+           RayOccluded(origin, delta / distance, max(distance - 0.005f, 0.0011f));
+}
+
 float3 RestirDirectLighting(float4 reservoir, float3 position, float3 base, float metallic,
                             float roughness, float3 normal, float3 view, float3 tangent,
                             float3 coatNormal, float thickness, float3 geometric,
@@ -44,19 +52,17 @@ float3 RestirDirectLighting(float4 reservoir, float3 position, float3 base, floa
         return float3(0.0f, 0.0f, 0.0f);
     const uint light = uint(reservoir.x);
     const float3 lightPosition = gLights.pointPositionRadius[light].xyz;
-    const float3 origin = BiasRayOrigin(position, normal, lightPosition - position);
-    const float3 delta = lightPosition - origin;
-    const float distance = length(delta);
-    if (distance > 0.008f && RayOccluded(origin, delta / distance, max(distance - 0.005f, 0.0011f)))
+    if (LocalLightOccluded(position, normal, lightPosition))
         return float3(0.0f, 0.0f, 0.0f);
     const float4 source = gLights.pointPositionRadius[light],
                  radiance = gLights.pointColorIntensity[light];
     const float3 sourceDelta = source.xyz - position;
-    const float attenuation = saturate(1.0f - length(sourceDelta) / max(source.w, .00001f));
+    const float attenuation = LocalLightAttenuation(sourceDelta, source.w,
+                    gLights.pointDirectionOuter[light], gLights.pointPhotometry[light]);
     return PrincipledLighting(base, metallic, roughness, normal, view,
                               SafeDirection(sourceDelta, normal), tangent, coatNormal, thickness,
                               geometric, skinFraction) *
-           radiance.rgb * (max(radiance.w, 0.0f) * attenuation * attenuation * reservoir.y);
+           radiance.rgb * (max(radiance.w, 0.0f) * attenuation * reservoir.y);
 }
 
 float RayDirectionalShadow(float3 position, float3 normal) {
@@ -65,7 +71,8 @@ float RayDirectionalShadow(float3 position, float3 normal) {
     if (!RayEffect(1u) || visibility <= 0.0f || dot(normal, towardSun) <= 0.0f)
         return visibility;
     const float3 origin = BiasRayOrigin(position, normal, towardSun);
-    return RayOccluded(origin, towardSun, gScene.rayOptions.y) ? 0.0f : visibility;
+    return min(visibility, RaySunVisibility(origin, towardSun, gScene.rayOptions.y,
+                                            gScene.sunShape.x));
 }
 
 struct LuxRayHit {
@@ -150,15 +157,19 @@ float3 ShadeRayHit(float3 position, float3 normal, float3 view, LuxRayHit surfac
     const float roughness = clamp(surface.roughness, 0.045f, 1.0f);
     float3 radiance =
         Brdf(surface.base, surface.metal, roughness, normal, view, -gLights.direction.xyz) * sun *
-        RayDirectionalShadow(position, normal);
+        RayDirectionalShadow(position, normal) * CloudVisibility(position);
     for (uint i = 0u; i < min(gLights.count.x, 16u); ++i) {
         const float4 light = gLights.pointPositionRadius[i];
         const float4 color = gLights.pointColorIntensity[i];
         const float3 delta = light.xyz - position;
-        const float falloff = saturate(1.0f - length(delta) / max(light.w, 1e-5f));
+        const float attenuation = LocalLightAttenuation(delta, light.w,
+                    gLights.pointDirectionOuter[i], gLights.pointPhotometry[i]);
+        if (attenuation <= 0.0f || color.w <= 0.0f ||
+            (RayEffect(1u) && LocalLightOccluded(position, normal, light.xyz)))
+            continue;
         radiance += Brdf(surface.base, surface.metal, roughness, normal, view,
                          SafeDirection(delta, normal)) *
-                    color.rgb * max(0.0f, color.w) * falloff * falloff;
+                    color.rgb * max(0.0f, color.w) * attenuation;
     }
     return radiance;
 }

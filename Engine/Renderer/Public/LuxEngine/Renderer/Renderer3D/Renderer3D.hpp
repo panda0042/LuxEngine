@@ -153,13 +153,6 @@ struct MaterialTextures3D {
     GpuTexture* height = nullptr;
 };
 
-struct PointLight {
-    Vec3 position{0.0f, 0.0f, 0.0f};
-    Vec3 color{1.0f, 1.0f, 1.0f};
-    float intensity = 1.0f;
-    float radius = 10.0f;
-};
-
 class LUX_API PerspectiveCamera {
 public:
     PerspectiveCamera();

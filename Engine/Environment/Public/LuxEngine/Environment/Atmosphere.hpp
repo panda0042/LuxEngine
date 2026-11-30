@@ -17,6 +17,19 @@ struct AtmosphereSettings {
     double aerosolDensity = 1;
 };
 
+// Approximate apparent solar geometry before refraction. +X = east, -Z = north.
+struct SolarLocation {
+    double latitudeDegrees = 0;
+    double longitudeDegrees = 0; // Positive east.
+    unsigned dayOfYear = 1; // 1-based, with day 366 in leap years.
+    double utcHours = 12;
+    bool leapYear = false;
+};
+
+LUX_API Vec3 SolarDirection(const SolarLocation& location);
+LUX_API Vec3 AtmosphereSolarTransmittance(Vec3 towardSun, double altitudeMeters,
+                                        double aerosolDensity);
+
 struct AtmospherePanorama {
     uint32 width;
     uint32 height;

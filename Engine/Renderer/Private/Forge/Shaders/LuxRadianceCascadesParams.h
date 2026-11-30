@@ -16,6 +16,7 @@ STRUCT(LuxRadianceCascadesData) {
     DATA(float4, origin, None);   // relative origin, first-cascade spacing
     DATA(float4, interval, None); // probe spacing, ray start and end, 1 for SH projection
     DATA(float4, environment, None);
+    DATA(float4, cloud, None);
     DATA(float4, optics, None); // environment rotation, IBL enabled, strength, shadow ray length
 };
 

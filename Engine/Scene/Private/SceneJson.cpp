@@ -346,6 +346,18 @@ bool Scene::SerializeToString(std::string& output) {
         render["sun_direction"] = ToJson(settings_.render3D.sun.direction);
         render["sun_color"] = ToJson(settings_.render3D.sun.color);
         render["sun_intensity"] = ToJson(settings_.render3D.sun.intensity);
+        if (!settings_.render3D.localLights.empty()) {
+            auto& lights = render["local_lights"] = Json::array();
+            for (const auto& light : settings_.render3D.localLights)
+                lights.push_back({{"position", ToJson(light.position)},
+                                  {"color", ToJson(light.color)},
+                                  {"intensity", light.intensity},
+                                  {"radius", light.radius},
+                                  {"candela", light.units == LocalLightUnits::Candela},
+                                  {"direction", ToJson(light.direction)},
+                                  {"inner_cone_degrees", light.innerConeDegrees},
+                                  {"outer_cone_degrees", light.outerConeDegrees}});
+        }
         render["environment_color"] = ToJson(settings_.render3D.environmentColor);
         render["environment_intensity"] = ToJson(settings_.render3D.environmentIntensity);
         render["environment_rotation"] = ToJson(settings_.render3D.environmentRotation);
@@ -816,6 +828,23 @@ bool Scene::DeserializeJson(const std::string& data) {
         ReadJsonValue(render.at("sun_direction"), settings.render3D.sun.direction);
         ReadJsonValue(render.at("sun_color"), settings.render3D.sun.color);
         ReadJsonValue(render.at("sun_intensity"), settings.render3D.sun.intensity);
+        if (const auto lights = render.find("local_lights"); lights != render.end()) {
+            RequireValidScene(lights->is_array() && lights->size() <= MaxSceneLocalLights);
+            for (const auto& value : *lights) {
+                PointLight light;
+                bool candela = false;
+                ReadJsonValue(value.at("position"), light.position);
+                ReadJsonValue(value.at("color"), light.color);
+                ReadJsonValue(value.at("intensity"), light.intensity);
+                ReadJsonValue(value.at("radius"), light.radius);
+                ReadJsonValue(value.at("candela"), candela);
+                ReadJsonValue(value.at("direction"), light.direction);
+                ReadJsonValue(value.at("inner_cone_degrees"), light.innerConeDegrees);
+                ReadJsonValue(value.at("outer_cone_degrees"), light.outerConeDegrees);
+                light.units = candela ? LocalLightUnits::Candela : LocalLightUnits::Relative;
+                settings.render3D.localLights.push_back(light);
+            }
+        }
         ReadJsonValue(render.at("environment_color"), settings.render3D.environmentColor);
         ReadJsonValue(render.at("environment_intensity"), settings.render3D.environmentIntensity);
         ReadJsonValue(render.at("environment_rotation"), settings.render3D.environmentRotation);

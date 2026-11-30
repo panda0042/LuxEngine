@@ -375,7 +375,10 @@ bool ForgeBackend::SetLighting(const GpuLighting& lighting) {
                      p.radius,
                      {static_cast<float>(p.color.x), static_cast<float>(p.color.y),
                       static_cast<float>(p.color.z)},
-                     p.intensity};
+                     p.intensity,
+                     {static_cast<float>(p.direction.x), static_cast<float>(p.direction.y),
+                      static_cast<float>(p.direction.z), p.outerConeCos},
+                     {p.innerConeCos, p.inverseSquare ? 1.f : 0.f, 0.f, 0.f}};
     }
     LuxForgeLighting desc = {};
     desc.direction[0] = lighting.direction.x, desc.direction[1] = lighting.direction.y,
@@ -831,7 +834,8 @@ public:
               {settings.dynamicAtmosphere && settings.dynamicSkyLighting ? 1.f : 0.f,
                settings.cloudShadowStrength, std::exp2(settings.textureLodBias), 0.f});
         const float solar = settings.atmosphereSolarIrradiance;
-        Copy4(scene.solarSource, {solar, solar, solar, solar > 0.f ? 1.f : 0.f});
+        Copy4(scene.solarSource, {solar * settings.sun.color.x, solar * settings.sun.color.y,
+                                  solar * settings.sun.color.z, solar > 0.f ? 1.f : 0.f});
         Copy4(scene.atmosphere,
               {settings.dynamicAtmosphere ? 1.f : 0.f, settings.aerosolDensity,
                settings.cloudCoverage, float(std::clamp(origin.y, -1000., 100000.))});

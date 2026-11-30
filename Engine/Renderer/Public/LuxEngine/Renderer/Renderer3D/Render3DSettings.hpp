@@ -11,6 +11,31 @@ namespace LuxEngine {
 // Legacy is accepted for source and scene-file compatibility. Scene rendering always uses PBR.
 enum class Render3DMode { Legacy, Pbr };
 
+enum class LocalLightUnits { Relative, Candela };
+
+struct PointLight {
+    Vec3 position{};
+    Vec3 color{1., 1., 1.};
+    float intensity = 1.f;
+    float radius = 10.f;
+    LocalLightUnits units = LocalLightUnits::Relative;
+    Vec3 direction{0., -1., 0.}; // Light travel direction for spotlights.
+    float innerConeDegrees = 0.f; // Half angle from the axis.
+    float outerConeDegrees = 0.f; // Zero selects an omnidirectional point light.
+
+    bool operator==(const PointLight& other) const {
+        return position.x == other.position.x && position.y == other.position.y &&
+               position.z == other.position.z && color.x == other.color.x &&
+               color.y == other.color.y && color.z == other.color.z &&
+               intensity == other.intensity && radius == other.radius && units == other.units &&
+               direction.x == other.direction.x && direction.y == other.direction.y &&
+               direction.z == other.direction.z && innerConeDegrees == other.innerConeDegrees &&
+               outerConeDegrees == other.outerConeDegrees;
+    }
+};
+
+inline constexpr size_t MaxSceneLocalLights = 16;
+
 struct DirectionalLight {
     Vec3 direction{0.0f, -1.0f, 0.0f};
     Vec3 color{1.0f, 1.0f, 1.0f};
@@ -177,6 +202,8 @@ enum class TemporalDebugView : uint32 {
 struct Render3DSettings {
     Render3DMode mode = Render3DMode::Pbr;
     DirectionalLight sun{{.5f, -1.0f, .5f}, {1.0f, .98f, .95f}, 1.0f};
+    // Scene-authored lights use the slots left over after BeginScene's per-frame lights.
+    std::vector<PointLight> localLights;
     Vec3 environmentColor{.15f, .15f, .15f};
     float environmentIntensity = 1.0f;
     float environmentRotation = 0.0f;
@@ -242,7 +269,9 @@ struct Render3DSettings {
     // Capture the procedural sky for SH diffuse and roughness-filtered reflections.
     bool dynamicSkyLighting = false;
     float cloudShadowStrength = 0;
-    // Top-of-atmosphere neutral solar irradiance in scene units. Zero follows the sun light.
+    // Top-of-atmosphere irradiance in scene units. A positive value with dynamic atmosphere
+    // derives the direct sun from the same optical model, tinted by sun.color.
+    // Zero retains the authored directional light and uses it as the sky source.
     float atmosphereSolarIrradiance = 0;
     float aerosolDensity = 1;
     float cloudCoverage = 0; // Volumetric cover from clear (0) to overcast (1).

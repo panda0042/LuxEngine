@@ -29,10 +29,11 @@ struct CascadeConstants {
     float origin[4];
     float interval[4];
     float environment[4];
+    float cloud[4];
     float optics[4];
 };
 
-static_assert(sizeof(CascadeConstants) == 80);
+static_assert(sizeof(CascadeConstants) == 96);
 
 constexpr uint32_t CascadeProbeCount(uint32_t width) {
     return width * width * width;
@@ -151,6 +152,10 @@ Buffer* RenderRadianceCascades(LuxForgeDevice* device, const LuxForgeScene& scen
         constants.interval[2] = spacing * stage.end;
         constants.interval[3] = project ? 1.f : 0.f;
         std::memcpy(constants.environment, scene.environment, sizeof(constants.environment));
+        constants.cloud[0] = scene.skyLighting[1];
+        constants.cloud[1] = scene.atmosphere[2];
+        constants.cloud[2] = scene.atmosphere[3];
+        constants.cloud[3] = scene.shadowLightAngularRadius;
         constants.optics[0] = scene.options[0];
         constants.optics[1] = scene.skyLighting[0] > .5f ? 2.f : scene.options[1];
         constants.optics[2] = scene.cascadeOptions[0];
@@ -176,7 +181,12 @@ Buffer* RenderRadianceCascades(LuxForgeDevice* device, const LuxForgeScene& scen
         auto* harmonics = constants.optics[1] > 1.5f
                               ? device->skyCache.stages[1].output.target->pTexture
                               : fallback;
-        DescriptorData params[9] = {};
+        auto* cloud = constants.cloud[0] > 0.f
+                          ? device->skyCache.stages[3].output.target->pTexture
+                          : fallback;
+        DescriptorData params[10] = {};
+        params[9].mIndex = SRT_RES_IDX(LuxRadianceCascadesSrt, Persistent, gCascadeCloud);
+        params[9].ppTextures = &cloud;
         params[7].mIndex = SRT_RES_IDX(LuxRadianceCascadesSrt, Persistent, gRaySkyGloss);
         params[7].ppTextures = &gloss;
         params[8].mIndex = SRT_RES_IDX(LuxRadianceCascadesSrt, Persistent, gRaySkySH);
@@ -196,7 +206,7 @@ Buffer* RenderRadianceCascades(LuxForgeDevice* device, const LuxForgeScene& scen
         params[5].ppBuffers = &input;
         params[6].mIndex = SRT_RES_IDX(LuxRadianceCascadesSrt, Persistent, gCascadeOutput);
         params[6].ppBuffers = &output;
-        updateDescriptorSet(device->renderer, entry, cascades.set, 9, params);
+        updateDescriptorSet(device->renderer, entry, cascades.set, std::size(params), params);
 
         BufferBarrier write = {output, kCascadeSample, kCascadeWrite};
         cmdResourceBarrier(cmd, 1, &write, 0, nullptr, 0, nullptr);

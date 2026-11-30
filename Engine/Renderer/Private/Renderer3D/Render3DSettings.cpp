@@ -60,6 +60,17 @@ bool ValidateRender3DSettings(const Render3DSettings& s) {
            bounded(s.sun.direction.x, -1e4f, 1e4f) && bounded(s.sun.direction.y, -1e4f, 1e4f) &&
            bounded(s.sun.direction.z, -1e4f, 1e4f) &&
            s.sun.direction.Dot(s.sun.direction) > 1e-10f && color(s.sun.color) &&
+           s.localLights.size() <= MaxSceneLocalLights &&
+           std::all_of(s.localLights.begin(), s.localLights.end(), [&](const PointLight& light) {
+               return std::isfinite(light.position.x) && std::isfinite(light.position.y) &&
+                      std::isfinite(light.position.z) && color(light.color) &&
+                      bounded(light.intensity, 0, 1e9) && bounded(light.radius, .001, 1e7) &&
+                      (light.units == LocalLightUnits::Relative || light.units == LocalLightUnits::Candela) &&
+                      bounded(light.direction.x, -1e4, 1e4) && bounded(light.direction.y, -1e4, 1e4) &&
+                      bounded(light.direction.z, -1e4, 1e4) && bounded(light.outerConeDegrees, 0, 90) &&
+                      bounded(light.innerConeDegrees, 0, light.outerConeDegrees) &&
+                      (light.outerConeDegrees == 0 || light.direction.Dot(light.direction) > 1e-10);
+           }) &&
            bounded(s.sun.intensity, 0, 10000) && color(s.environmentColor) &&
            bounded(s.environmentIntensity, 0, 10000) &&
            bounded(s.environmentRotation, -36000, 36000) && Utf8(s.environmentPath) &&
@@ -185,7 +196,7 @@ bool IsDefaultRender3DSettings(const Render3DSettings& s) {
     const auto fields = [](const Render3DSettings& v) {
         return std::tie(
             v.mode, v.sun.direction.x, v.sun.direction.y, v.sun.direction.z, v.sun.color.x,
-            v.sun.color.y, v.sun.color.z, v.sun.intensity, v.environmentColor.x,
+            v.sun.color.y, v.sun.color.z, v.sun.intensity, v.localLights, v.environmentColor.x,
             v.environmentColor.y, v.environmentColor.z, v.environmentIntensity,
             v.environmentRotation, v.environmentPath, v.imageBasedLighting, v.showSkybox,
             v.cascadedShadows, v.toneMapping, v.shadows, v.shadowResolution, v.shadowRange,
