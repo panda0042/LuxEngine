@@ -920,7 +920,9 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
         rough = sqrt(sqrt(saturate(rough*rough*rough*rough + variance)));
     }
     const float3 geometric = authoredNormal && !frontFacing && gDraw.materialOptions.w > .5f ? -waveNormal : waveNormal;
-    ApplySurfaceWetness(In.world,geometric, metal, color.rgb, normal, rough);
+    float3 wetAlbedo = color.rgb;
+    ApplySurfaceWetness(In.world, geometric, metal, wetAlbedo, normal, rough);
+    color.rgb = wetAlbedo;
     // The unnormalized mip footprint's first normal moment measures subpixel spread.
     // Add it to GGX alpha² (perceptual roughness to the fourth), then recover roughness.
     if (normalLength<1.0f) {
