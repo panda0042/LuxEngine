@@ -15,7 +15,8 @@ foreach(_file IN LISTS _frontier_imgui_files)
     file(READ "${_frontier_imgui}/${_file}" _source)
     string(REPLACE "../../../../Utilities/ThirdParty/OpenSource/Nothings/stb_textedit.h"
         "stb_textedit.h" _source "${_source}")
-    file(CONFIGURE OUTPUT "${_frontier_imgui_build}/${_file}" CONTENT "${_source}" @ONLY)
+    # Substitute the source once, preserving literal @...@ in the embedded fonts.
+    file(CONFIGURE OUTPUT "${_frontier_imgui_build}/${_file}" CONTENT "@_source@" @ONLY)
 endforeach()
 file(CONFIGURE OUTPUT "${_frontier_imgui_build}/imconfig.h" CONTENT [=[
 #pragma once
