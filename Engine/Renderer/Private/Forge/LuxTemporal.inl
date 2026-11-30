@@ -434,7 +434,7 @@ Texture* ResolveTemporal(LuxForgeDevice* device, Cmd* cmd, LuxForgeDevice::Scene
         targets.mRenderTargets[i].mLoadAction = LOAD_ACTION_CLEAR;
         targets.mRenderTargets[i].mStoreAction = STORE_ACTION_STORE;
     }
-    if (composite)
+    if (composite && composite->lastUsedFrame != 0)
         targets.mRenderTargets[2].mLoadAction = LOAD_ACTION_DONTCARE;
     cmdBindRenderTargets(cmd, &targets);
     cmdSetViewport(cmd, 0, 0, float(device->width), float(device->height), 0, 1);
