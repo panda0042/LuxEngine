@@ -20,7 +20,8 @@ enum class TextureColorSpace { Linear, Srgb };
 enum class TextureAddressMode { Clamp, Repeat };
 
 // PerceptualRoughness averages the GGX slope-variance parameter r⁴. NormalVariance
-// stores the length of the mean normal in alpha. Use Default for packed normal/foam maps.
+// stores the length of the mean normal in alpha. NormalMean keeps the mean in RGB and
+// averages the original alpha separately for packed normal/foam maps.
 enum class TextureMipSemantic { Default, NormalVariance, PerceptualRoughness, NormalMean };
 
 struct TextureSampling {

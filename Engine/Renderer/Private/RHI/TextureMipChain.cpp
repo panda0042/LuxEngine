@@ -36,11 +36,7 @@ bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8
     const auto layout = GetTextureLayout(width, height, true);
     if (!layout.mipCount || (!pixels.empty() && pixels.size() != size_t(width) * height * 4) ||
         (colorSpace != TextureColorSpace::Linear && colorSpace != TextureColorSpace::Srgb) ||
-        (semantic != TextureMipSemantic::Default && !variance && !roughness && !normalMean) ||
-        ((variance || normalMean) && !normalMap) || (roughness && normalMap) ||
-        ((variance || roughness) &&
-         (colorSpace != TextureColorSpace::Linear || alphaMaskCutoff != 0)) ||
-        (normalMap && (colorSpace == TextureColorSpace::Srgb || alphaMaskCutoff != 0)) ||
+        !ValidMipSemantic(semantic, normalMap, colorSpace, alphaMaskCutoff) ||
         !std::isfinite(alphaMaskCutoff) || alphaMaskCutoff < 0 || alphaMaskCutoff > 1)
         return false;
     try {

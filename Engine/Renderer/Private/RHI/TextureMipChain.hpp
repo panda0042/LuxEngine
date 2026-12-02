@@ -32,6 +32,18 @@ constexpr TextureLayout GetTextureLayout(uint32 width, uint32 height, bool mipma
     }
 }
 
+constexpr bool ValidMipSemantic(TextureMipSemantic semantic, bool normalMap,
+                                TextureColorSpace colorSpace, float alphaMaskCutoff) {
+    if (normalMap)
+        return colorSpace == TextureColorSpace::Linear && alphaMaskCutoff == 0 &&
+               (semantic == TextureMipSemantic::Default ||
+                semantic == TextureMipSemantic::NormalVariance ||
+                semantic == TextureMipSemantic::NormalMean);
+    if (semantic == TextureMipSemantic::PerceptualRoughness)
+        return colorSpace == TextureColorSpace::Linear && alphaMaskCutoff == 0;
+    return semantic == TextureMipSemantic::Default;
+}
+
 bool BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8> pixels,
                          TextureColorSpace colorSpace, bool normalMap,
                          std::vector<TextureMipLevel>& output, float alphaMaskCutoff,
