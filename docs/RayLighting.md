@@ -6,7 +6,7 @@ Direct3D 12의 DXR 1.1 및 Vulkan 레이 쿼리를 지원하는 장치는 `GpuDe
 
 기본 설정에서는 `reflections`가 수면 반사에도 적용된다. `inheritWaterReflections`를 끄면 `waterReflections`로 수면 반사를 독립적으로 제어한다. 일반 수면의 `Material3D::specularAntialiasing`을 켜면 거칠기와 입사각에 따라 정반사 방향 주변의 대칭 광선 두 개를 사용한다. 광선별로 기하 반사와 환경 반사의 차이를 평균하고 기존 환경 반사에 합성한다.
 
-인스턴스 재질·변환 메타데이터 버퍼는 프레임 슬롯과 3D 패스별로 재사용한다. GPU가 슬롯의 이전 프레임을 끝낸 뒤에만 덮어쓰며, 용량이 부족하면 버퍼를 늘린다. 완료된 프레임 60개 동안 쓰지 않은 버퍼는 해제한다. 프레임 통계의 `rayInstanceBufferAllocations`와 `rayInstanceBufferReuses`는 메타데이터 버퍼를, `accelerationStructureBuilds`는 BLAS와 TLAS 빌드를 집계한다. 기기 초기화 전에 `LUX_FORGE_DIAG_DISABLE_RAY_INSTANCE_POOL=1`을 지정하면 프레임마다 메타데이터 버퍼를 새로 만들어 재사용 모드와 비교할 수 있다.
+인스턴스 재질·변환 메타데이터 버퍼는 프레임 슬롯과 3D 패스별로 재사용한다. GPU가 슬롯의 이전 프레임을 끝낸 뒤에만 덮어쓰며, 용량이 부족하면 버퍼를 늘린다. 완료된 프레임 60개 동안 쓰지 않은 버퍼는 해제한다. 프레임 통계의 `rayInstanceBufferAllocations`와 `rayInstanceBufferReuses`는 메타데이터 버퍼를, `accelerationStructureBuilds`는 BLAS와 TLAS 빌드를 집계한다. `GpuDeviceConfig::disableRayInstancePool`을 활성화하면 프레임마다 메타데이터 버퍼를 새로 만들어 재사용 모드와 비교할 수 있다.
 
 `Renderer3D::BeginScene`에 전달하는 `PointLight`의 `castsShadow`를 켜면 영향 범위 내 표면에서 광원까지 가시성 광선을 사용한다. 장면의 다른 레이 트레이싱 효과와 별개로 동작하며 방향광 섀도우 맵과 함께 사용할 수 있다. 레이 쿼리를 지원하지 않는 장치는 기존 점광원 거리 감쇠를 사용한다.
 
@@ -16,7 +16,7 @@ Direct3D 12의 DXR 1.1 및 Vulkan 레이 쿼리를 지원하는 장치는 `GpuDe
 
 `shoreRunup`을 사용하는 해안의 수면 재질에서 `specularAntialiasing`을 활성화하면, 가까운 수면의 레이 반사를 픽셀 면적과 거칠기에 맞는 두 방향으로 샘플링한다. 두 방향은 파도 표면 위로 제한한다. 태양 반짝임에는 픽셀 안의 법선 변화와 잔물결 기울기 분산을 반영한다. 해안에서 수면 반사 전용 시간 필터를 사용하는 경우에는 `waterReflection.temporalAntialiasing`을 활성화한다.
 
-`Render3DSettings::fog`의 `density`가 양수이면 컴퓨트 셰이더가 프러스텀 셀을 따라 투과율과 단일 산란을 누적한다. 방향광과 환경광에 더해 프러스텀에 걸치는 활성 점광원을 제출 순서대로 최대 8개까지 계산한다. 점광원의 색과 강도는 셀까지의 거리에 따라 부드럽게 감쇠하고, 반경 밖에서는 영향이 없다. 최종 HDR 이미지와 불투명 또는 수면 깊이로 포그를 합성한다. `rayTracedShadows`를 켜면 방향광이 셀까지 도달하는지를 하드웨어 광선으로 검사한다. 레이 쿼리를 사용할 수 없으면 방향광 섀도우 맵을 사용한다. 점광원 산란은 거리 감쇠만 적용하며 물체에 의한 가림 계산은 방향광 경로에 적용된다.
+`Render3DSettings::fog`의 `density`가 양수이면 컴퓨트 셰이더가 프러스텀 셀을 따라 투과율과 단일 산란을 누적한다. 방향광과 환경광에 더해 제출한 활성 점광원을 최대 16개까지 계산한다. 점광원의 색과 강도는 셀까지의 거리에 따라 부드럽게 감쇠하고, 반경 밖에서는 영향이 없다. 최종 HDR 이미지와 불투명 또는 수면 깊이로 포그를 합성한다. `rayTracedShadows`를 켜면 방향광이 셀까지 도달하는지를 하드웨어 광선으로 검사한다. 레이 쿼리를 사용할 수 없으면 방향광 섀도우 맵을 사용한다. 점광원 산란은 거리 감쇠만 적용하며 물체에 의한 가림 계산은 방향광 경로에 적용된다.
 
 ```cpp
 LuxEngine::Render3DSettings settings;

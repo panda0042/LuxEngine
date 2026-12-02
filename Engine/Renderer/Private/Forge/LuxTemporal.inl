@@ -441,7 +441,8 @@ Texture* ResolveTemporal(LuxForgeDevice* device, Cmd* cmd, LuxForgeDevice::Scene
         targets.mRenderTargets[i].mStoreAction = STORE_ACTION_STORE;
     }
     if (composite && composite->lastUsedFrame != 0)
-        targets.mRenderTargets[2].mLoadAction = LOAD_ACTION_DONTCARE;
+        targets.mRenderTargets[2].mLoadAction =
+            composite->lastUsedFrame ? LOAD_ACTION_DONTCARE : LOAD_ACTION_CLEAR;
     cmdBindRenderTargets(cmd, &targets);
     cmdSetViewport(cmd, 0, 0, float(device->width), float(device->height), 0, 1);
     cmdSetScissor(cmd, 0, 0, device->width, device->height);
@@ -502,7 +503,8 @@ Texture* BlurMotion(LuxForgeDevice* device, Cmd* cmd, Texture* source,
         BindRenderTargetsDesc targets{};
         targets.mRenderTargetCount = 1;
         targets.mRenderTargets[0].pRenderTarget = target.target;
-        targets.mRenderTargets[0].mLoadAction = LOAD_ACTION_DONTCARE;
+        targets.mRenderTargets[0].mLoadAction =
+            target.lastUsedFrame ? LOAD_ACTION_DONTCARE : LOAD_ACTION_CLEAR;
         targets.mRenderTargets[0].mStoreAction = STORE_ACTION_STORE;
         cmdBindRenderTargets(cmd, &targets);
         cmdSetViewport(cmd, 0, 0, float(target.target->mWidth), float(target.target->mHeight), 0,

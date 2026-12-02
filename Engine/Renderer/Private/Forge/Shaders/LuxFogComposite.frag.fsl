@@ -54,7 +54,16 @@ float4 SampleFog(float2 uv, float depth) {
     float4 below = float4(0.0f, 0.0f, 0.0f, 1.0f);
     if (upper > 0u)
         below = SampleFogSlice(a, b, weight, lower);
-    return lerp(below, above, slicePosition - float(upper));
+    const float zStep = log2(1.0f + maxDistance / zScale) / float(LUX_FOG_SLICES);
+    const float z0 = zScale * (exp2(zStep * float(upper)) - 1.0f);
+    const float z1 = zScale * (exp2(zStep * float(upper + 1u)) - 1.0f);
+    const float fraction = saturate((eyeDepth - z0) / (z1 - z0));
+    if (fraction <= 0.0f) return below;
+    if (fraction >= 1.0f) return above;
+    if (below.a - above.a < 1e-5f) return lerp(below, above, fraction);
+    const float transmission = below.a * pow(max(above.a / below.a, 1e-12f), fraction);
+    const float scattered = saturate((below.a - transmission) / (below.a - above.a));
+    return float4(lerp(below.rgb, above.rgb, scattered), transmission);
 }
 
 ROOT_SIGNATURE(DefaultRootSignature)

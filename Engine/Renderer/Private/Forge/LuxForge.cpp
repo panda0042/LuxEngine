@@ -2830,31 +2830,30 @@ bool CreateMaterialPipelines(LuxForgeDevice* device, PipelineDesc desc, Shader* 
 }
 
 #if defined(VULKAN) || defined(DIRECT3D12)
-bool InitRayScene(LuxForgeDevice* device) {
-    if (device->raySceneInitAttempted)
-        return device->raySceneSet != nullptr;
-    device->raySceneInitAttempted = true;
-    device->shaderRayScene = LoadShader(device, "luxscene.vert", "luxscene_rt.frag");
-    if (!device->shaderRayScene)
+bool InitRayScene(LuxForgeDevice* device, uint32_t variants) {
+    if (!device->raySceneInitAttempted) {
+        device->raySceneInitAttempted = true;
+        device->shaderRayScene = LoadShader(device, "luxscene.vert", "luxscene_rt.frag");
+        if (!device->shaderRayScene)
+            return false;
+#if defined(DIRECT3D12)
+        device->raySceneSet = device->sceneSet;
+#else
+        const auto entries = device->framesInFlight * LuxForgeDevice::kMaxScenePasses *
+                             LuxForgeDevice::kSceneDescriptors;
+        const DescriptorSetDesc setDesc = SRT_SET_DESC(LuxRaySceneSrt, Persistent, entries, 0);
+        addDescriptorSet(device->renderer, &setDesc, &device->raySceneSet);
+#endif
+    }
+    if (!device->raySceneSet)
         return false;
     PipelineDesc desc = {};
     desc.mType = PIPELINE_TYPE_GRAPHICS;
     PIPELINE_LAYOUT_DESC(
         desc, SRT_LAYOUT_DESC(LuxRaySceneSrt, Persistent), SRT_LAYOUT_DESC(LuxSceneSrt, PerFrame),
         SRT_LAYOUT_DESC(LuxSceneSrt, PerBatch), SRT_LAYOUT_DESC(LuxSceneSrt, PerDraw));
-    if (!CreateMaterialPipelines(device, desc, device->shaderRayScene, device->rayMaterialPipelines,
-                                 "scene-ray"))
-        return false;
-#if defined(DIRECT3D12)
-    // Both DXR pipelines use the same root signature and sampler table.
-    device->raySceneSet = device->sceneSet;
-#else
-    const auto entries = device->framesInFlight * LuxForgeDevice::kMaxScenePasses *
-                         LuxForgeDevice::kSceneDescriptors;
-    const DescriptorSetDesc setDesc = SRT_SET_DESC(LuxRaySceneSrt, Persistent, entries, 0);
-    addDescriptorSet(device->renderer, &setDesc, &device->raySceneSet);
-#endif
-    return device->raySceneSet != nullptr;
+    return CreateMaterialPipelines(device, desc, device->shaderRayScene,
+                                   device->rayMaterialPipelines, "scene-ray", 1, variants);
 }
 
 bool PrepareWaterTemporal(LuxForgeDevice* device, uint32_t variants) {
@@ -2998,9 +2997,6 @@ bool InitScene(LuxForgeDevice* device) {
     PIPELINE_LAYOUT_DESC(
         desc, SRT_LAYOUT_DESC(LuxSceneSrt, Persistent), SRT_LAYOUT_DESC(LuxSceneSrt, PerFrame),
         SRT_LAYOUT_DESC(LuxSceneSrt, PerBatch), SRT_LAYOUT_DESC(LuxSceneSrt, PerDraw));
-    if (!CreateMaterialPipelines(device, desc, device->shaderScene, device->materialPipelines,
-                                 "scene"))
-        return failed("Material pipeline could not be created");
     GraphicsPipelineDesc& graphics = desc.mGraphicsDesc;
     graphics.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
     graphics.mSampleCount = SAMPLE_COUNT_1;
@@ -3759,6 +3755,18 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
     const size_t opaqueEnd = drawList.opaqueEnd;
     const size_t waterEnd = drawList.waterEnd;
     const size_t colorEnd = drawList.colorEnd;
+    uint32_t materialVariants = 0;
+    for (size_t i = 0; i < colorEnd; ++i)
+        materialVariants |= 1u << MaterialPipelineVariant(*visible[i].draw);
+    PipelineDesc material = {};
+    material.mType = PIPELINE_TYPE_GRAPHICS;
+    PIPELINE_LAYOUT_DESC(
+        material, SRT_LAYOUT_DESC(LuxSceneSrt, Persistent), SRT_LAYOUT_DESC(LuxSceneSrt, PerFrame),
+        SRT_LAYOUT_DESC(LuxSceneSrt, PerBatch), SRT_LAYOUT_DESC(LuxSceneSrt, PerDraw));
+    if (!CreateMaterialPipelines(device, material, device->shaderScene, device->materialPipelines,
+                                 "scene", 1, materialVariants))
+        return Fail(device, "Material pipeline could not be created");
+
     auto shadowPlan = PlanVirtualShadow(device, *scene, visible, colorEnd);
     shadowPlan.cascaded = shadows && scene->shadowCascades[3][3] > 0.f;
     if (shadowPlan.cascaded)
@@ -3985,8 +3993,14 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
             : 0u;
     const uint32_t effects = water ? requestedEffects : requestedEffects & ~waterOnlyEffects;
     const bool pointShadows = device->pointShadowMask && (opaqueEnd || waterEnd < colorEnd);
-    const bool rayShading = colorEnd && (effects || cascades || pointShadows) &&
-                            device->rayTracing && InitRayScene(device);
+    uint32_t rayVariants = 0;
+    for (size_t i = 0; i < colorEnd; ++i) {
+        const bool drawWater = i >= opaqueEnd && i < waterEnd;
+        if (drawWater ? (effects & (1u | waterOnlyEffects)) != 0
+                      : (effects & ~waterOnlyEffects) != 0 || cascades || pointShadows)
+            rayVariants |= 1u << MaterialPipelineVariant(*visible[i].draw);
+    }
+    const bool rayShading = rayVariants && device->rayTracing && InitRayScene(device, rayVariants);
     if (device->rayTracing && (rayShading || rayFog)) {
         std::vector<ForgeRayDraw> rayDraws;
         rayDraws.reserve(visible.size());

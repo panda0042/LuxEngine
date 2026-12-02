@@ -108,7 +108,6 @@ void CreekApplication::OnInit() {
                          !options_.fixedTime);
     if (options_.fixedTime)
         state_.SetTime(*options_.fixedTime);
-    environmentWait_ = std::chrono::steady_clock::now();
     const bool vsync =
         options_.benchmark ? options_.benchmarkVsync : !options_.smoke && !options_.disableVsync;
     if (!GetWindow().SetVSync(vsync) && options_.benchmark)
@@ -388,9 +387,15 @@ void CreekApplication::OnRender(float elapsedSeconds) {
     if (environmentReady && readyAfterDraw)
         ++rendered_;
     if (readyAfterDraw) {
-        environmentWait_ = std::chrono::steady_clock::now();
-    } else if (std::chrono::steady_clock::now() - environmentWait_ > std::chrono::seconds(45))
-        throw std::runtime_error("Rainy Creek HDR 환경맵 또는 수면 반사 준비 시간을 초과했습니다.");
+        environmentWait_ = {};
+    } else {
+        const auto now = std::chrono::steady_clock::now();
+        if (!environmentWait_)
+            environmentWait_ = now;
+        else if (now - *environmentWait_ > std::chrono::seconds(45))
+            throw std::runtime_error(
+                "Rainy Creek HDR 환경맵 또는 수면 반사 준비 시간을 초과했습니다.");
+    }
     if (!options_.trace.empty())
         benchmarkRenderEnd_ = std::chrono::steady_clock::now();
 }

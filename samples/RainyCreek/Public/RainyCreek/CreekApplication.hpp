@@ -63,7 +63,7 @@ private:
     std::optional<unsigned> lastSmokeStep_;
     float mouseX_ = 0;
     float mouseY_ = 0;
-    std::chrono::steady_clock::time_point environmentWait_;
+    std::optional<std::chrono::steady_clock::time_point> environmentWait_;
     std::vector<double> benchmarkFrameMs_;
     std::vector<BenchmarkTraceRow> benchmarkTrace_;
     std::chrono::steady_clock::time_point benchmarkPresentReturn_;
