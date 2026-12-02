@@ -1,4 +1,5 @@
 #include <LuxEditor/Project/PathEncoding.hpp>
+#include <LuxEditor/Scene/PostProcessControls.hpp>
 #include <LuxEditor/Scene/SceneSettingsDialog.hpp>
 #include <LuxEngine/Environment/EnvironmentMap.hpp>
 #include <LuxUI/Widgets.hpp>
@@ -8,6 +9,7 @@ namespace LuxEditor {
 std::optional<LuxEngine::SceneSettings>
 ShowSceneSettingsDialog(LuxUI::Widget* parent, const LuxEngine::SceneSettings& settings,
                         const std::string& sourcePath) {
+    auto result = settings;
     LuxUI::Dialog dialog(parent);
     dialog.setWindowTitle(LUX_UI_TEXT("씬 설정"));
     dialog.setMinimumWidth(360);
@@ -118,20 +120,6 @@ ShowSceneSettingsDialog(LuxUI::Widget* parent, const LuxEngine::SceneSettings& s
             LuxUI::MessageBox::warning(&dialog, LUX_UI_TEXT("환경 이미지 오류"),
                                        LuxUI::String::fromUtf8(error));
     });
-    auto* post = group(LUX_UI_TEXT("후처리"));
-    auto* bloom = new LuxUI::CheckBox(LUX_UI_TEXT("블룸 사용"), &dialog);
-    bloom->setObjectName(LUX_UI_TEXT("bloomEnabled"));
-    bloom->setChecked(r.bloom.enabled);
-    post->addRow(bloom);
-    auto* bloomMultiscale = new LuxUI::CheckBox(LUX_UI_TEXT("다단계 블룸"), &dialog);
-    bloomMultiscale->setObjectName(LUX_UI_TEXT("bloomMultiscale"));
-    bloomMultiscale->setChecked(r.bloom.multiscale);
-    post->addRow(bloomMultiscale);
-    auto* bloomIntensity = number(post, LUX_UI_TEXT("블룸 강도"), r.bloom.intensity, 0, 4);
-    bloomIntensity->setObjectName(LUX_UI_TEXT("bloomIntensity"));
-    auto* bloomThreshold =
-        number(post, LUX_UI_TEXT("블룸 밝기 임계값"), r.bloom.threshold, 0, 65504);
-    bloomThreshold->setObjectName(LUX_UI_TEXT("bloomThreshold"));
     auto* shadowGroup = group(LUX_UI_TEXT("방향광 그림자"));
     auto* shadows = new LuxUI::CheckBox(LUX_UI_TEXT("그림자 사용"), &dialog);
     shadows->setObjectName(LUX_UI_TEXT("directionalShadows"));
@@ -147,6 +135,7 @@ ShowSceneSettingsDialog(LuxUI::Widget* parent, const LuxEngine::SceneSettings& s
         number(shadowGroup, LUX_UI_TEXT("깊이 바이어스"), r.shadowDepthBias, 0, .1, 6);
     auto* normalBias =
         number(shadowGroup, LUX_UI_TEXT("법선 바이어스"), r.shadowNormalBias, 0, 10, 4);
+    AddPostProcessControls(*layout, *body, result.render3D);
     auto* physics = group(LUX_UI_TEXT("물리"));
     auto* overrideGravity = new LuxUI::CheckBox(LUX_UI_TEXT("씬 중력 사용"), &dialog);
     overrideGravity->setChecked(settings.overrideGravity);
@@ -181,7 +170,6 @@ ShowSceneSettingsDialog(LuxUI::Widget* parent, const LuxEngine::SceneSettings& s
                    ? previous
                    : static_cast<float>(field->value());
     };
-    auto result = settings;
     result.clearColor = {
         value(clear[0], settings.clearColor.x), value(clear[1], settings.clearColor.y),
         value(clear[2], settings.clearColor.z), value(clear[3], settings.clearColor.w)};
@@ -202,8 +190,6 @@ ShowSceneSettingsDialog(LuxUI::Widget* parent, const LuxEngine::SceneSettings& s
     render.imageBasedLighting = ibl->isChecked();
     render.showSkybox = skybox->isChecked();
     render.toneMapping = tone->isChecked();
-    render.bloom = {bloom->isChecked(), value(bloomIntensity, r.bloom.intensity),
-                    value(bloomThreshold, r.bloom.threshold), bloomMultiscale->isChecked()};
     render.shadows = shadows->isChecked();
     render.shadowResolution = static_cast<LuxEngine::uint32>(resolution->currentData().toUInt());
     render.shadowRange = value(range, r.shadowRange);

@@ -1,12 +1,10 @@
 #ifndef LUX_RESTIR_RESAMPLING_H
 #define LUX_RESTIR_RESAMPLING_H
+#include "LuxRayMaterialTypes.h"
 
 #include "LuxBrdf.h"
 #include "LuxRestirCommon.h"
 #include "LuxRayVisibility.h"
-#include "LuxRayMaterialTypes.h"
-
-#define LUX_RESTIR_CANDIDATE_FLOATS4 8u
 
 struct RestirSurface {
     float3 position;
@@ -87,7 +85,7 @@ RestirSurface RestirTrace(float3 origin, float3 direction, float limit) {
         const float4 material = gRayInstances[materialIndex];
         const float4 optics = gRayInstances[materialIndex + 1u];
         const uint primitive = asuint(optics.z) + RayQueryPrimitiveIndex(hit);
-        const float3 local = gRayTriangles[LUX_RAY_TRIANGLE_STRIDE * primitive].xyz;
+        const float3 local = gRayTriangles[primitive * LUX_RAY_TRIANGLE_STRIDE].xyz;
         const float3 geometric = float3(dot(gRayInstances[materialIndex + 2u].xyz, local),
                                         dot(gRayInstances[materialIndex + 3u].xyz, local),
                                         dot(gRayInstances[materialIndex + 4u].xyz, local));

@@ -117,8 +117,8 @@ CoastalSpillingProfile SpillingProfileAt(float z, float time) {
 }
 
 CoastalBreakerSample EvaluateCoastalSpillingProfile(float x, float height,
-                                                     CoastalSpillingProfile profile,
-                                                     bool horizontalOnly) {
+                                                    CoastalSpillingProfile profile,
+                                                    bool horizontalOnly) {
     CoastalBreakerSample wave;
     wave.horizontal = wave.height = wave.foam = wave.capFoam = wave.apronFoam = 0.0f;
     if (x <= -14.0f || x >= 16.0f || height <= 0.0f || profile.alongShore <= 0.0f)
@@ -139,13 +139,13 @@ CoastalBreakerSample EvaluateCoastalSpillingProfile(float x, float height,
     const float spill = BreakerSmooth(0.48f + 0.11f * section, 0.70f + 0.07f * section, age);
     const float spread = BreakerSmooth(0.64f, 0.915f, age);
     const float lift = (distance + 0.23f + 0.28f * spread) / (1.48f + 0.28f * spread);
-    wave.horizontal = -min(0.27f * height, 0.56f) * envelope * steepen *
-                      (1.0f - 0.68f * spread) * exp(-lift * lift);
+    wave.horizontal = -min(0.27f * height, 0.56f) * envelope * steepen * (1.0f - 0.68f * spread) *
+                      exp(-lift * lift);
     if (horizontalOnly)
         return wave;
 
-    const float front = 2.46f - (0.61f + 0.20f * packet) * steepen + 0.48f * section +
-                        1.05f * spread;
+    const float front =
+        2.46f - (0.61f + 0.20f * packet) * steepen + 0.48f * section + 1.05f * spread;
     const float back = 3.49f + 0.68f * section + 0.43f * spread;
     const float face = distance / (distance < 0.0f ? front : back);
     const float bore = (distance + 0.87f + 1.65f * spread) / (1.43f + 1.57f * spread);
@@ -161,8 +161,8 @@ CoastalBreakerSample EvaluateCoastalSpillingProfile(float x, float height,
                    (0.07f + 0.065f * spread) * spill * whitewater + localCrown + shoulder);
 
     const float whitecap = (distance + 0.12f + 0.42f * spread) / (1.03f + 0.62f * spill);
-    const float cap = exp(-whitecap * whitecap) * (0.46f + 0.25f * packet + 0.18f * spill) * steepen *
-                      (1.0f - 0.54f * spread);
+    const float cap = exp(-whitecap * whitecap) * (0.46f + 0.25f * packet + 0.18f * spill) *
+                      steepen * (1.0f - 0.54f * spread);
     const float apron = (0.20f + 0.38f * spread) * (0.80f + 0.20f * section) * spill * whitewater;
     const float windFleck = shoulder * packet * (0.10f + 0.27f * steepen);
     const float foamEnvelope = envelope * BreakerSmooth(0.0f, 0.20f, height);
@@ -173,7 +173,7 @@ CoastalBreakerSample EvaluateCoastalSpillingProfile(float x, float height,
 }
 
 CoastalBreakerSample EvaluateCoastalSpillingBreakerSample(float x, float z, float time,
-                                                           float height, bool horizontalOnly) {
+                                                          float height, bool horizontalOnly) {
     if (x <= -14.0f || x >= 16.0f || abs(z) >= 31.0f || height <= 0.0f) {
         CoastalBreakerSample wave;
         wave.horizontal = wave.height = wave.foam = wave.capFoam = wave.apronFoam = 0.0f;

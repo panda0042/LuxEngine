@@ -643,7 +643,8 @@ void EditorWindow::BuildLayout() {
             const bool needsUv =
                 !mesh.material.baseColorTexture.empty() || !mesh.material.normalTexture.empty() ||
                 !mesh.material.metallicTexture.empty() || !mesh.material.roughnessTexture.empty() ||
-                !mesh.material.occlusionTexture.empty() || !mesh.material.emissiveTexture.empty();
+                !mesh.material.occlusionTexture.empty() || !mesh.material.emissiveTexture.empty() ||
+                !mesh.material.heightTexture.empty() || mesh.material.terrainLayer.has_value();
             if (mesh.modelSubmesh < 0) {
                 if (!LuxEngine::AssetManager::ReloadMesh(path, error, needsUv))
                     errors << LuxUI::String::fromUtf8(error);
@@ -652,9 +653,7 @@ void EditorWindow::BuildLayout() {
                     errors << LuxUI::String::fromUtf8(error);
             }
         }
-        for (const auto* path : {&mesh.material.baseColorTexture, &mesh.material.normalTexture,
-                                 &mesh.material.metallicTexture, &mesh.material.roughnessTexture,
-                                 &mesh.material.occlusionTexture, &mesh.material.emissiveTexture}) {
+        for (const auto* path : LuxEngine::MaterialTexturePaths(mesh.material)) {
             if (path->empty())
                 continue;
             requested = true;
@@ -696,9 +695,26 @@ void EditorWindow::BuildLayout() {
     meshLayout->addRow(LUX_UI_TEXT("표면 모드"), materialAlphaMode_);
     meshLayout->addRow(LUX_UI_TEXT("알파 임계값"), materialAlphaCutoff_);
     meshLayout->addRow(materialDoubleSided_);
-    const std::array<LuxUI::String, 5> mapNames{
+    overrideEmissive_ = new LuxUI::CheckBox(LUX_UI_TEXT("모델 발광 재정의"), meshGroup);
+    overrideEmissive_->setObjectName(LUX_UI_TEXT("materialOverrideEmissive"));
+    overrideEmissive_->setToolTip(
+        LUX_UI_TEXT("선택하면 아래 RGB를 적용합니다. RGB가 0이면 모델의 발광을 끕니다."));
+    meshLayout->addRow(overrideEmissive_);
+    connect(overrideEmissive_, &LuxUI::CheckBox::toggled, this,
+            [this] { OnMeshChanged(overrideEmissive_); });
+    auto* emissionRow = new LuxUI::HBoxLayout;
+    for (size_t i = 0; i < emissive_.size(); ++i) {
+        auto* channel = Number(meshGroup, 0, LuxEngine::MaxEmissiveRadiance, 0, .1);
+        channel->setObjectName(LUX_UI_TEXT("materialEmission%1").arg(i));
+        emissionRow->addWidget(channel);
+        emissive_[i] = channel;
+        connect(channel, qOverload<double>(&LuxUI::DoubleSpinBox::valueChanged), this,
+                [this, channel] { OnMeshChanged(channel); });
+    }
+    meshLayout->addRow(LUX_UI_TEXT("발광 RGB (HDR)"), emissionRow);
+    const std::array<LuxUI::String, 6> mapNames{
         LUX_UI_TEXT("노멀 텍스처"), LUX_UI_TEXT("금속성 텍스처"), LUX_UI_TEXT("거칠기 텍스처"),
-        LUX_UI_TEXT("AO 텍스처"), LUX_UI_TEXT("발광 텍스처")};
+        LUX_UI_TEXT("AO 텍스처"),   LUX_UI_TEXT("발광 텍스처"),   LUX_UI_TEXT("높이 텍스처")};
     for (size_t i = 0; i < materialMapPaths_.size(); ++i) {
         auto* field = new LuxUI::LineEdit(meshGroup);
         field->setObjectName(LUX_UI_TEXT("materialMap%1").arg(i));
@@ -720,21 +736,9 @@ void EditorWindow::BuildLayout() {
             OnMeshChanged(field);
         });
     }
-    auto* emissiveRow = new LuxUI::HBoxLayout;
-    const std::array emissiveNames{LUX_UI_TEXT("materialEmissiveR"),
-                                   LUX_UI_TEXT("materialEmissiveG"),
-                                   LUX_UI_TEXT("materialEmissiveB")};
-    for (size_t i = 0; i < materialEmissive_.size(); ++i) {
-        auto* field = Number(meshGroup, 0, LuxEngine::MaxEmissiveRadiance, 0, .1);
-        field->setObjectName(emissiveNames[i]);
-        field->setToolTip(
-            LUX_UI_TEXT("선형 RGB 값입니다. 수정하면 모델 원본 발광 색을 재정의합니다."));
-        materialEmissive_[i] = field;
-        emissiveRow->addWidget(field);
-        connect(field, qOverload<double>(&LuxUI::DoubleSpinBox::valueChanged), this,
-                [this, field] { OnMeshChanged(field); });
-    }
-    meshLayout->addRow(LUX_UI_TEXT("발광 RGB"), emissiveRow);
+    materialParallaxDepth_ = Number(meshGroup, 0, 1, 0, .005);
+    materialParallaxDepth_->setDecimals(3);
+    materialParallaxDepth_->setObjectName(LUX_UI_TEXT("materialParallaxDepth"));
     materialNormalScale_ = Number(meshGroup, 0, 16, 1, .05);
     materialNormalScale_->setObjectName(LUX_UI_TEXT("materialNormalScale"));
     materialOcclusionStrength_ = Number(meshGroup, 0, 1, 1, .05);
@@ -746,14 +750,19 @@ void EditorWindow::BuildLayout() {
     materialAddressMode_->addItems({LUX_UI_TEXT("가장자리 고정"), LUX_UI_TEXT("반복")});
     materialAnisotropic_ = new LuxUI::CheckBox(LUX_UI_TEXT("이방성 필터링"), meshGroup);
     materialAnisotropic_->setObjectName(LUX_UI_TEXT("materialAnisotropic"));
+    meshLayout->addRow(LUX_UI_TEXT("시차 깊이 (m)"), materialParallaxDepth_);
+    connect(materialParallaxDepth_, qOverload<double>(&LuxUI::DoubleSpinBox::valueChanged), this,
+            [this] { OnMeshChanged(materialParallaxDepth_); });
     materialSpecularAntialiasing_ = new LuxUI::CheckBox(LUX_UI_TEXT("반사 반짝임 억제"), meshGroup);
     materialSpecularAntialiasing_->setObjectName(LUX_UI_TEXT("materialSpecularAntialiasing"));
+    meshLayout->addRow(materialSpecularAntialiasing_);
+    connect(materialSpecularAntialiasing_, &LuxUI::CheckBox::toggled, this,
+            [this] { OnMeshChanged(materialSpecularAntialiasing_); });
     meshLayout->addRow(LUX_UI_TEXT("노멀 강도"), materialNormalScale_);
     meshLayout->addRow(LUX_UI_TEXT("AO 강도"), materialOcclusionStrength_);
     meshLayout->addRow(materialMipmaps_);
     meshLayout->addRow(LUX_UI_TEXT("텍스처 주소"), materialAddressMode_);
     meshLayout->addRow(materialAnisotropic_);
-    meshLayout->addRow(materialSpecularAntialiasing_);
     connect(materialNormalScale_, qOverload<double>(&LuxUI::DoubleSpinBox::valueChanged), this,
             [this] { OnMeshChanged(materialNormalScale_); });
     connect(materialOcclusionStrength_, qOverload<double>(&LuxUI::DoubleSpinBox::valueChanged),
@@ -764,8 +773,6 @@ void EditorWindow::BuildLayout() {
             [this] { OnMeshChanged(materialAddressMode_); });
     connect(materialAnisotropic_, &LuxUI::CheckBox::toggled, this,
             [this] { OnMeshChanged(materialAnisotropic_); });
-    connect(materialSpecularAntialiasing_, &LuxUI::CheckBox::toggled, this,
-            [this] { OnMeshChanged(materialSpecularAntialiasing_); });
     connect(materialAlphaMode_, qOverload<int>(&LuxUI::ComboBox::currentIndexChanged), this,
             [this] { OnMeshChanged(materialAlphaMode_); });
     connect(materialAlphaCutoff_, qOverload<double>(&LuxUI::DoubleSpinBox::valueChanged), this,

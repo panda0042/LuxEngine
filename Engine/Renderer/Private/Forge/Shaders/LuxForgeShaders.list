@@ -46,15 +46,6 @@
 #include "LuxScene.frag.fsl"
 #end
 
-#vert luxmotion.vert
-#define LUX_MOTION_VECTORS
-#include "LuxScene.vert.fsl"
-#end
-
-#frag luxmotion.frag
-#include "LuxMotion.frag.fsl"
-#end
-
 #frag FT_RAYTRACING luxscene_rt.frag
 #define LUX_RAY_QUERY
 #include "LuxScene.frag.fsl"
@@ -87,35 +78,6 @@
 #end
 
 #frag luxtone.frag
-#include "LuxTone.frag.fsl"
-#end
-
-#frag luxbloom_extract.frag
-#define LUX_BLOOM_EXTRACT
-#include "LuxBloom.frag.fsl"
-#end
-
-#frag luxbloom_horizontal.frag
-#define LUX_BLOOM_HORIZONTAL
-#include "LuxBloom.frag.fsl"
-#end
-
-#frag luxbloom_vertical.frag
-#include "LuxBloom.frag.fsl"
-#end
-
-#frag luxbloom_down.frag
-#define LUX_BLOOM_DOWNSAMPLE
-#include "LuxBloom.frag.fsl"
-#end
-
-#frag luxbloom_combine.frag
-#define LUX_BLOOM_COMBINE
-#include "LuxBloom.frag.fsl"
-#end
-
-#frag luxbloom_tone.frag
-#define LUX_BLOOM_TONE
 #include "LuxTone.frag.fsl"
 #end
 
@@ -164,10 +126,109 @@
 #include "LuxRestirResolve.comp.fsl"
 #end
 
+#comp luxraywavelet.comp
+#include "LuxRayWavelet.comp.fsl"
+#end
+
+#comp luxraywaveletwide.comp
+#define LUX_WAVELET_WIDE
+#include "LuxRayWavelet.comp.fsl"
+#undef LUX_WAVELET_WIDE
+#end
+
 #comp FT_RAYTRACING luxradiancecascades.comp
 #include "LuxRadianceCascades.comp.fsl"
 #end
 
 #comp luxoceanassemble.comp
 #include "LuxOceanAssemble.comp.fsl"
+#end
+
+#frag luxdepthreduce.frag
+#include "LuxDepthReduce.frag.fsl"
+#end
+
+#vert luxmotion.vert
+#include "LuxMotion.vert.fsl"
+#end
+
+#frag luxmotion.frag
+#include "LuxMotion.frag.fsl"
+#end
+
+#frag luxpostreduce.frag
+#include "LuxPostReduce.frag.fsl"
+#end
+
+#frag luxpostexposure.frag
+#include "LuxPostExposure.frag.fsl"
+#end
+
+#comp luxmeter.comp
+#include "LuxMeter.comp.fsl"
+#end
+
+#frag luxpostup.frag
+#include "LuxPostUp.frag.fsl"
+#end
+
+#frag luxpostfinal.frag
+#include "LuxPostFinal.frag.fsl"
+#end
+
+#frag luxfoghdr.frag
+#define LUX_FOG_HDR
+#include "LuxFogComposite.frag.fsl"
+#end
+
+#frag luxmotionblur.frag
+#include "LuxMotionBlur.frag.fsl"
+#end
+
+#frag luxskycapture.frag
+#include "LuxSkyCache.frag.fsl"
+#end
+#frag luxskysh.frag
+#define LUX_SKY_SH
+#include "LuxSkyCache.frag.fsl"
+#end
+#frag luxskygloss.frag
+#define LUX_SKY_GLOSS
+#include "LuxSkyCache.frag.fsl"
+#end
+#frag luxcloudshadow.frag
+#define LUX_CLOUD_SHADOW
+#include "LuxSkyCache.frag.fsl"
+#end
+
+#frag luxshuttertile.frag
+#include "LuxShutterMax.frag.fsl"
+#end
+#frag luxshutterneighbor.frag
+#define LUX_SHUTTER_NEIGHBOR
+#include "LuxShutterMax.frag.fsl"
+#end
+
+#frag luxtransmittance.frag
+#define LUX_TRANSMITTANCE
+#include "LuxSkyCache.frag.fsl"
+#end
+
+#frag luxmultiscatter.frag
+#define LUX_MULTIPLE_SCATTER
+#include "LuxSkyCache.frag.fsl"
+#end
+
+#frag luxskyview.frag
+#define LUX_SKY_VIEW
+#include "LuxSkyCache.frag.fsl"
+#end
+
+#comp luxskin.comp
+#include "LuxSkin.comp.fsl"
+#end
+
+#frag luxaerial.frag
+#define LUX_AERIAL
+#include "LuxSkyCache.frag.fsl"
 #end

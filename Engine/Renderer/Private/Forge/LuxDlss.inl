@@ -4,7 +4,7 @@ void StartDlss(Renderer* renderer) {
     std::error_code error;
     const auto* local = _wgetenv(L"LOCALAPPDATA");
     auto dataPath = local && *local ? std::filesystem::path(local)
-                                   : std::filesystem::temp_directory_path(error);
+                                    : std::filesystem::temp_directory_path(error);
     if (error)
         return;
     dataPath /= L"LuxEngine";
@@ -15,8 +15,8 @@ void StartDlss(Renderer* renderer) {
     HMODULE module = nullptr;
     std::wstring moduleName(32768, L'\0');
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(&g_NgxInitialized), &module))
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&g_NgxInitialized), &module))
         return;
     const auto length = GetModuleFileNameW(module, moduleName.data(), DWORD(moduleName.size()));
     if (length == 0 || length >= moduleName.size())
@@ -47,7 +47,8 @@ void StartDlss(Renderer* renderer) {
 void StopDlss(Renderer* renderer) {
     if (g_NgxInitialized)
         NVSDK_NGX_D3D12_Shutdown1(renderer->mDx.pDevice);
-    g_NgxInitialized = g_NgxDlssAvailable = false;
+    g_NgxInitialized = false;
+    g_NgxDlssAvailable = false;
 }
 
 void ShutdownDlss(LuxForgeDevice* device) {
@@ -57,6 +58,12 @@ void ShutdownDlss(LuxForgeDevice* device) {
         NVSDK_NGX_D3D12_ReleaseFeature(dlss.handle);
     if (dlss.parameters)
         NVSDK_NGX_D3D12_DestroyParameters(dlss.parameters);
+    if (dlss.set)
+        removeDescriptorSet(device->renderer, dlss.set);
+    if (dlss.constants)
+        removeResource(dlss.constants);
+    for (auto* target : {&dlss.velocity, &dlss.currentColorBias, &dlss.output, &dlss.fogColor})
+        RetireTarget(device, *target);
     for (auto* pipeline : dlss.motionPipelines)
         if (pipeline)
             removePipeline(device->renderer, pipeline);
@@ -113,9 +120,11 @@ bool PrepareDlss(LuxForgeDevice* device, Cmd* cmd, uint32_t mode) {
         RetireTarget(device, dlss.velocity);
         RetireTarget(device, dlss.currentColorBias);
         RetireTarget(device, dlss.output);
+        RetireTarget(device, dlss.fogColor);
+        dlss.historyFrame = 0;
     }
-    if (!dlss.parameters && NVSDK_NGX_FAILED(
-                                NVSDK_NGX_D3D12_GetCapabilityParameters(&dlss.parameters))) {
+    if (!dlss.parameters &&
+        NVSDK_NGX_FAILED(NVSDK_NGX_D3D12_GetCapabilityParameters(&dlss.parameters))) {
         dlss.failed = true;
         return false;
     }
@@ -137,12 +146,11 @@ bool PrepareDlss(LuxForgeDevice* device, Cmd* cmd, uint32_t mode) {
                 creation.Feature.InHeight >= device->height)
                 return false;
         }
-        creation.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR |
-                                        NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
-                                        NVSDK_NGX_DLSS_Feature_Flags_AutoExposure |
-                                        NVSDK_NGX_DLSS_Feature_Flags_AlphaUpscaling;
-        const auto result = NGX_D3D12_CREATE_DLSS_EXT(cmd->mDx.pCmdList, 1, 1,
-                                                      &dlss.handle, dlss.parameters, &creation);
+        creation.InFeatureCreateFlags =
+            NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
+            NVSDK_NGX_DLSS_Feature_Flags_AutoExposure | NVSDK_NGX_DLSS_Feature_Flags_AlphaUpscaling;
+        const auto result = NGX_D3D12_CREATE_DLSS_EXT(cmd->mDx.pCmdList, 1, 1, &dlss.handle,
+                                                      dlss.parameters, &creation);
         luxForgeRestoreD3D12Bindings(cmd);
         device->boundPipeline = nullptr;
         if (NVSDK_NGX_FAILED(result)) {
@@ -164,6 +172,23 @@ bool PrepareDlss(LuxForgeDevice* device, Cmd* cmd, uint32_t mode) {
 
 bool PrepareDlssTargets(LuxForgeDevice* device) {
     auto& dlss = device->dlss;
+    if (!dlss.set) {
+        const DescriptorSetDesc desc =
+            SRT_SET_DESC(LuxTemporalSrt, Persistent, device->framesInFlight, 0);
+        addDescriptorSet(device->renderer, &desc, &dlss.set);
+    }
+    if (!dlss.constants) {
+        BufferLoadDesc constants = {};
+        constants.ppBuffer = &dlss.constants;
+        constants.mDesc.mSize = device->framesInFlight * LuxForgeDevice::kSceneStride;
+        constants.mDesc.mDescriptors = DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        constants.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+        constants.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+        addResource(&constants, nullptr);
+        waitForAllResourceLoads();
+    }
+    if (!dlss.set || !dlss.constants)
+        return false;
     if (!dlss.velocity.target &&
         !AddSceneTarget(device, dlss.velocity, dlss.renderWidth, dlss.renderHeight,
                         kDlssVelocityFormat, 4, "LuxForge DLSS velocity"))
@@ -174,12 +199,20 @@ bool PrepareDlssTargets(LuxForgeDevice* device) {
 
 Texture* ResolveDlss(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& scene, Texture* color,
                      LuxForgeDevice::SceneTarget& depth, LuxForgeDevice::SceneTarget* opaqueDepth,
-                     const std::array<float, 2>& jitter, const TemporalHistory& history,
-                     bool motion, uint64_t frame, Texture* waterResponse) {
+                     const std::array<float, 2>& jitter, bool validView, uint64_t frame,
+                     Texture* waterResponse) {
     auto& dlss = device->dlss;
     auto& temporal = device->temporal;
-    std::array<float, 36> values{};
-    std::copy(history.viewProjection.begin(), history.viewProjection.end(), values.begin());
+    const auto offset = device->frameSlot * LuxForgeDevice::kSceneStride;
+    const bool history = validView && dlss.historyFrame != 0 && dlss.historyFrame + 1 == frame;
+    std::array<float, 40> values{};
+    std::memcpy(values.data(),
+                static_cast<const uint8_t*>(temporal.constants->pCpuMappedAddress) + offset,
+                sizeof(values));
+    for (unsigned col = 0; col < 4; ++col) {
+        values[col * 4] -= temporal.jitter[0] * values[col * 4 + 3];
+        values[col * 4 + 1] -= temporal.jitter[1] * values[col * 4 + 3];
+    }
     std::copy_n(scene.right, 4, values.begin() + 16);
     std::copy_n(scene.up, 4, values.begin() + 20);
     std::copy_n(scene.forward, 4, values.begin() + 24);
@@ -187,41 +220,44 @@ Texture* ResolveDlss(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& scen
     values[29] = float(device->height);
     values[30] = jitter[0];
     values[31] = jitter[1];
-    values[32] = history.valid ? 1.f : 0.f;
+    values[32] = history ? 1.f : 0.f;
     values[33] = opaqueDepth ? 1.f : 0.f;
-    values[34] = motion ? 1.f : 0.f;
+    values[34] = 1.f;
     values[35] = waterResponse ? 1.f : 0.f;
-    const uint32_t offset = device->frameSlot * LuxForgeDevice::kSceneStride;
-    std::memcpy(static_cast<uint8_t*>(temporal.constants->pCpuMappedAddress) + offset,
-                values.data(), sizeof(values));
+    std::memcpy(static_cast<uint8_t*>(dlss.constants->pCpuMappedAddress) + offset, values.data(),
+                sizeof(values));
     DescriptorDataRange range{offset, LuxForgeDevice::kSceneStride, 0};
     DescriptorData params[8] = {};
     params[0].mIndex = SRT_RES_IDX(LuxTemporalSrt, Persistent, gTemporal);
     params[0].pRanges = &range;
-    params[0].ppBuffers = &temporal.constants;
-    Texture* textures[] = {color, depth.target->pTexture, color, color,
+    params[0].ppBuffers = &dlss.constants;
+    Texture* textures[] = {color,
+                           depth.target->pTexture,
+                           color,
+                           color,
                            (opaqueDepth ? opaqueDepth : &depth)->target->pTexture,
-                           motion ? temporal.motion.target->pTexture : color,
+                           temporal.motion.target->pTexture,
                            waterResponse ? waterResponse : color};
     const uint32_t slots[] = {SRT_RES_IDX(LuxTemporalSrt, Persistent, gCurrentColor),
                               SRT_RES_IDX(LuxTemporalSrt, Persistent, gCurrentDepth),
                               SRT_RES_IDX(LuxTemporalSrt, Persistent, gPreviousColor),
                               SRT_RES_IDX(LuxTemporalSrt, Persistent, gPreviousDepth),
                               SRT_RES_IDX(LuxTemporalSrt, Persistent, gTemporalOpaqueDepth),
-                              SRT_RES_IDX(LuxTemporalSrt, Persistent, gTemporalMotion),
-                              SRT_RES_IDX(LuxTemporalSrt, Persistent, gDedicatedWaterHistory)};
+                              SRT_RES_IDX(LuxTemporalSrt, Persistent, gMotionVectors),
+                              SRT_RES_IDX(LuxTemporalSrt, Persistent, gShutterTiles)};
     for (unsigned i = 0; i < std::size(textures); ++i) {
         params[i + 1].mIndex = slots[i];
         params[i + 1].ppTextures = &textures[i];
     }
-    updateDescriptorSet(device->renderer, device->frameSlot, temporal.set, std::size(params),
-                        params);
-    const bool useBias = opaqueDepth && scene.shoreRunup > 0.f && InitDlssMotion(device, true) &&
-                         (dlss.currentColorBias.target ||
-                          AddSceneTarget(device, dlss.currentColorBias, dlss.renderWidth,
-                                         dlss.renderHeight, kDlssCurrentColorBiasFormat, 1,
-                                         "LuxForge DLSS shoreline response"));
+    updateDescriptorSet(device->renderer, device->frameSlot, dlss.set, std::size(params), params);
+    const bool useBias =
+        opaqueDepth && scene.shoreRunup > 0.f && InitDlssMotion(device, true) &&
+        (dlss.currentColorBias.target ||
+         AddSceneTarget(device, dlss.currentColorBias, dlss.renderWidth, dlss.renderHeight,
+                        kDlssCurrentColorBiasFormat, 1, "LuxForge DLSS shoreline response"));
     Transition(cmd, depth, RESOURCE_STATE_SHADER_RESOURCE);
+    if (opaqueDepth)
+        Transition(cmd, *opaqueDepth, RESOURCE_STATE_SHADER_RESOURCE);
     Transition(cmd, dlss.velocity, RESOURCE_STATE_RENDER_TARGET);
     BindRenderTargetsDesc targets = {};
     targets.mRenderTargetCount = 1;
@@ -265,11 +301,12 @@ Texture* ResolveDlss(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& scen
     eval.InJitterOffsetX = jitter[0] * float(device->width) * .5f;
     eval.InJitterOffsetY = -jitter[1] * float(device->height) * .5f;
     eval.InRenderSubrectDimensions = {device->width, device->height};
-    eval.InReset = !history.valid;
+    eval.InReset = !history;
     NVSDK_NGX_Result result;
     {
         std::lock_guard lock(g_NgxMutex);
-        result = NGX_D3D12_EVALUATE_DLSS_EXT(cmd->mDx.pCmdList, dlss.handle, dlss.parameters, &eval);
+        result =
+            NGX_D3D12_EVALUATE_DLSS_EXT(cmd->mDx.pCmdList, dlss.handle, dlss.parameters, &eval);
     }
     luxForgeRestoreD3D12Bindings(cmd);
     device->boundPipeline = nullptr;
@@ -285,7 +322,8 @@ Texture* ResolveDlss(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& scen
     device->frameStats.dlssRenderWidth = dlss.renderWidth;
     device->frameStats.dlssRenderHeight = dlss.renderHeight;
     ++device->frameStats.temporalResolvePasses;
-    if (history.valid)
+    dlss.historyFrame = frame;
+    if (history)
         ++device->frameStats.temporalHistoryPasses;
     return dlss.output.target->pTexture;
 }

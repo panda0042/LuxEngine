@@ -1,6 +1,5 @@
 # The Forge source is installed separately; configuring this project never downloads it.
 set(LUX_ENABLE_FORGE ON)
-set(LUX_FORGE_ROOT "${CMAKE_SOURCE_DIR}/Engine/ThirdParty/TheForge" CACHE PATH "The Forge source checkout")
 set(LUX_FORGE_REVISION "cd5046893faba2dc7869243873bf01f02a6f0df9")
 set(TF "${LUX_FORGE_ROOT}/Common_3")
 if(NOT EXISTS "${TF}/Graphics/Interfaces/IGraphics.h")

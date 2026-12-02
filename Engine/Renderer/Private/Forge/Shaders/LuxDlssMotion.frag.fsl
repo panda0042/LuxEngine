@@ -1,12 +1,4 @@
-STRUCT(LuxTemporalData)
-{
-    DATA(float4x4, previousViewProjection, None);
-    DATA(float4, right, None);
-    DATA(float4, up, None);
-    DATA(float4, forward, None);
-    DATA(float4, viewport, None);
-    DATA(float4, history, None);
-};
+#include "LuxTemporalParams.h"
 #include "LuxTemporal.srt.h"
 
 STRUCT(FullscreenOutput)
@@ -26,10 +18,10 @@ float2 DlssVelocity(FullscreenOutput In, int2 pixel, float depth, bool water, fl
     const float2 jitterUv = gTemporal.viewport.zw * float2(0.5f, -0.5f);
     const float2 currentUv = In.position.xy / viewport;
     const float2 unjittered = currentUv - jitterUv;
-    if (gTemporal.history.z > 0.5f && !water) {
-        const float4 vector = LoadTex2D(gTemporalMotion, NO_SAMPLER, pixel, 0);
+    if (gTemporal.history.z > 0.5f) {
+        const float4 vector = LoadTex2D(gMotionVectors, NO_SAMPLER, pixel, 0);
         if (vector.w > 0.0f)
-            return (vector.xy + jitterUv) * viewport;
+            return (vector.xy - gTemporal.jitterDelta.xy) * viewport;
     }
     const float distance = depth < 1.0f ? EyeDepth(depth) : 1.0f;
     const float4 previous = mul(gTemporal.previousViewProjection,
@@ -78,7 +70,7 @@ float2 PS_MAIN(FullscreenOutput In)
             shallowResponse = 0.10f + 0.43f * shallows;
         }
         const float foamResponse = gTemporal.history.w > 0.5f
-            ? saturate(LoadTex2D(gDedicatedWaterHistory, NO_SAMPLER, pixel, 0).a - 1.0f)
+            ? saturate(LoadTex2D(gShutterTiles, NO_SAMPLER, pixel, 0).a - 1.0f)
             : 0.0f;
         Out.currentColorBias = max(shallowResponse, foamResponse) *
                                (1.0f - smoothstep(28.0f, 76.0f, eyeDepth));

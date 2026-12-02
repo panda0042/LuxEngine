@@ -1,4 +1,5 @@
 #include "LuxSceneResources.h"
+#include "LuxVegetationWind.h"
 #include "LuxCoastalBreaker.h"
 
 STRUCT(VSInput)
@@ -7,9 +8,7 @@ STRUCT(VSInput)
     DATA(float4, color, COLOR);
     DATA(float2, uv, TEXCOORD0);
     DATA(float3, normal, NORMAL);
-#ifdef LUX_MOTION_VECTORS
-    DATA(float3, previousPosition, TEXCOORD1);
-#endif
+    DATA(float4, vertexData, TEXCOORD1);
 };
 
 STRUCT(MeshOutput)
@@ -20,9 +19,6 @@ STRUCT(MeshOutput)
     DATA(float3, world, TEXCOORD1);
     DATA(float3, normal, TEXCOORD2);
     DATA(float4, options, TEXCOORD3);
-#ifdef LUX_MOTION_VECTORS
-    DATA(float4, previousClip, TEXCOORD4);
-#endif
     DATA(float3, objectPosition, TEXCOORD5);
 };
 
@@ -96,10 +92,8 @@ MeshOutput VS_MAIN(VSInput In)
             }
         }
     }
+    world.xyz += WindOffset(world.xyz, In.vertexData.x, gScene.wind.z);
     Out.world = world.xyz;
     Out.position = mul(gDraw.viewProjection, world);
-#ifdef LUX_MOTION_VECTORS
-    Out.previousClip = mul(gDraw.previousViewProjectionModel, float4(In.previousPosition, 1.0f));
-#endif
     RETURN(Out);
 }

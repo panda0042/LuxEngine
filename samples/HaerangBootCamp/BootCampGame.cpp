@@ -93,10 +93,10 @@ void EntryDrill::Step(const Controls& c, double dt, std::vector<Cue>& cues, std:
         cues.push_back(r < .8 ? Cue::Good : Cue::Bad);
         if (index_ == Orders - 1)
             cues.push_back(Cue::Cheer);
-        message = late       ? "늦었다! 다시는 늦지 마라!"
-                  : r < .4   ? std::format("칼각! {:.2f}초", r)
-                  : r < .8   ? std::format("좋아. {:.2f}초", r)
-                             : std::format("느리다! {:.2f}초", r);
+        message = late     ? "늦었다! 다시는 늦지 마라!"
+                  : r < .4 ? std::format("칼각! {:.2f}초", r)
+                  : r < .8 ? std::format("좋아. {:.2f}초", r)
+                           : std::format("느리다! {:.2f}초", r);
         ++index_;
         called_ = false;
         if (index_ < Orders)
@@ -114,8 +114,8 @@ int EntryDrill::Score() const {
 // =================================================================== 유격 장애물
 const std::vector<CourseSection>& CourseLayout() {
     static const std::vector<CourseSection> layout{
-        {Obstacle::Tires, 14, 9},  {Obstacle::Wall, 34, 1},  {Obstacle::Wire, 50, 12},
-        {Obstacle::Beam, 76, 6},   {Obstacle::Rope, 98, 1},  {Obstacle::Finish, CourseLength, 0},
+        {Obstacle::Tires, 14, 9}, {Obstacle::Wall, 34, 1}, {Obstacle::Wire, 50, 12},
+        {Obstacle::Beam, 76, 6},  {Obstacle::Rope, 98, 1}, {Obstacle::Finish, CourseLength, 0},
     };
     return layout;
 }
@@ -410,8 +410,8 @@ Controls Runner::Autopilot(std::mt19937& rng, double dt) {
             c.crouch = Uniform(rng, 0, 1) < .1 + .9 * skill_;
         break;
     case Mode::Beam:
-        c.steer = std::clamp(balance_ * 1.6 + balanceVel_ * .7 + Uniform(rng, -.3, .3) * slack,
-                             -1., 1.);
+        c.steer =
+            std::clamp(balance_ * 1.6 + balanceVel_ * .7 + Uniform(rng, -.3, .3) * slack, -1., 1.);
         break;
     case Mode::Rope:
         autoTimer_ -= dt;
@@ -531,9 +531,16 @@ Controls Boat::Autopilot() const {
 // =================================================================== K2 사격
 void Range::Reset(std::mt19937&) {
     *this = {};
-    const std::array<std::pair<double, double>, Targets> layout{
-        {{25, -1.2}, {25, 1.0}, {50, .3}, {50, -2.0}, {100, 1.5},
-         {25, 2.2},  {50, -.8}, {100, -1.8}, {100, .2}, {50, 1.8}}};
+    const std::array<std::pair<double, double>, Targets> layout{{{25, -1.2},
+                                                                 {25, 1.0},
+                                                                 {50, .3},
+                                                                 {50, -2.0},
+                                                                 {100, 1.5},
+                                                                 {25, 2.2},
+                                                                 {50, -.8},
+                                                                 {100, -1.8},
+                                                                 {100, .2},
+                                                                 {50, 1.8}}};
     for (size_t i = 0; i < targets_.size(); ++i) {
         targets_[i].distance = layout[i].first;
         targets_[i].x = layout[i].second;
@@ -759,10 +766,9 @@ void Throwing::Step(const Controls& c, double dt, std::vector<Cue>& cues, std::s
             blastAt_ = pos_;
             grenadeMiss_ = Flat(pos_, PitCenter());
             cues.push_back(Cue::Explosion);
-            message = Flat(pos_, {}) < 9 ? "너무 가깝다! 위험!"
-                      : grenadeMiss_ < 2.5
-                          ? std::format("구덩이 명중! 오차 {:.1f}m", grenadeMiss_)
-                          : std::format("폭발! 목표에서 {:.1f}m", grenadeMiss_);
+            message = Flat(pos_, {}) < 9   ? "너무 가깝다! 위험!"
+                      : grenadeMiss_ < 2.5 ? std::format("구덩이 명중! 오차 {:.1f}m", grenadeMiss_)
+                                           : std::format("폭발! 목표에서 {:.1f}m", grenadeMiss_);
             Enter(Phase::Blast);
         }
         break;
@@ -838,9 +844,9 @@ Controls Throwing::Autopilot() const {
         const double range = std::hypot(goal.x, goal.z);
         const double elevation = smoke ? .5 : .72;
         // 발사 높이 1.55m를 고려한 근사 초속
-        const double speed = std::sqrt(9.8 * range * range /
-                                       (2 * std::cos(elevation) * std::cos(elevation) *
-                                        (range * std::tan(elevation) + 1.55)));
+        const double speed = std::sqrt(
+            9.8 * range * range /
+            (2 * std::cos(elevation) * std::cos(elevation) * (range * std::tan(elevation) + 1.55)));
         const double ideal = smoke ? (speed - 5) / 10 * .82 : (speed - 8) / 12;
         const bool aimed = std::abs(want - aim_) < .02;
         if (aimed && (time_ < .05 || power_ < ideal - .012))
@@ -984,8 +990,8 @@ void Game::Step(const Controls& c, double dt) {
             int place = 1;
             for (const auto& r : rivals_)
                 place += r.GetMode() == Runner::Mode::Done && r.Elapsed() < player_.Elapsed();
-            const int score = ClampScore(100 - std::max(0., player_.Elapsed() - 37) * 2.4 +
-                                         (place == 1 ? 5 : 0));
+            const int score =
+                ClampScore(100 - std::max(0., player_.Elapsed() - 37) * 2.4 + (place == 1 ? 5 : 0));
             Finish(1, score,
                    std::format("{:.1f}초 · {}등 · 실수 {}회", player_.Elapsed(), place,
                                player_.Penalties()));
@@ -1010,8 +1016,8 @@ void Game::Step(const Controls& c, double dt) {
         throwing_.Step(c, dt, cues_, msg);
         if (throwing_.GetPhase() == Throwing::Phase::Done)
             Finish(4, throwing_.Score(),
-                   std::format("수류탄 오차 {:.1f}m · 연막 오차 {:.1f}m{}",
-                               throwing_.GrenadeMiss(), throwing_.SmokeMiss(),
+                   std::format("수류탄 오차 {:.1f}m · 연막 오차 {:.1f}m{}", throwing_.GrenadeMiss(),
+                               throwing_.SmokeMiss(),
                                throwing_.Covered() ? "" : " · 엎드려 안 함"));
         break;
     case Stage::Graduation:

@@ -138,7 +138,8 @@ void SurfaceTextures(GpuDevice& gpu, std::array<GpuTexture, 3>& maps, bool stone
                                    255};
         }
     constexpr TextureSampling repeat{true, TextureAddressMode::Repeat, true, false};
-    constexpr TextureSampling repeatNormal{true, TextureAddressMode::Repeat, true, true, true};
+    constexpr TextureSampling repeatNormal{true, TextureAddressMode::Repeat, true, true,
+                                           TextureMipSemantic::NormalVariance};
     if (!maps[0].Initialize(&gpu, Size, Size, color.data(), TextureFilter::Linear,
                             TextureColorSpace::Srgb, repeat) ||
         !maps[1].Initialize(&gpu, Size, Size, normal.data(), TextureFilter::Linear,
@@ -175,18 +176,19 @@ Geometry Beach(bool wet, bool photographic) {
             const auto normal = Vec3{TropicalBed(x - .035, z) - TropicalBed(x + .035, z), .07,
                                      TropicalBed(x, z - .035) - TropicalBed(x, z + .035)}
                                     .Normalized();
-            const double damp = Smooth(photographic ? -4.5 : -3.4, -.1, d) *
-                                (1 - .58 * Smooth(.2, 3, d));
+            const double damp =
+                Smooth(photographic ? -4.5 : -3.4, -.1, d) * (1 - .58 * Smooth(.2, 3, d));
             const double mottled =
                 .5 + .28 * std::sin(.47 * x - .21 * z) + .19 * std::cos(.28 * x + .68 * z);
             const double reef =
                 Smooth(3.4, 10., d) * (1 - .64 * Smooth(18., 42., d)) * Smooth(.32, .86, mottled);
             const double dune = 1 - .12 * Smooth(-7., -31., d);
-            const double tint = dune * (1 - (photographic ? .43 : .45) * damp) *
-                                (.92 + .10 * mottled);
+            const double tint =
+                dune * (1 - (photographic ? .43 : .45) * damp) * (.92 + .10 * mottled);
             const Vec3 pale{tint, tint * (1 - .035 * damp), tint * (1 - .09 * damp)};
             const Vec3 colored = pale * (1 - .52 * reef) + Vec3{.23, .34, .27} * reef;
-            const Vec2 uv = photographic ? PhotographicSandUv(x, z) : Vec2{x / 1.65 + .17, z / 1.65};
+            const Vec2 uv =
+                photographic ? PhotographicSandUv(x, z) : Vec2{x / 1.65 + .17, z / 1.65};
             out.vertices.push_back({{x, y, z}, normal, uv, Color(colored)});
             if (column + 1 < width && row + 1 < rows) {
                 const uint32 a = row * width + column, b = a + width;
@@ -208,6 +210,7 @@ Mat4 ScannedRockTransform(const RockSpec& rock, size_t asset) {
         Vec3 centerAtBed;
         Vec3 span;
     };
+
     constexpr std::array scans{ScanBounds{{-.1121, -.0736, -.0333}, {1.2721, 1.0038, 1.8303}},
                                ScanBounds{{-.0031, -.0019, -.0178}, {.1689, .1437, .3203}}};
     const auto& scan = scans[asset];
@@ -508,10 +511,9 @@ void TropicalShore::Upload(LuxEngine::GpuDevice& device, bool photographic) {
         Palm(wood, leaves, -16.9, -13.1, 7.8, 1.8, 2.6, 5323);
         Palm(wood, leaves, -16.1, -35.9, 8.4, 1.4, .6, 1217);
         Palm(wood, leaves, -18.1, -46.1, 9.3, 2.3, 2.8, 2311);
-        constexpr std::array groves{Vec2{-14.1, 3.8}, Vec2{-14.1, -11.6}, Vec2{-16.7, -18.9},
-                                     Vec2{-16.9, -23.4}, Vec2{-17.4, -33.7},
-                                     Vec2{-13.9, -39.6}, Vec2{-16.2, -50.3},
-                                     Vec2{-19.1, -58.8}};
+        constexpr std::array groves{Vec2{-14.1, 3.8},   Vec2{-14.1, -11.6}, Vec2{-16.7, -18.9},
+                                    Vec2{-16.9, -23.4}, Vec2{-17.4, -33.7}, Vec2{-13.9, -39.6},
+                                    Vec2{-16.2, -50.3}, Vec2{-19.1, -58.8}};
         for (size_t i = 0; i < groves.size(); ++i) {
             const auto seed = static_cast<uint32>(731 + i * 1571);
             const auto patch = groves[i];

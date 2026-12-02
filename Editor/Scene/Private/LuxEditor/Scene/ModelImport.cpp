@@ -166,9 +166,9 @@ Material3D Material(const ModelAsset& model, const ModelSubmesh& part,
     value.metallicTexture = texture(source.metallicTexture);
     value.roughnessTexture = texture(source.roughnessTexture);
     value.occlusionTexture = texture(source.occlusionTexture);
-    value.emissiveTexture = texture(source.emissiveTexture);
-    value.emissive = source.emissive;
     value.doubleSided = source.doubleSided;
+    value.emissive = source.emissive;
+    value.emissiveTexture = texture(source.emissiveTexture);
     return value;
 }
 

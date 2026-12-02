@@ -293,14 +293,12 @@ struct OceanSpectrum::State {
 OceanSpectrum::OceanSpectrum() = default;
 
 namespace {
-template <auto Evaluate>
-OceanSample SampleBreaker(Vec2 xz, double time, float height) {
+template <auto Evaluate> OceanSample SampleBreaker(Vec2 xz, double time, float height) {
     if (!ValidCoastalBreakerInput(xz, time, height))
         return {};
     const auto evaluate = [&](double x, double z, double at) {
-        return Evaluate(
-            static_cast<float>(x), static_cast<float>(z),
-            static_cast<float>(std::remainder(at, 256.)), height, false);
+        return Evaluate(static_cast<float>(x), static_cast<float>(z),
+                        static_cast<float>(std::remainder(at, 256.)), height, false);
     };
     constexpr double delta = .025;
     const auto wave = evaluate(xz.x, xz.y, time);
@@ -317,13 +315,11 @@ OceanSample SampleBreaker(Vec2 xz, double time, float height) {
         wave.foam};
 }
 
-template <auto Evaluate>
-double SampleBreakerHorizontal(Vec2 xz, double time, float height) {
+template <auto Evaluate> double SampleBreakerHorizontal(Vec2 xz, double time, float height) {
     if (!ValidCoastalBreakerInput(xz, time, height))
         return 0;
-    return Evaluate(
-               static_cast<float>(xz.x), static_cast<float>(xz.y),
-               static_cast<float>(std::remainder(time, 256.)), height, true)
+    return Evaluate(static_cast<float>(xz.x), static_cast<float>(xz.y),
+                    static_cast<float>(std::remainder(time, 256.)), height, true)
         .horizontal;
 }
 } // namespace
@@ -334,12 +330,12 @@ OceanSample SampleCoastalBreaker(Vec2 xz, double time, float height) {
 
 double SampleCoastalBreakerHorizontal(Vec2 xz, double time, float height) {
     return SampleBreakerHorizontal<CoastalBreakerDetail::EvaluateCoastalBreakerSample>(xz, time,
-                                                                                        height);
+                                                                                       height);
 }
 
 OceanSample SampleCoastalSpillingBreaker(Vec2 xz, double time, float height) {
     return SampleBreaker<CoastalBreakerDetail::EvaluateCoastalSpillingBreakerSample>(xz, time,
-                                                                                    height);
+                                                                                     height);
 }
 
 double SampleCoastalSpillingBreakerHorizontal(Vec2 xz, double time, float height) {
@@ -352,8 +348,8 @@ std::optional<double> CoastalSpillingCrestX(double z, double time, float height)
         return std::nullopt;
     const auto profile = CoastalBreakerDetail::SpillingProfileAt(
         static_cast<float>(z), static_cast<float>(std::remainder(time, 256.)));
-    const auto crest = CoastalBreakerDetail::EvaluateCoastalSpillingProfile(
-        profile.crestX, height, profile, false);
+    const auto crest = CoastalBreakerDetail::EvaluateCoastalSpillingProfile(profile.crestX, height,
+                                                                            profile, false);
     if (crest.foam < .22f || crest.height < .11f)
         return std::nullopt;
     return profile.crestX;

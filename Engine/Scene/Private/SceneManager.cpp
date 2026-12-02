@@ -197,17 +197,98 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
             newRender.screenSpaceAntialiasing);
     inherit(render.temporalAntialiasing, oldRender.temporalAntialiasing,
             newRender.temporalAntialiasing);
-    inherit(render.bloom.enabled, oldRender.bloom.enabled, newRender.bloom.enabled);
-    inherit(render.bloom.intensity, oldRender.bloom.intensity, newRender.bloom.intensity);
-    inherit(render.bloom.threshold, oldRender.bloom.threshold, newRender.bloom.threshold);
-    inherit(render.bloom.multiscale, oldRender.bloom.multiscale, newRender.bloom.multiscale);
-    auto& grading = render.colorGrading;
-    const auto& oldGrading = oldRender.colorGrading;
-    const auto& newGrading = newRender.colorGrading;
-    inherit(grading.saturation, oldGrading.saturation, newGrading.saturation);
-    inherit(grading.contrast, oldGrading.contrast, newGrading.contrast);
-    inherit(grading.temperature, oldGrading.temperature, newGrading.temperature);
-    inherit(grading.vignette, oldGrading.vignette, newGrading.vignette);
+    inherit(render.gtaoRadius, oldRender.gtaoRadius, newRender.gtaoRadius);
+    inherit(render.contactShadowDistance, oldRender.contactShadowDistance,
+            newRender.contactShadowDistance);
+    inherit(render.shadowLightAngularRadius, oldRender.shadowLightAngularRadius,
+            newRender.shadowLightAngularRadius);
+    inherit(render.hierarchicalReflections, oldRender.hierarchicalReflections,
+            newRender.hierarchicalReflections);
+    inherit(render.bloomIntensity, oldRender.bloomIntensity, newRender.bloomIntensity);
+    inherit(render.bloomThreshold, oldRender.bloomThreshold, newRender.bloomThreshold);
+    inherit(render.physicallyBasedBloom, oldRender.physicallyBasedBloom,
+            newRender.physicallyBasedBloom);
+    inherit(render.localExposure, oldRender.localExposure, newRender.localExposure);
+    inherit(render.metering.lowPercentile, oldRender.metering.lowPercentile,
+            newRender.metering.lowPercentile);
+    inherit(render.metering.highPercentile, oldRender.metering.highPercentile,
+            newRender.metering.highPercentile);
+    inherit(render.metering.minEV, oldRender.metering.minEV, newRender.metering.minEV);
+    inherit(render.metering.maxEV, oldRender.metering.maxEV, newRender.metering.maxEV);
+    inherit(render.metering.brightenSpeed, oldRender.metering.brightenSpeed,
+            newRender.metering.brightenSpeed);
+    inherit(render.metering.darkenSpeed, oldRender.metering.darkenSpeed,
+            newRender.metering.darkenSpeed);
+    inherit(render.metering.compensationEV, oldRender.metering.compensationEV,
+            newRender.metering.compensationEV);
+    inherit(render.colorGrade.temperatureK, oldRender.colorGrade.temperatureK,
+            newRender.colorGrade.temperatureK);
+    inherit(render.colorGrade.tint, oldRender.colorGrade.tint, newRender.colorGrade.tint);
+    inherit(render.colorGrade.saturation, oldRender.colorGrade.saturation,
+            newRender.colorGrade.saturation);
+    inherit(render.colorGrade.vibrance, oldRender.colorGrade.vibrance,
+            newRender.colorGrade.vibrance);
+    inherit(render.colorGrade.contrast, oldRender.colorGrade.contrast,
+            newRender.colorGrade.contrast);
+    inherit(render.colorGrade.lift, oldRender.colorGrade.lift, newRender.colorGrade.lift);
+    inherit(render.colorGrade.gamma, oldRender.colorGrade.gamma, newRender.colorGrade.gamma);
+    inherit(render.colorGrade.gain, oldRender.colorGrade.gain, newRender.colorGrade.gain);
+    inherit(render.colorGrade.shadows, oldRender.colorGrade.shadows, newRender.colorGrade.shadows);
+    inherit(render.colorGrade.midtones, oldRender.colorGrade.midtones,
+            newRender.colorGrade.midtones);
+    inherit(render.colorGrade.highlights, oldRender.colorGrade.highlights,
+            newRender.colorGrade.highlights);
+    inherit(render.bloomRadius, oldRender.bloomRadius, newRender.bloomRadius);
+    inherit(render.bloomScatter, oldRender.bloomScatter, newRender.bloomScatter);
+    inherit(render.textureLodBias, oldRender.textureLodBias, newRender.textureLodBias);
+    inherit(render.postDebugView, oldRender.postDebugView, newRender.postDebugView);
+    inherit(render.postVolumes, oldRender.postVolumes, newRender.postVolumes);
+    inherit(render.physicalCamera.autofocusSpeed, oldRender.physicalCamera.autofocusSpeed,
+            newRender.physicalCamera.autofocusSpeed);
+    inherit(render.physicalCamera.exposure, oldRender.physicalCamera.exposure,
+            newRender.physicalCamera.exposure);
+    inherit(render.physicalCamera.depthOfField, oldRender.physicalCamera.depthOfField,
+            newRender.physicalCamera.depthOfField);
+    inherit(render.physicalCamera.iso, oldRender.physicalCamera.iso, newRender.physicalCamera.iso);
+    inherit(render.physicalCamera.shutterSeconds, oldRender.physicalCamera.shutterSeconds,
+            newRender.physicalCamera.shutterSeconds);
+    inherit(render.physicalCamera.fNumber, oldRender.physicalCamera.fNumber,
+            newRender.physicalCamera.fNumber);
+    inherit(render.physicalCamera.sensorHeightMm, oldRender.physicalCamera.sensorHeightMm,
+            newRender.physicalCamera.sensorHeightMm);
+    inherit(render.physicalCamera.luminanceScale, oldRender.physicalCamera.luminanceScale,
+            newRender.physicalCamera.luminanceScale);
+    inherit(render.apertureBlades, oldRender.apertureBlades, newRender.apertureBlades);
+    inherit(render.autoExposure, oldRender.autoExposure, newRender.autoExposure);
+    inherit(render.depthOfFieldRadius, oldRender.depthOfFieldRadius, newRender.depthOfFieldRadius);
+    inherit(render.focusDistance, oldRender.focusDistance, newRender.focusDistance);
+    inherit(render.bloomFireflySuppression, oldRender.bloomFireflySuppression,
+            newRender.bloomFireflySuppression);
+    inherit(render.colorGradingMix, oldRender.colorGradingMix, newRender.colorGradingMix);
+    inherit(render.secondaryColorGradingLut, oldRender.secondaryColorGradingLut,
+            newRender.secondaryColorGradingLut);
+    inherit(render.colorGradingLut, oldRender.colorGradingLut, newRender.colorGradingLut);
+    inherit(render.colorGradingStrength, oldRender.colorGradingStrength,
+            newRender.colorGradingStrength);
+    inherit(render.dynamicSkyLighting, oldRender.dynamicSkyLighting, newRender.dynamicSkyLighting);
+    inherit(render.cloudShadowStrength, oldRender.cloudShadowStrength,
+            newRender.cloudShadowStrength);
+    inherit(render.dynamicAtmosphere, oldRender.dynamicAtmosphere, newRender.dynamicAtmosphere);
+    inherit(render.atmosphereSolarIrradiance, oldRender.atmosphereSolarIrradiance,
+            newRender.atmosphereSolarIrradiance);
+    inherit(render.aerosolDensity, oldRender.aerosolDensity, newRender.aerosolDensity);
+    inherit(render.vignette, oldRender.vignette, newRender.vignette);
+    inherit(render.filmGrain, oldRender.filmGrain, newRender.filmGrain);
+    inherit(render.chromaticAberration, oldRender.chromaticAberration,
+            newRender.chromaticAberration);
+    inherit(render.lensDistortion, oldRender.lensDistortion, newRender.lensDistortion);
+    inherit(render.lensFlareStrength, oldRender.lensFlareStrength, newRender.lensFlareStrength);
+    inherit(render.cloudCoverage, oldRender.cloudCoverage, newRender.cloudCoverage);
+    inherit(render.rainfall, oldRender.rainfall, newRender.rainfall);
+    inherit(render.surfaceWetness, oldRender.surfaceWetness, newRender.surfaceWetness);
+    inherit(render.weatherTime, oldRender.weatherTime, newRender.weatherTime);
+    inherit(render.windVelocity.x, oldRender.windVelocity.x, newRender.windVelocity.x);
+    inherit(render.windVelocity.y, oldRender.windVelocity.y, newRender.windVelocity.y);
     inherit(render.shadows, oldRender.shadows, newRender.shadows);
     inherit(render.virtualShadows, oldRender.virtualShadows, newRender.virtualShadows);
     inherit(render.shadowResolution, oldRender.shadowResolution, newRender.shadowResolution);
@@ -217,6 +298,8 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
     auto& rays = render.rayTracing;
     const auto& oldRays = oldRender.rayTracing;
     const auto& newRays = newRender.rayTracing;
+    inherit(rays.temporalRestir, oldRays.temporalRestir, newRays.temporalRestir);
+    inherit(rays.denoiser, oldRays.denoiser, newRays.denoiser);
     inherit(rays.shadows, oldRays.shadows, newRays.shadows);
     inherit(rays.reflections, oldRays.reflections, newRays.reflections);
     inherit(rays.refractions, oldRays.refractions, newRays.refractions);
@@ -325,12 +408,11 @@ void RewriteEntityPaths(Entity entity, const fs::path& owner, const fs::path* de
         rebaseAnimationAsset(sprite->texturePath);
     if (auto* animation = entity.TryGetComponent<ModelAnimationComponent>())
         rebaseAnimationAsset(animation->modelPath);
-    if (auto* mesh = entity.TryGetComponent<MeshRendererComponent>())
-        for (auto* resource :
-             {&mesh->meshPath, &mesh->material.baseColorTexture, &mesh->material.normalTexture,
-              &mesh->material.metallicTexture, &mesh->material.roughnessTexture,
-              &mesh->material.occlusionTexture, &mesh->material.emissiveTexture})
+    if (auto* mesh = entity.TryGetComponent<MeshRendererComponent>()) {
+        rebaseAnimationAsset(mesh->meshPath);
+        for (auto* resource : LuxEngine::MaterialTexturePaths(mesh->material))
             rebaseAnimationAsset(*resource);
+    }
     auto* reference = entity.TryGetComponent<SceneReferenceComponent>();
     if (!reference)
         return;
@@ -364,7 +446,8 @@ void RewritePaths(Scene& scene, const fs::path& owner, const fs::path* destinati
     auto settings = scene.GetSettings();
     bool changed = false;
     for (auto* path :
-         {&settings.render3D.environmentPath, &settings.render3D.waterReflection.environmentPath}) {
+         {&settings.render3D.environmentPath, &settings.render3D.waterReflection.environmentPath,
+          &settings.render3D.colorGradingLut, &settings.render3D.secondaryColorGradingLut}) {
         if (path->empty())
             continue;
         const auto absolute = Canonical(Path(*path), owner);

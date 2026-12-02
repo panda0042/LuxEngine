@@ -963,20 +963,26 @@ void EditorWindow::RefreshInspector() {
                                          material.alphaMode == LuxEngine::MaterialAlphaMode::Mask);
         materialDoubleSided_->setChecked(material.doubleSided);
         materialDoubleSided_->setEnabled(mesh);
-        materialSpecularAntialiasing_->setChecked(material.specularAntialiasing);
-        materialSpecularAntialiasing_->setEnabled(mesh);
-        const std::array<std::string, 5> paths{material.normalTexture, material.metallicTexture,
+        overrideEmissive_->setChecked(material.overrideEmissive ||
+                                      material.emissive.Dot(material.emissive) > 0);
+        overrideEmissive_->setEnabled(mesh);
+        const std::array<double, 3> emission{material.emissive.x, material.emissive.y,
+                                             material.emissive.z};
+        for (size_t i = 0; i < emissive_.size(); ++i) {
+            emissive_[i]->setValue(emission[i]);
+            emissive_[i]->setEnabled(mesh);
+        }
+        const std::array<std::string, 6> paths{material.normalTexture,    material.metallicTexture,
                                                material.roughnessTexture, material.occlusionTexture,
-                                               material.emissiveTexture};
+                                               material.emissiveTexture,  material.heightTexture};
         for (size_t i = 0; i < paths.size(); ++i) {
             materialMapPaths_[i]->setText(Q(paths[i]));
             materialMapPaths_[i]->setEnabled(mesh);
         }
-        const std::array emission{material.emissive.x, material.emissive.y, material.emissive.z};
-        for (size_t i = 0; i < emission.size(); ++i) {
-            materialEmissive_[i]->setValue(emission[i]);
-            materialEmissive_[i]->setEnabled(mesh);
-        }
+        materialParallaxDepth_->setValue(material.parallaxDepth);
+        materialParallaxDepth_->setEnabled(mesh);
+        materialSpecularAntialiasing_->setChecked(material.specularAntialiasing);
+        materialSpecularAntialiasing_->setEnabled(mesh);
         materialNormalScale_->setValue(material.normalScale);
         materialNormalScale_->setEnabled(mesh);
         materialOcclusionStrength_->setValue(material.occlusionStrength);
@@ -1267,6 +1273,8 @@ void EditorWindow::OnMeshChanged(const LuxUI::Widget* field) {
             else if (field == materialOcclusionStrength_)
                 material.occlusionStrength =
                     static_cast<float>(materialOcclusionStrength_->value());
+            else if (field == materialParallaxDepth_)
+                material.parallaxDepth = static_cast<float>(materialParallaxDepth_->value());
             else if (field == materialMipmaps_)
                 material.textureSampling.mipmaps = materialMipmaps_->isChecked();
             else if (field == materialAddressMode_)
@@ -1274,17 +1282,18 @@ void EditorWindow::OnMeshChanged(const LuxUI::Widget* field) {
                     materialAddressMode_->currentIndex());
             else if (field == materialAnisotropic_)
                 material.textureSampling.anisotropic = materialAnisotropic_->isChecked();
-            const std::array emission{&material.emissive.x, &material.emissive.y,
-                                      &material.emissive.z};
-            for (size_t i = 0; i < emission.size(); ++i) {
-                if (field == materialEmissive_[i]) {
-                    *emission[i] = materialEmissive_[i]->value();
-                    material.overrideEmissive = true;
-                }
+            else if (field == overrideEmissive_) {
+                material.overrideEmissive = overrideEmissive_->isChecked();
+                if (!material.overrideEmissive)
+                    material.emissive = {};
+            } else if (field == emissive_[0] || field == emissive_[1] || field == emissive_[2]) {
+                material.emissive = {emissive_[0]->value(), emissive_[1]->value(),
+                                     emissive_[2]->value()};
+                material.overrideEmissive = true;
             }
-            const std::array<std::string*, 5> paths{
-                &material.normalTexture, &material.metallicTexture, &material.roughnessTexture,
-                &material.occlusionTexture, &material.emissiveTexture};
+            const std::array<std::string*, 6> paths{
+                &material.normalTexture,    &material.metallicTexture, &material.roughnessTexture,
+                &material.occlusionTexture, &material.emissiveTexture, &material.heightTexture};
             for (size_t i = 0; i < paths.size(); ++i) {
                 if (field != materialMapPaths_[i])
                     continue;
@@ -1508,10 +1517,15 @@ void EditorWindow::CopyEntity() {
                !clip.rootMotionTarget.empty() || !clip.spriteSheet.empty() ||
                clip.spriteColumns != 1 || clip.spriteRows != 1;
     }();
+    const auto* renderMesh = selected.TryGetComponent<LuxEngine::MeshRendererComponent>();
+    const bool needsFullMaterial = renderMesh && (renderMesh->material.terrainLayer ||
+                                                  !renderMesh->material.heightTexture.empty() ||
+                                                  renderMesh->material.parallaxDepth > 0);
     if ((sprite && (!sprite->texturePath.empty() || sprite->frame || sprite->columns != 1 ||
                     sprite->rows != 1)) ||
         (camera && (camera->nearClip != .1f || camera->farClip != 1000000.0)) ||
-        needsFullAnimation || selected.HasComponent<LuxEngine::AnimatorComponent>() ||
+        needsFullMaterial || needsFullAnimation ||
+        selected.HasComponent<LuxEngine::AnimatorComponent>() ||
         selected.HasComponent<LuxEngine::ModelAnimationComponent>() ||
         selected.HasComponent<LuxEngine::ScriptComponent>() ||
         selected.HasComponent<LuxEngine::CapsuleCollider3DComponent>() ||
@@ -1524,15 +1538,15 @@ void EditorWindow::CopyEntity() {
          selected.GetComponent<LuxEngine::HierarchyComponent>().group)) {
         LuxEngine::Scene subtree;
         const auto ids = subtree.ImportEntities(document_.GetScene(), {selected.GetId()});
-        for (auto object : subtree.GetEntities())
-            if (auto* mesh = object.TryGetComponent<LuxEngine::MeshRendererComponent>(); mesh)
-                for (auto* resource :
-                     {&mesh->meshPath, &mesh->material.baseColorTexture,
-                      &mesh->material.normalTexture, &mesh->material.metallicTexture,
-                      &mesh->material.roughnessTexture, &mesh->material.occlusionTexture,
-                      &mesh->material.emissiveTexture})
+        for (auto object : subtree.GetEntities()) {
+            if (auto* mesh = object.TryGetComponent<LuxEngine::MeshRendererComponent>()) {
+                if (!mesh->meshPath.empty())
+                    mesh->meshPath = document_.GetScene().ResolveAssetPath(mesh->meshPath);
+                for (auto* resource : LuxEngine::MaterialTexturePaths(mesh->material))
                     if (!resource->empty())
                         *resource = document_.GetScene().ResolveAssetPath(*resource);
+            }
+        }
         for (auto entity : subtree.GetEntities()) {
             auto resolve = [&](std::string& path) {
                 if (!path.empty())
@@ -1593,16 +1607,15 @@ void EditorWindow::CopyEntity() {
         options.insert(LUX_UI_TEXT("alphaMode"), static_cast<int>(m.alphaMode));
         options.insert(LUX_UI_TEXT("alphaCutoff"), m.alphaCutoff);
         options.insert(LUX_UI_TEXT("doubleSided"), m.doubleSided);
-        if (m.specularAntialiasing)
-            options.insert(LUX_UI_TEXT("specularAntialiasing"), true);
         options.insert(LUX_UI_TEXT("normalScale"), m.normalScale);
         options.insert(LUX_UI_TEXT("occlusionStrength"), m.occlusionStrength);
-        if (m.overrideEmissive || m.emissive.Dot(m.emissive) > 0)
-            options.insert(LUX_UI_TEXT("emissive"),
-                           LuxUI::JsonArray{m.emissive.x, m.emissive.y, m.emissive.z});
         options.insert(LUX_UI_TEXT("mipmaps"), m.textureSampling.mipmaps);
         options.insert(LUX_UI_TEXT("addressMode"), static_cast<int>(m.textureSampling.addressMode));
         options.insert(LUX_UI_TEXT("anisotropic"), m.textureSampling.anisotropic);
+        options.insert(LUX_UI_TEXT("emissive"),
+                       LuxUI::JsonArray{m.emissive.x, m.emissive.y, m.emissive.z});
+        if (m.overrideEmissive)
+            options.insert(LUX_UI_TEXT("overrideEmissive"), true);
         const std::array<std::pair<const char*, const std::string*>, 5> maps{
             {{"normalTexture", &m.normalTexture},
              {"metallicTexture", &m.metallicTexture},
@@ -1989,8 +2002,6 @@ bool ValidateClipboardJson(const LuxUI::JsonObject& object, ValidatedClipboardEn
                 mode.toDouble() != mode.toInt() || !address.isDouble() || address.toDouble() < 0 ||
                 address.toDouble() > 1 || address.toDouble() != address.toInt() ||
                 !options.value(LUX_UI_TEXT("doubleSided")).isBool() ||
-                (options.contains(LUX_UI_TEXT("specularAntialiasing")) &&
-                 !options.value(LUX_UI_TEXT("specularAntialiasing")).isBool()) ||
                 !options.value(LUX_UI_TEXT("mipmaps")).isBool() ||
                 !options.value(LUX_UI_TEXT("anisotropic")).isBool() ||
                 !ParseFiniteNumber(options.value(LUX_UI_TEXT("alphaCutoff")),
@@ -2004,21 +2015,20 @@ bool ValidateClipboardJson(const LuxUI::JsonObject& object, ValidatedClipboardEn
             }
             comp.material.alphaMode = static_cast<LuxEngine::MaterialAlphaMode>(mode.toInt());
             comp.material.doubleSided = options.value(LUX_UI_TEXT("doubleSided")).toBool();
-            comp.material.specularAntialiasing =
-                options.value(LUX_UI_TEXT("specularAntialiasing")).toBool();
             comp.material.textureSampling.mipmaps = options.value(LUX_UI_TEXT("mipmaps")).toBool();
             comp.material.textureSampling.addressMode =
                 static_cast<LuxEngine::TextureAddressMode>(address.toInt());
             comp.material.textureSampling.anisotropic =
                 options.value(LUX_UI_TEXT("anisotropic")).toBool();
-            if (options.contains(LUX_UI_TEXT("emissive"))) {
-                if (!ParseVec3(options.value(LUX_UI_TEXT("emissive")), comp.material.emissive, 0,
-                               LuxEngine::MaxEmissiveRadiance)) {
-                    errorMsg = LUX_UI_TEXT("발광 RGB 값의 형식 또는 범위가 올바르지 않습니다.");
-                    return false;
-                }
-                comp.material.overrideEmissive = true;
+            const auto emissionOverride = options.value(LUX_UI_TEXT("overrideEmissive"));
+            if ((options.contains(LUX_UI_TEXT("overrideEmissive")) && !emissionOverride.isBool()) ||
+                (options.contains(LUX_UI_TEXT("emissive")) &&
+                 !ParseVec3(options.value(LUX_UI_TEXT("emissive")), comp.material.emissive, 0,
+                            LuxEngine::MaxEmissiveRadiance))) {
+                errorMsg = LUX_UI_TEXT("재질 발광 색의 형식 또는 범위가 올바르지 않습니다.");
+                return false;
             }
+            comp.material.overrideEmissive = emissionOverride.toBool();
             const std::array<std::pair<const char*, std::string*>, 5> maps{
                 {{"normalTexture", &comp.material.normalTexture},
                  {"metallicTexture", &comp.material.metallicTexture},

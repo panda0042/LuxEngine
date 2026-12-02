@@ -22,7 +22,10 @@ public:
     Hud& operator=(const Hud&) = delete;
 
     void Begin(uint32_t width, uint32_t height);
-    double Edge() const { return edge_; }
+
+    double Edge() const {
+        return edge_;
+    }
 
     void Quad(LuxEngine::Vec2 center, LuxEngine::Vec2 size, LuxEngine::Vec4 color, float angle = 0);
     // height: 글줄 높이(HUD 단위). y는 글줄 윗선. align 0 왼쪽, .5 가운데, 1 오른쪽
@@ -31,18 +34,24 @@ public:
     double Measure(std::string_view text, double height);
     void Flush();
 
-    size_t DrawCalls() const { return lastDraws_; }
-    size_t Glyphs() const { return glyphCount_; }
+    size_t DrawCalls() const {
+        return lastDraws_;
+    }
+
+    size_t Glyphs() const {
+        return glyphCount_;
+    }
 
 private:
     struct Glyph {
-        float u0 = 0, v0 = 0, u1 = 0, v1 = 0; // 아틀라스 UV
+        float u0 = 0, v0 = 0, u1 = 0, v1 = 0;                        // 아틀라스 UV
         float width = 0, height = 0, left = 0, top = 0, advance = 0; // 래스터 픽셀
     };
+
     struct Page {
-        int size = 0;                 // 래스터 글줄 높이(px)
+        int size = 0; // 래스터 글줄 높이(px)
         uint32_t width = 0, height = 0;
-        std::vector<uint8_t> pixels;  // RGBA
+        std::vector<uint8_t> pixels; // RGBA
         int penX = 0, penY = 0, rowHeight = 0;
         std::map<uint32_t, Glyph> glyphs;
         std::unique_ptr<LuxEngine::GpuTexture> texture;
@@ -50,6 +59,7 @@ private:
         float ascent = 0, scale = 0;
         std::array<float, 2> white{}; // 흰 칸 가운데 UV
     };
+
     Page& PageFor(double pixelHeight);
     const Glyph& GetGlyph(Page& page, uint32_t codepoint);
     void Upload(Page& page);
@@ -63,10 +73,12 @@ private:
     struct FontInfo;
     std::unique_ptr<FontInfo> info_;
     std::vector<std::unique_ptr<Page>> pages_;
+
     struct Batch {
         Page* page;
         std::vector<LuxEngine::RenderVertex> vertices;
     };
+
     std::vector<Batch> batches_;
     uint32_t width_ = 1, height_ = 1;
     double edge_ = 6;

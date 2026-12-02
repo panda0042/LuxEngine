@@ -4,7 +4,6 @@
 #include "LuxRayVisibility.h"
 #include "LuxRestirCommon.h"
 #include "LuxRadianceCascadesLighting.h"
-#include "LuxRayMaterialTypes.h"
 
 bool RayEffect(uint effect) {
     return (uint(gScene.rayOptions.x) & effect) != 0u;
@@ -20,9 +19,8 @@ bool RayPointVisible(float3 position, float3 normal, float3 lightPosition) {
     const float3 origin = BiasRayOrigin(position, normal, lightPosition - position);
     const float3 delta = lightPosition - origin;
     const float distance = length(delta);
-    if (distance <= 0.008f)
-        return true;
-    return !RayOccluded(origin, delta / distance, distance - 0.005f);
+    return distance <= 0.008f ||
+           !RayOccluded(origin, delta / distance, max(distance - 0.005f, 0.0011f));
 }
 
 uint RestirReceiverIndex(float2 pixel, float3 position, float3 normal) {
@@ -47,14 +45,26 @@ uint RestirReceiverIndex(float2 pixel, float3 position, float3 normal) {
 }
 
 float3 RestirDirectLighting(float4 reservoir, float3 position, float3 base, float metallic,
-                            float roughness, float3 normal, float3 view) {
+                            float roughness, float3 normal, float3 view, float3 tangent,
+                            float3 coatNormal, float thickness, float3 geometric,
+                            float skinFraction) {
     if (reservoir.y <= 0.0f)
         return float3(0.0f, 0.0f, 0.0f);
     const uint light = uint(reservoir.x);
-    if (!RayPointVisible(position, normal, gLights.pointPositionRadius[light].xyz))
+    const float3 lightPosition = gLights.pointPositionRadius[light].xyz;
+    const float3 origin = BiasRayOrigin(position, normal, lightPosition - position);
+    const float3 delta = lightPosition - origin;
+    const float distance = length(delta);
+    if (distance > 0.008f && RayOccluded(origin, delta / distance, max(distance - 0.005f, 0.0011f)))
         return float3(0.0f, 0.0f, 0.0f);
-    return RestirPointContribution(light, position, base, metallic, roughness, normal, view) *
-           reservoir.y;
+    const float4 source = gLights.pointPositionRadius[light],
+                 radiance = gLights.pointColorIntensity[light];
+    const float3 sourceDelta = source.xyz - position;
+    const float attenuation = saturate(1.0f - length(sourceDelta) / max(source.w, .00001f));
+    return PrincipledLighting(base, metallic, roughness, normal, view,
+                              SafeDirection(sourceDelta, normal), tangent, coatNormal, thickness,
+                              geometric, skinFraction) *
+           radiance.rgb * (max(radiance.w, 0.0f) * attenuation * attenuation * reservoir.y);
 }
 
 float RayDirectionalShadow(float3 position, float3 normal) {
@@ -96,19 +106,19 @@ float4 SampleRayMaterial(uint slot, float2 uv, float footprint, uint flags) {
     const float lod = max(0.0f, log2(max(1.0f, footprint * float(max(extent.x, extent.y)))));
     if ((flags & (1u << 25u)) != 0u) {
         value = (flags & (1u << 24u)) != 0u
-            ? SampleLvlTex2D(gRayMaterialTextures[index], gSamplerPointWrap, uv, lod)
-            : SampleLvlTex2D(gRayMaterialTextures[index], gSamplerPointClamp, uv, lod);
+                    ? SampleLvlTex2D(gRayMaterialTextures[index], gSamplerPointWrap, uv, lod)
+                    : SampleLvlTex2D(gRayMaterialTextures[index], gSamplerPointClamp, uv, lod);
     } else {
         value = (flags & (1u << 24u)) != 0u
-            ? SampleLvlTex2D(gRayMaterialTextures[index], gMaterialRepeat, uv, lod)
-            : SampleLvlTex2D(gRayMaterialTextures[index], gMaterialClamp, uv, lod);
+                    ? SampleLvlTex2D(gRayMaterialTextures[index], gMaterialRepeat, uv, lod)
+                    : SampleLvlTex2D(gRayMaterialTextures[index], gMaterialClamp, uv, lod);
     }
     EndNonUniformResourceIndex();
     return value;
 }
 
-float4 SampleRayProjection(uint slot, float2 uv, float footprint, uint flags,
-                            bool triplanar, TriplanarProjection projection) {
+float4 SampleRayProjection(uint slot, float2 uv, float footprint, uint flags, bool triplanar,
+                           TriplanarProjection projection) {
     if (!triplanar)
         return SampleRayMaterial(slot, uv, footprint, flags);
     return SampleRayMaterial(slot, projection.uvX, footprint, flags) * projection.weight.x +
@@ -142,7 +152,8 @@ LuxRayIntersection QuerySurfaceIntersection(float3 origin, float3 direction) {
     }
     RayQueryEndForEachCandidate(hit) if (RayQueryIsHitTriangle(hit)) {
         result.instance = LUX_RAY_INSTANCE_STRIDE * RayQueryInstanceID(hit);
-        const uint primitive = asuint(gRayInstances[result.instance + 1u].z) + RayQueryPrimitiveIndex(hit);
+        const uint primitive =
+            asuint(gRayInstances[result.instance + 1u].z) + RayQueryPrimitiveIndex(hit);
         result.attributes = LUX_RAY_TRIANGLE_STRIDE * primitive;
         result.barycentrics = RayQueryBarycentrics(hit);
         result.distance = RayQueryRayT(hit);
@@ -153,10 +164,12 @@ LuxRayIntersection QuerySurfaceIntersection(float3 origin, float3 direction) {
 float3 RayFaceNormal(uint instance, float3 localFace, float3 fallback) {
     return SafeDirection(float3(dot(gRayInstances[instance + 2u].xyz, localFace),
                                 dot(gRayInstances[instance + 3u].xyz, localFace),
-                                dot(gRayInstances[instance + 4u].xyz, localFace)), fallback);
+                                dot(gRayInstances[instance + 4u].xyz, localFace)),
+                         fallback);
 }
 
-LuxRayHit DecodeSurfaceIntersection(LuxRayIntersection intersection, float3 origin, float3 direction) {
+LuxRayHit DecodeSurfaceIntersection(LuxRayIntersection intersection, float3 origin,
+                                    float3 direction) {
     LuxRayHit surface;
     surface.distance = -1.0f;
     surface.normal = float3(0.0f, 1.0f, 0.0f);
@@ -178,10 +191,11 @@ LuxRayHit DecodeSurfaceIntersection(LuxRayIntersection intersection, float3 orig
         const float3 localFace = surfaceData.xyz;
         const float2 barycentrics = intersection.barycentrics;
         const float3 barycentric = float3(1.0f - barycentrics.x - barycentrics.y, barycentrics);
-        const float3 localNormal = SafeDirection(
-            UnpackRayNormal(asuint(surfaceData.w), localFace) * barycentric.x +
-            UnpackRayNormal(asuint(finalUv.w), localFace) * barycentric.y +
-            UnpackRayNormal(asuint(vertexData.w), localFace) * barycentric.z, localFace);
+        const float3 localNormal =
+            SafeDirection(UnpackRayNormal(asuint(surfaceData.w), localFace) * barycentric.x +
+                              UnpackRayNormal(asuint(finalUv.w), localFace) * barycentric.y +
+                              UnpackRayNormal(asuint(vertexData.w), localFace) * barycentric.z,
+                          localFace);
         const float3 vertexColor = UnpackRayColor(asuint(vertexData.x)) * barycentric.x +
                                    UnpackRayColor(asuint(vertexData.y)) * barycentric.y +
                                    UnpackRayColor(asuint(vertexData.z)) * barycentric.z;
@@ -194,7 +208,8 @@ LuxRayHit DecodeSurfaceIntersection(LuxRayIntersection intersection, float3 orig
         surface.geometricNormal = RayFaceNormal(instance, localFace, -direction);
         const float3 smoothNormal = SafeDirection(shadingNormal, surface.geometricNormal);
         surface.normal = dot(smoothNormal, surface.geometricNormal) > 0.0f
-            ? smoothNormal : surface.geometricNormal;
+                             ? smoothNormal
+                             : surface.geometricNormal;
         surface.base = material.rgb * vertexColor;
         surface.emissive = float3(rowX.w, rowY.w, rowZ.w);
         surface.metal = material.w;
@@ -214,28 +229,33 @@ LuxRayHit DecodeSurfaceIntersection(LuxRayIntersection intersection, float3 orig
             TriplanarProjection projection = (TriplanarProjection)0;
             if (projected) {
                 const float3 hitPoint = origin + direction * surface.distance - projectionData.xyz;
-                const float3 objectPoint = rowX.xyz * hitPoint.x + rowY.xyz * hitPoint.y +
-                                           rowZ.xyz * hitPoint.z;
+                const float3 objectPoint =
+                    rowX.xyz * hitPoint.x + rowY.xyz * hitPoint.y + rowZ.xyz * hitPoint.z;
                 projection = TriplanarCoordinates(objectPoint * projectionData.w, localNormal);
             }
             const float viewDistance = length(origin - gLights.camera.xyz) + surface.distance;
             const float incidence = max(abs(dot(direction, surface.geometricNormal)), 0.24f);
             const float uvDensity = projected ? projectionData.w : finalUv.z;
-            const float footprint = 2.0f * length(gScene.up.xyz) * gScene.frameSize.w * viewDistance *
-                                    emission.w * uvDensity / incidence;
+            const float footprint = 2.0f * length(gScene.up.xyz) * gScene.frameSize.w *
+                                    viewDistance * emission.w * uvDensity / incidence;
             const uint albedoSlot = flags & 255u;
             const uint emissiveSlot = (flags >> 8u) & 255u;
             const uint roughnessSlot = (flags >> 16u) & 255u;
             if (albedoSlot)
-                surface.base = base.rgb * vertexColor *
-                    SampleRayProjection(albedoSlot, uv, footprint, flags, projected, projection).rgb;
+                surface.base =
+                    base.rgb * vertexColor *
+                    SampleRayProjection(albedoSlot, uv, footprint, flags, projected, projection)
+                        .rgb;
             if (emissiveSlot)
-                surface.emissive = emission.rgb *
-                    SampleRayProjection(emissiveSlot, uv, footprint, flags, projected, projection).rgb;
+                surface.emissive = emission.rgb * SampleRayProjection(emissiveSlot, uv, footprint,
+                                                                      flags, projected, projection)
+                                                      .rgb;
             if (roughnessSlot)
-                surface.roughness = clamp(optics.x *
-                    SampleRayProjection(roughnessSlot, uv, footprint, flags, projected, projection).r,
-                                          0.045f, 1.0f);
+                surface.roughness =
+                    clamp(optics.x * SampleRayProjection(roughnessSlot, uv, footprint, flags,
+                                                         projected, projection)
+                                         .r,
+                          0.045f, 1.0f);
         }
 #endif
     }
@@ -248,6 +268,8 @@ LuxRayHit TraceClosestSurface(float3 origin, float3 direction) {
 }
 
 float3 RayEnvironment(float3 direction, float roughness) {
+    if (gScene.skyLighting.x > .5f)
+        return SkySpecularLighting(direction, roughness) * gScene.environment.w;
     if (gScene.options.y > 0.5f) {
         return SampleLvlTexCube(gSpecularEnv, gSamplerTrilinearClamp, RotateEnvironment(direction),
                                 roughness * 7.0f)
@@ -258,6 +280,8 @@ float3 RayEnvironment(float3 direction, float roughness) {
 }
 
 float3 RayDiffuseEnvironment(float3 normal) {
+    if (gScene.skyLighting.x > .5f)
+        return SkyDiffuseLighting(normal) * gScene.environment.w;
     if (gScene.options.y > 0.5f) {
         return SampleLvlTexCube(gDiffuseEnv, gSamplerTrilinearClamp, RotateEnvironment(normal),
                                 0.0f)
@@ -296,10 +320,8 @@ float4 TraceRayPath(float3 origin, float3 direction, float roughness, uint bounc
         if (surface.distance < 0.0f)
             break;
         const float3 hitPosition = origin + direction * surface.distance;
-        const bool entering = dot(surface.geometricNormal, direction) < 0.0f;
-        const float3 geometric = entering ? surface.geometricNormal : -surface.geometricNormal;
-        const float3 shading = entering ? surface.normal : -surface.normal;
-        const float3 normal = dot(shading, -direction) > 0.0f ? shading : geometric;
+        const bool entering = dot(surface.normal, direction) < 0.0f;
+        const float3 normal = entering ? surface.normal : -surface.normal;
         const float dielectric = (surface.ior - 1.0f) / (surface.ior + 1.0f);
         const float f0 = surface.ior > 1.0f ? dielectric * dielectric : 0.04f;
         const float3 baseFresnel = lerp(float3(f0, f0, f0), surface.base, surface.metal);
@@ -307,23 +329,22 @@ float4 TraceRayPath(float3 origin, float3 direction, float roughness, uint bounc
         const float3 diffuse = RayDiffuseEnvironment(normal) * surface.base *
                                (1.0f - surface.metal) * (1.0f - fresnel);
         const float3 direct = ShadeRayHit(hitPosition, normal, -direction, surface);
-        radiance += throughput * (surface.emissive +
-                                   (direct + diffuse) * (1.0f - surface.transmission));
+        radiance +=
+            throughput * (surface.emissive + (direct + diffuse) * (1.0f - surface.transmission));
 
         const float eta = entering ? rcp(surface.ior) : surface.ior;
-        const float3 transmitted = refract(direction, geometric, eta);
+        const float3 transmitted = refract(direction, normal, eta);
         const bool transmits =
             surface.transmission > 0.0f && dot(transmitted, transmitted) > 1e-10f;
         if (transmits) {
             direction = transmitted;
             throughput *= (1.0f - fresnel) * surface.transmission;
         } else {
-            const float3 reflected = reflect(direction, normal);
-            direction = dot(reflected, geometric) > 0.0f ? reflected : reflect(direction, geometric);
+            direction = reflect(direction, normal);
             if (surface.transmission <= 0.0f)
                 throughput *= fresnel;
         }
-        origin = BiasRayOrigin(hitPosition, geometric, direction);
+        origin = BiasRayOrigin(hitPosition, normal, direction);
         roughness = max(roughness, surface.roughness);
         if (bounce + 1u < bounces)
             surface = TraceClosestSurface(origin, direction);
@@ -359,22 +380,25 @@ float3 DiffuseRay(float3 normal, uint seed) {
 }
 
 float3 RayEnvironmentLighting(float3 base, float metal, float roughness, float3 normal, float3 view,
-                              float3 position, float2 pixel, float4 restirGI) {
+                              float3 position, float2 pixel, float4 restirGI, float4 denoisedSpec,
+                              float4 screenHit, float3 bent, float3 diffuseVisibility,
+                              float specularVisibility) {
     const float nv = saturate(dot(normal, view));
     const float3 f0 = lerp(float3(0.04f, 0.04f, 0.04f), base, metal);
     const float3 fresnel =
         f0 + (max(float3(1.0f - roughness, 1.0f - roughness, 1.0f - roughness), f0) - f0) *
                  pow(1.0f - nv, 5.0f);
-    const bool useIbl = gScene.options.y > 0.5f;
+    const bool useIbl = gScene.options.y > 0.5f || gScene.skyLighting.x > 0.5f;
     const float3 diffuseWeight =
         (useIbl ? 1.0f - fresnel : float3(1.0f, 1.0f, 1.0f)) * (1.0f - metal) * base;
-    float3 irradiance = RayDiffuseEnvironment(normal);
+    float3 irradiance = RayDiffuseEnvironment(bent) * diffuseVisibility;
     const bool useCascades = RayEffect(64u);
     const bool traceDiffuse = RayEffect(8u);
     if (useCascades)
         irradiance = SampleRadianceCascades(position, normal, irradiance);
     if (restirGI.w > 0.0f) {
-        irradiance = restirGI.rgb;
+        irradiance = RayEffect(LUX_RESTIR_GI) ? restirGI.rgb
+                                              : lerp(irradiance, restirGI.rgb, gScene.rayOptions.w);
     } else if (!useCascades && traceDiffuse && metal < 1.0f && gScene.rayOptions.w > 0.0f) {
         const uint seed = PixelRayHash(uint(pixel.x) + uint(pixel.y) * uint(gScene.frameSize.x));
         const float3 first = DiffuseRay(normal, seed);
@@ -388,10 +412,13 @@ float3 RayEnvironmentLighting(float3 base, float metal, float roughness, float3 
     float3 reflected = float3(0.0f, 0.0f, 0.0f);
     const float3 direction = reflect(-view, normal);
     if (useIbl)
-        reflected = RayEnvironment(direction, roughness);
+        reflected = RayEnvironment(direction, roughness) * specularVisibility;
+    reflected = lerp(reflected, screenHit.rgb, screenHit.a);
     if (RayEffect(2u)) {
         const float weight = 1.0f - smoothstep(0.25f, 0.85f, roughness);
-        if (weight > 0.0f) {
+        if (weight > 0.0f && denoisedSpec.w > 0.0f) {
+            reflected = lerp(reflected, denoisedSpec.rgb, weight);
+        } else if (weight > 0.0f) {
             const float3 origin = BiasRayOrigin(position, normal, direction);
             const float4 reflectedRay =
                 TraceRayRadiance(origin, direction, roughness, uint(gScene.rayOptions.z));

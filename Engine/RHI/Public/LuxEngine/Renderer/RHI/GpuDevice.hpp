@@ -53,6 +53,7 @@ struct GpuDeviceConfig {
     uint64 stagingFlushBytes = 64ull << 20;
     uint64 maxFrameVertexBytes = 256ull << 20;
     uint64 gpuTimeoutNs = 5'000'000'000ull;
+    bool disableRayInstancePool = false;
 };
 
 struct GpuDeviceInfo {
@@ -89,6 +90,8 @@ struct GpuFrameStats {
     uint32 computeDispatches = 0;
     uint32 rayTracedPasses = 0;
     uint32 accelerationStructureBuilds = 0;
+    uint32 rayInstanceBufferAllocations = 0;
+    uint32 rayInstanceBufferReuses = 0;
     uint32 volumetricFogPasses = 0;
     uint32 rayVolumetricFogPasses = 0;
     uint32 waterReflectionPasses = 0;
@@ -98,11 +101,13 @@ struct GpuFrameStats {
     uint32 dlssPasses = 0;
     uint32 dlssRenderWidth = 0, dlssRenderHeight = 0;
     uint32 temporalHistoryPasses = 0;
-    uint32 temporalMotionDraws = 0;
-    uint32 temporalDeformedMotionDraws = 0;
     uint32 restirPasses = 0;
+    uint32 temporalRestirPasses = 0; // dispatches with a valid reprojectable previous frame
+    uint32 rayDenoiserPasses = 0, objectMotionDraws = 0;
+    uint32 deformedMotionDraws = 0, waterMotionDraws = 0, skinningDispatches = 0;
     uint32 radianceCascadePasses = 0;
     uint32 virtualShadowPages = 0;
+    uint32 reusedShadowPages = 0;
     uint64 vertexBytes = 0;
     uint64 uploadBytes = 0;
     double cpuWaitMs = 0.0;
@@ -112,8 +117,6 @@ struct GpuFrameStats {
     uint32 requestedShadowPages = 0;
     double uploadWaitMs = 0.0;
     double uploadCpuMs = 0.0;
-    uint32 rayInstanceBufferAllocations = 0;
-    uint32 rayInstanceBufferReuses = 0;
 };
 
 struct GpuDeviceCounters {

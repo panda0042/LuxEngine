@@ -75,25 +75,11 @@
             "tone_mapping": {
               "type": "boolean"
             },
-            "bloom": {
+            "ray_tracing": {
               "type": "object",
               "properties": {
-                "enabled": { "type": "boolean" },
-                "intensity": { "type": "number", "minimum": 0, "maximum": 4 },
-                "threshold": { "type": "number", "minimum": 0, "maximum": 65504 },
-                "multiscale": { "type": "boolean" }
-              },
-              "required": ["enabled", "intensity", "threshold"]
-            },
-            "color_grading": {
-              "type": "object",
-              "properties": {
-                "saturation": { "type": "number", "minimum": 0, "maximum": 2 },
-                "contrast": { "type": "number", "minimum": 0.5, "maximum": 2 },
-                "temperature": { "type": "number", "minimum": -1, "maximum": 1 },
-                "vignette": { "type": "number", "minimum": 0, "maximum": 1 }
-              },
-              "required": ["saturation", "contrast", "temperature", "vignette"]
+                "inherit_water_reflections": { "type": "boolean" }
+              }
             },
             "water_reflection": {
               "type": "object",
@@ -412,6 +398,25 @@
         "roughness_texture": {
           "type": "string"
         },
+        "height_texture": {
+          "type": "string"
+        },
+        "parallax_depth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "terrain_layer": {
+          "type": "object",
+          "properties": {
+            "base_color_texture": { "type": "string" },
+            "normal_texture": { "type": "string" },
+            "roughness_texture": { "type": "string" },
+            "height_texture": { "type": "string" },
+            "height_blend": { "type": "number", "minimum": 0, "maximum": 1 }
+          },
+          "required": ["base_color_texture"]
+        },
         "occlusion_texture": {
           "type": "string"
         },
@@ -441,21 +446,16 @@
         "double_sided": {
           "type": "boolean"
         },
-        "specular_antialiasing": {
-          "type": "boolean"
-        },
         "normal_scale": {
           "type": "number",
           "minimum": 0,
           "maximum": 16
         },
+        "specular_antialiasing": { "type": "boolean" },
         "occlusion_strength": {
           "type": "number",
           "minimum": 0,
           "maximum": 1
-        },
-        "specular_antialiasing": {
-          "type": "boolean"
         },
         "sampling": {
           "type": "object",

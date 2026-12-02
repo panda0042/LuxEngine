@@ -19,10 +19,12 @@ public:
 private:
     LuxEngine::Mesh3D beach_, shallows_, rocks_, trunks_, leaves_;
     std::array<LuxEngine::GpuTexture, 3> sand_, granite_;
+
     struct RockInstance {
         LuxEngine::Mat4 transform;
         std::size_t asset;
     };
+
     std::vector<RockInstance> scannedRocks_;
     std::array<std::string, 2> rockAssets_;
     LuxEngine::Material3D rockMaterial_, sandMaterial_;

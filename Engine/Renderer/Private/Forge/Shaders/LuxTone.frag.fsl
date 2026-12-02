@@ -1,18 +1,4 @@
-#ifdef LUX_BLOOM_TONE
-#include "LuxBloom.srt.h"
-#define LUX_TONE_INPUT gBloomInput
-#define LUX_TONE_FRAME_SIZE gBloom.frameSize
-#define LUX_TONE_EXPOSURE gBloom.options.z
-#define LUX_TONE_FLAGS gBloom.options.w
-#define LUX_TONE_GRADING gBloom.colorGrading
-#else
 #include "LuxSceneResources.h"
-#define LUX_TONE_INPUT gHdrImage
-#define LUX_TONE_FRAME_SIZE gScene.outputSize
-#define LUX_TONE_EXPOSURE gScene.camera.w
-#define LUX_TONE_FLAGS gScene.options.z
-#define LUX_TONE_GRADING gScene.colorGrading
-#endif
 #include "LuxToneMapping.h"
 
 STRUCT(FullscreenOutput)
@@ -21,37 +7,14 @@ STRUCT(FullscreenOutput)
     DATA(float2, uv, TEXCOORD0);
 };
 
-float3 BloomColor(int2 pixel) {
-#ifdef LUX_BLOOM_TONE
-    const float2 uv = (float2(pixel) + 0.5f) * LUX_TONE_FRAME_SIZE.zw;
-    return SampleTex2D(gBloomImage, gSamplerBilinearClamp, uv).rgb * gBloom.options.y;
-#else
-    return float3(0.0f, 0.0f, 0.0f);
-#endif
-}
-
-float4 ReadToneColor(int2 pixel) {
-#if defined(DIRECT3D12)
-    const int2 size = GetDimensions(LUX_TONE_INPUT, NO_SAMPLER);
-    if (any(size != int2(LUX_TONE_FRAME_SIZE.xy)))
-        return SampleTex2D(LUX_TONE_INPUT, gSamplerBilinearClamp,
-                           (float2(pixel) + 0.5f) * LUX_TONE_FRAME_SIZE.zw);
-#endif
-    return LoadTex2D(LUX_TONE_INPUT, NO_SAMPLER, pixel, 0);
-}
-
 float3 NeighborColor(int2 pixel, int2 upper, float3 fallback, float aces) {
-    pixel = clamp(pixel, int2(0, 0), upper);
-    const float4 hdr = ReadToneColor(pixel);
-    return hdr.a > 0.0f
-               ? ToneMapSdr(hdr.rgb / max(hdr.a, 1e-6f) + BloomColor(pixel), LUX_TONE_EXPOSURE,
-                            aces, LUX_TONE_GRADING.xyz)
-               : fallback;
+    const float4 hdr = LoadTex2D(gHdrImage, NO_SAMPLER, clamp(pixel, int2(0, 0), upper), 0);
+    return hdr.a > 0.0f ? ToneMapSdr(hdr.rgb / max(hdr.a, 1e-6f), gScene.camera.w, aces)
+                        : fallback;
 }
 
 // Contrast-adaptive filtering along the steepest local luminance gradient.
-float3 EdgeAA(int2 pixel, float3 center, float aces) {
-    const int2 upper = int2(LUX_TONE_FRAME_SIZE.xy) - 1;
+float3 EdgeAA(int2 pixel, int2 upper, float3 center, float aces) {
     const float3 north = NeighborColor(pixel - int2(0, 1), upper, center, aces);
     const float3 south = NeighborColor(pixel + int2(0, 1), upper, center, aces);
     const float3 west = NeighborColor(pixel - int2(1, 0), upper, center, aces);
@@ -71,30 +34,26 @@ float3 EdgeAA(int2 pixel, float3 center, float aces) {
     return lerp(center, pair, 0.47f * smoothstep(0.08f, 0.62f, bend));
 }
 
+// The HDR image matches the swap chain. Untouched pixels leave the previous pass visible.
 ROOT_SIGNATURE(DefaultRootSignature)
 float4 PS_MAIN(FullscreenOutput In)
 {
     INIT_MAIN;
-    const int2 pixel = int2(In.position.xy);
-    const float4 hdr = ReadToneColor(pixel);
-    const float3 bloom = BloomColor(pixel);
-    const uint flags = uint(LUX_TONE_FLAGS);
-    const float aces = float(flags & 1u);
-    if (hdr.a <= 0.0f && max(bloom.r, max(bloom.g, bloom.b)) <= 0.0f)
-        discard;
-    float3 color = ToneMapSdr(hdr.rgb / max(hdr.a, 1e-6f) + bloom, LUX_TONE_EXPOSURE, aces,
-                              LUX_TONE_GRADING.xyz);
-    if (hdr.a > 0.0f && (flags & 2u) != 0u)
-        color = EdgeAA(pixel, color, aces);
-    float alpha = hdr.a;
-#ifdef LUX_BLOOM_TONE
-    const float3 halo = ToneMapSdr(bloom, LUX_TONE_EXPOSURE, aces, LUX_TONE_GRADING.xyz);
-    color = color * hdr.a + halo * (1.0f - hdr.a);
-    if ((flags & 4u) != 0u)
-        alpha += (1.0f - hdr.a) * max(halo.r, max(halo.g, halo.b));
+    int2 pixel = int2(In.position.xy);
+    int2 upper = int2(gScene.frameSize.xy) - 1;
+#if defined(DIRECT3D12)
+    uint width, height;
+    gHdrImage.GetDimensions(width, height);
+    upper = int2(width, height) - 1;
+    pixel = clamp(int2(float2(In.uv.x, 1.0f - In.uv.y) * float2(width, height)), int2(0, 0), upper);
 #endif
-    const float2 centerOffset = In.position.xy * LUX_TONE_FRAME_SIZE.zw * 2.0f - 1.0f;
-    const float edge = smoothstep(0.17f, 1.8f, dot(centerOffset, centerOffset));
-    color *= 1.0f - LUX_TONE_GRADING.w * edge;
-    RETURN(float4(color, alpha));
+    float4 color = LoadTex2D(gHdrImage, NO_SAMPLER, pixel, 0);
+    if (color.a <= 0.0f)
+        discard;
+    const uint flags = uint(gScene.options.z);
+    const float aces = float(flags & 1u);
+    color.rgb = ToneMapSdr(color.rgb / max(color.a, 1e-6f), gScene.camera.w, aces);
+    if ((flags & 2u) != 0u)
+        color.rgb = EdgeAA(pixel, upper, color.rgb, aces);
+    RETURN(color);
 }

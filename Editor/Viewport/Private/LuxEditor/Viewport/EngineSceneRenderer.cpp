@@ -488,7 +488,8 @@ bool EngineSceneRenderer::Render3D(LuxEngine::Scene& scene, int pixelWidth, int 
 
     if (skyboxBackground) {
         *skyboxBackground = {};
-        if (scene.GetSettings().render3D.showSkybox)
+        if (scene.GetSettings().render3D.showSkybox ||
+            scene.GetSettings().render3D.dynamicAtmosphere)
             if (!Render3DPass(scene, pixelWidth, pixelHeight, focus, yaw, pitch, distance,
                               *skyboxBackground, true, true, cameraOverride))
                 return false;
@@ -534,8 +535,8 @@ bool EngineSceneRenderer::RenderGame(LuxEngine::Scene& scene, int pixelWidth, in
     try {
         if (camera.perspective) {
             auto settings = scene.GetSettings().render3D;
-            for (auto* path :
-                 {&settings.environmentPath, &settings.waterReflection.environmentPath})
+            for (auto* path : {&settings.environmentPath, &settings.waterReflection.environmentPath,
+                               &settings.colorGradingLut, &settings.secondaryColorGradingLut})
                 if (!path->empty())
                     *path = scene.ResolveAssetPath(*path);
             LuxEngine::Renderer3D::BeginScene(camera.camera3D, settings,
@@ -614,10 +615,12 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
     try {
         auto renderSettings = scene.GetSettings().render3D;
         renderSettings.showSkybox = renderSettings.showSkybox && drawSkybox;
+        renderSettings.dynamicAtmosphere = renderSettings.dynamicAtmosphere && drawSkybox;
         if (backgroundOnly)
             renderSettings.shadows = false;
         for (auto* path :
-             {&renderSettings.environmentPath, &renderSettings.waterReflection.environmentPath})
+             {&renderSettings.environmentPath, &renderSettings.waterReflection.environmentPath,
+              &renderSettings.colorGradingLut, &renderSettings.secondaryColorGradingLut})
             if (!path->empty())
                 *path = scene.ResolveAssetPath(*path);
         LuxEngine::Renderer3D::BeginScene(camera, renderSettings, scene.GetSettings().exposure);
@@ -631,11 +634,9 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
                 continue;
             const auto world = scene.GetWorldMatrix(entity.GetId());
             if (const auto* mesh = entity.TryGetComponent<LuxEngine::MeshRendererComponent>()) {
-                const auto instance = scene.GetRenderInstanceId(entity.GetId());
                 auto material = mesh->material;
-                for (auto* resource : {&material.baseColorTexture, &material.normalTexture,
-                                       &material.metallicTexture, &material.roughnessTexture,
-                                       &material.occlusionTexture, &material.emissiveTexture})
+                material.motionInstance = scene.GetRenderInstanceId(entity.GetId());
+                for (auto* resource : LuxEngine::MaterialTexturePaths(material))
                     if (!resource->empty())
                         *resource = scene.ResolveAssetPath(*resource);
                 if (meshPreview_ && meshPreview_->entity == entity.GetId()) {
@@ -650,11 +651,9 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
                         s.previewRevision = meshPreview_->revision;
                         s.previewTopology = meshPreview_->topology;
                     }
-                    LuxEngine::Renderer3D::DrawMeshInstance(s.previewMesh, world, material,
-                                                            instance);
+                    LuxEngine::Renderer3D::DrawMesh(s.previewMesh, world, material);
                 } else if (mesh->meshPath.empty())
-                    LuxEngine::Renderer3D::DrawMeshAsset({}, world, material, -1, -1, 0.0,
-                                                         instance);
+                    LuxEngine::Renderer3D::DrawMesh(world, material);
                 else {
                     const auto path = scene.ResolveAssetPath(mesh->meshPath);
                     if (LuxEngine::ModelAsset::IsGltfPath(path)) {
@@ -662,15 +661,15 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
                         auto& [model, error] = entry->second;
                         if (inserted)
                             model = LuxEngine::ModelAsset::Load(path, error);
-                        LuxEngine::Renderer3D::DrawGltfAsset(
-                            path, world, material, mesh->modelSubmesh, model, error, instance);
+                        LuxEngine::Renderer3D::DrawGltfAsset(path, world, material,
+                                                             mesh->modelSubmesh, model, error);
                         continue;
                     }
                     const auto* animation =
                         entity.TryGetComponent<LuxEngine::ModelAnimationComponent>();
                     LuxEngine::Renderer3D::DrawMeshAsset(
                         path, world, material, mesh->modelSubmesh, animation ? animation->clip : -1,
-                        animation ? animation->time : 0.0, instance,
+                        animation ? animation->time : 0.0, material.motionInstance,
                         animation ? animation->mixedPose.get() : nullptr,
                         animation ? animation->poseRevision : 0,
                         animation ? animation->mixedPose : nullptr);

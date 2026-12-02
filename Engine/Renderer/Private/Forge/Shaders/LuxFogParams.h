@@ -1,8 +1,6 @@
 #ifndef LUX_FOG_PARAMS_H
 #define LUX_FOG_PARAMS_H
 
-#define LUX_FOG_POINT_LIGHTS 8
-
 // Mirrored by FogConstants in LuxFog.inl.
 STRUCT(LuxFogData) {
     DATA(float4, right, None); // xyz: scaled camera basis; w: projection A
@@ -15,14 +13,18 @@ STRUCT(LuxFogData) {
     DATA(float4, ambientRadiance, None);
     DATA(float4x4, shadowMatrix, None);
     DATA(float4, shadowOptions, None); // enable, texel size, depth bias, normal bias
-    DATA(float4, composite, None);     // 1/width, 1/height
+    DATA(float4, composite, None);     // 1/width, 1/height, exposure, ACES enable
     DATA(uint4, virtualShadowPages, None);
-    DATA(uint4, pointCount, None);
-    DATA(float4, pointPositionRadius[LUX_FOG_POINT_LIGHTS], None);
-    DATA(float4, pointRadiance[LUX_FOG_POINT_LIGHTS], None);
-    DATA(float4, localCenterExtinction[8], None);
+    DATA(float4, media, None);
+    DATA(float4, local[8], None);
     DATA(float4, localInverseRadii[8], None);
     DATA(float4, localAlbedo[8], None);
+    DATA(float4, noiseOrigin, None); // wrapped world origin and number of point sources
+    DATA(float4, cloud, None);
+    DATA(float4x4, previousViewProjection, None);
+    DATA(float4, displacement, None);
+    DATA(float4, pointPosition[16], None);
+    DATA(float4, pointRadiance[16], None);
 };
 
 #define LUX_FOG_COLUMNS 64u

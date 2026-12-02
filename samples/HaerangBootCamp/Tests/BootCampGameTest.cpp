@@ -103,13 +103,13 @@ void RangeHitsAndMisses() {
     for (int i = 0; i < 60 * 120 && !range.Done(); ++i)
         range.Step(range.Autopilot(), Dt, rng, cues, msg);
     Check(range.Done(), "사격: 열 표적이 모두 지나간다");
-    Check(range.Hits() >= 8, "사격: 침착하게 조준하면 대부분 맞힌다 (" +
-                                 std::to_string(range.Hits()) + ")");
+    Check(range.Hits() >= 8,
+          "사격: 침착하게 조준하면 대부분 맞힌다 (" + std::to_string(range.Hits()) + ")");
     Range wild;
     wild.Reset(rng);
     for (int i = 0; i < 60 * 120 && !wild.Done(); ++i)
-        wild.Step({.action = i % 10 == 0, .lookX = .004 * ((i / 40) % 2 ? 1 : -1)}, Dt, rng,
-                  cues, msg);
+        wild.Step({.action = i % 10 == 0, .lookX = .004 * ((i / 40) % 2 ? 1 : -1)}, Dt, rng, cues,
+                  msg);
     Check(wild.Hits() < 4, "사격: 막 쏘면 거의 못 맞힌다");
     Check(wild.Ammo() == 0, "사격: 탄은 20발");
 }
@@ -122,8 +122,8 @@ void ThrowingFlow() {
     for (int i = 0; i < 60 * 40 && t.GetPhase() != Throwing::Phase::Done; ++i)
         t.Step(t.Autopilot(), Dt, cues, msg);
     Check(t.GetPhase() == Throwing::Phase::Done, "투척: 수류탄과 연막탄을 마친다");
-    Check(t.GrenadeMiss() < 4, "투척: 자동 조종 수류탄은 구덩이 근처 (" +
-                                   std::to_string(t.GrenadeMiss()) + "m)");
+    Check(t.GrenadeMiss() < 4,
+          "투척: 자동 조종 수류탄은 구덩이 근처 (" + std::to_string(t.GrenadeMiss()) + "m)");
     Check(t.SmokeMiss() < 4, "투척: 연막탄은 표시 근처 (" + std::to_string(t.SmokeMiss()) + "m)");
     Check(t.Covered(), "투척: 던진 뒤 엎드린다");
     Check(t.Score() > 60, "투척: 점수 " + std::to_string(t.Score()));
@@ -141,7 +141,8 @@ void ThrowingFlow() {
 
 void WholeCamp() {
     Game game(1949);
-    for (const auto stage : {Stage::Entry, Stage::Course, Stage::Boat, Stage::Range, Stage::Grenade})
+    for (const auto stage :
+         {Stage::Entry, Stage::Course, Stage::Boat, Stage::Range, Stage::Grenade})
         Play(game, stage, 240);
     for (int i = 0; i < ScoredStages; ++i)
         Check(game.Results()[size_t(i)].score > 50,

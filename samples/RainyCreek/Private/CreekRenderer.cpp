@@ -212,7 +212,9 @@ void CreekRenderer::Draw(le::GpuDevice& device, const CreekState& state,
         }
         settings.screenSpaceAntialiasing = true;
         settings.temporalAntialiasing = true;
-        settings.bloom = {true, .22f, 1.15f, quality.multiscaleBloom};
+        settings.bloomIntensity = .22f;
+        settings.bloomThreshold = 1.15f;
+        settings.bloomScatter = quality.multiscaleBloom ? .68f : 0.f;
         settings.fog.color = {.67, .79, .96};
         settings.fog.density = options.lighting == Lighting::Day ? .022f : .052f;
         settings.fog.heightFalloff = .19f;
@@ -270,16 +272,10 @@ void CreekRenderer::Draw(le::GpuDevice& device, const CreekState& state,
                 : 0;
         const auto transform = ModelTransform(instance, model, wind);
         for (const auto& part : *parts) {
-            const auto submit = [&](const le::Material3D& material) {
-                if (enhanced && part.texture)
-                    context_.DrawMeshInstance(part.mesh, transform, material, index + 1,
-                                              {.baseColor = part.texture});
-                else if (enhanced)
-                    context_.DrawMeshInstance(part.mesh, transform, material, index + 1);
-                else if (part.texture)
-                    context_.DrawMesh(part.mesh, transform, material, part.texture);
-                else
-                    context_.DrawMesh(part.mesh, transform, material);
+            const auto submit = [&](le::Material3D material) {
+                if (enhanced)
+                    material.motionInstance = index + 1;
+                context_.DrawMesh(part.mesh, transform, material, part.texture);
             };
             if (enhanced && instance.model.starts_with("rock_")) {
                 auto wet = part.material;

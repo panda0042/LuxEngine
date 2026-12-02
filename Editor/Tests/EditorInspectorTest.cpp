@@ -119,7 +119,8 @@ void TestFields(LuxUI::Application& app, const LuxUI::String& directory) {
     auto* anisotropic = window.findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("materialAnisotropic"));
     auto* specularAA =
         window.findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("materialSpecularAntialiasing"));
-    Check(alphaMode && alphaCutoff && doubleSided && mipmaps && address && anisotropic && specularAA,
+    Check(alphaMode && alphaCutoff && doubleSided && mipmaps && address && anisotropic &&
+              specularAA,
           "material mode and sampling controls exist");
     Check(!specularAA->isChecked(), "existing materials start with specular antialiasing disabled");
     specularAA->setChecked(true);

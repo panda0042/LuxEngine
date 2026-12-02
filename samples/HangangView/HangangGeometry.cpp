@@ -347,8 +347,8 @@ public:
         for (double side : {-1, 1}) {
             const auto point = [side](double t, double edge) {
                 return Vec3{-6.3 - 19 * t, .065,
-                            side * (1.26 + 5.4 * t + .19 * std::sin(t * 12) +
-                                    edge * (.40 + .55 * t))};
+                            side *
+                                (1.26 + 5.4 * t + .19 * std::sin(t * 12) + edge * (.40 + .55 * t))};
             };
             const auto opacity = [](double t) {
                 return .47 * std::min(1., t * 9) * (1 - t) * (1 - .65 * t);
@@ -677,10 +677,9 @@ void HangangGeometry::Draw(LuxEngine::Renderer3D::Context& renderer, double seco
                        Mat4::RotateY(std::atan2(12 * forward, 54 * across));
     const auto identity = Mat4::Identity();
     for (const auto& surface : surfaces_) {
-        if (surface.motionId)
-            renderer.DrawMeshInstance(surface.mesh, ferry, surface.material, surface.motionId);
-        else
-            renderer.DrawMesh(surface.mesh, identity, surface.material);
+        auto material = surface.material;
+        material.motionInstance = surface.motionId;
+        renderer.DrawMesh(surface.mesh, surface.motionId ? ferry : identity, material);
     }
 }
 

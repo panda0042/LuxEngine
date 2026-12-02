@@ -166,7 +166,8 @@ void Hud::Quad(le::Vec2 center, le::Vec2 size, le::Vec4 color, float angle) {
     }
     const float c = std::cos(-angle), s = std::sin(-angle);
     const auto corner = [&](float x, float y) {
-        return le::RenderVertex{{cx + x * c - y * s, cy + x * s + y * c, 0.f}, color, le::Vec2{u, vv}};
+        return le::RenderVertex{
+            {cx + x * c - y * s, cy + x * s + y * c, 0.f}, color, le::Vec2{u, vv}};
     };
     if (batches_.empty() || batches_.back().page != &page)
         batches_.push_back({&page, {}});
@@ -195,10 +196,12 @@ void Hud::Text(std::string_view text, double x, double y, double height, le::Vec
     float pen = std::round(PixelX(x - Measure(text, height) * align));
     const float baseline = std::round(PixelY(y) + page.ascent * k);
     const float drop = std::max(1.f, std::round(float(px) / 16));
+
     struct Placed {
         const Glyph* g;
         float x;
     };
+
     std::vector<Placed> placed;
     for (size_t i = 0; i < text.size();) {
         const auto& g = GetGlyph(page, NextCodepoint(text, i));

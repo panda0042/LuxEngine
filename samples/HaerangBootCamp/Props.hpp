@@ -26,8 +26,8 @@ public:
     void Bake(LuxEngine::GpuDevice& gpu, std::string_view key,
               const std::vector<LuxEngine::Mat4>& transforms);
     void DrawBaked(LuxEngine::Renderer3D::Context& renderer) const;
-    Vec3 Size(std::string_view key) const;     // 경계 상자 크기
-    Vec3 Minimum(std::string_view key) const;  // 경계 상자 최소점
+    Vec3 Size(std::string_view key) const;    // 경계 상자 크기
+    Vec3 Minimum(std::string_view key) const; // 경계 상자 최소점
     // --check-assets 보고. 빠진 텍스처 수를 돌려준다
     int Report(std::ostream& out) const;
 
@@ -44,6 +44,7 @@ private:
         Vec3 low, high;
         std::string path;
     };
+
     LuxEngine::Material3D MaterialFor(const std::string& name, bool& ok) const;
     std::map<std::string, Model, std::less<>> models_;
     std::vector<Part> baked_;

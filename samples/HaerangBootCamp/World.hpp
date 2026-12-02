@@ -28,15 +28,15 @@ struct MeshData {
 
 // ---------------------------------------------------------------- 배치
 namespace Layout {
-constexpr Vec3 Podium{0, 0, -17};                      // 교관 단상(앞이 +Z)
-constexpr Vec3 Formation{0, 0, 4};                     // 훈련병 대열 가운데
-constexpr Vec3 CourseStart{-58, 0, 34};                // 유격 출발선(진행 -Z)
-constexpr double LaneGap = 3.4;                        // 레인 간격
-constexpr Vec3 RangeLine{44, 0, -24};                  // 사선(사격 방향 -Z)
-constexpr Vec3 ThrowLine{88, -.7, -22};                // 투척호 바닥(던지는 방향 -Z)
-constexpr double Shore = 146;                          // 물이 닿는 해안선 x
-constexpr double BoatLane = -40;                       // IBS가 들어오는 z
-constexpr Vec3 Gate{0, 0, 44};                         // 정문
+constexpr Vec3 Podium{0, 0, -17};       // 교관 단상(앞이 +Z)
+constexpr Vec3 Formation{0, 0, 4};      // 훈련병 대열 가운데
+constexpr Vec3 CourseStart{-58, 0, 34}; // 유격 출발선(진행 -Z)
+constexpr double LaneGap = 3.4;         // 레인 간격
+constexpr Vec3 RangeLine{44, 0, -24};   // 사선(사격 방향 -Z)
+constexpr Vec3 ThrowLine{88, -.7, -22}; // 투척호 바닥(던지는 방향 -Z)
+constexpr double Shore = 146;           // 물이 닿는 해안선 x
+constexpr double BoatLane = -40;        // IBS가 들어오는 z
+constexpr Vec3 Gate{0, 0, 44};          // 정문
 constexpr double WaterLevel = 0;
 } // namespace Layout
 
@@ -46,25 +46,26 @@ double TerrainHeight(double x, double z);
 Vec3 TerrainNormal(double x, double z);
 
 // ---------------------------------------------------------------- 메시
-MeshData Terrain();                  // 큰 지형: 흙(기본) + 모래(층, 정점 알파)
-MeshData ParadeGround();             // 연병장 모래 마당
-MeshData CourseTrack();              // 유격 코스 흙길 + 철조망 진흙(층)
+MeshData Terrain();      // 큰 지형: 흙(기본) + 모래(층, 정점 알파)
+MeshData ParadeGround(); // 연병장 모래 마당
+MeshData CourseTrack();  // 유격 코스 흙길 + 철조망 진흙(층)
 MeshData Barracks(Vec3 center, double length, double depth, double height, int floors,
                   MeshData& roof, MeshData& glass, MeshData& trim);
-MeshData GateFrame(MeshData& sign);  // 정문 기둥·보 + 간판 면
+MeshData GateFrame(MeshData& sign);                      // 정문 기둥·보 + 간판 면
 MeshData Flag(double time, double width, double height); // 펄럭이는 깃발(원점=깃대 위쪽)
-MeshData UnitQuad();                 // XY 평면 -0.5..0.5, +Z를 본다
+MeshData UnitQuad();                                     // XY 평면 -0.5..0.5, +Z를 본다
 MeshData UnitCylinder(uint32_t segments);
 MeshData Sphere(uint32_t segments);
-MeshData Disc(uint32_t segments);    // XZ 평면 반지름 1
+MeshData Disc(uint32_t segments); // XZ 평면 반지름 1
 MeshData Ring(double inner, uint32_t segments);
-MeshData LaneMarkers();              // 사격장 레인 번호판·사선 표시
+MeshData LaneMarkers(); // 사격장 레인 번호판·사선 표시
 
 // 흩뿌림(풀, 바위, 상자…): 위치·방향·크기
 struct Scatter {
     Vec3 position;
     double yaw = 0, scale = 1;
 };
+
 std::vector<Scatter> GrassClumps();
 std::vector<Scatter> Boulders();
 std::vector<Scatter> Crates();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <LuxEngine/Renderer/RHI/GpuDevice.hpp>
+#include <array>
 #include <memory>
 #include <span>
 #include <string>
@@ -11,7 +12,6 @@ namespace LuxEngine {
 class GpuBuffer;
 class PerspectiveCamera;
 struct CoastalWaterFrame;
-struct LocalFogVolume;
 struct Render3DSettings;
 
 namespace Rhi {
@@ -37,13 +37,19 @@ struct SceneDrawDesc {
     Vec4 water{0, 0, 0, 0}; // RGB absorption and refractive index. W=0 disables water.
     uint32 shadowPageMask = 0xffffu;
     uint64 terrainColor = 0, terrainNormal = 0, terrainRoughness = 0;
-    Mat4 previousModel;
-    uint64 previousVertexBuffer = 0;
-    uint32 motionId = 0;
-    bool hasPrevious = false;
+    uint64 motionInstance = 0, geometryRevision = 0;
+    Vec4 surfaceWeather{};
+    Vec4 foliage{};
+    float subsurfaceThickness = 0;
     Vec3 emissive{};
     uint64 emissiveTexture = 0;
-    float triplanarScale = 0.f;
+    uint64 heightTexture = 0, terrainHeight = 0;
+    float parallaxDepth = 0, heightBlend = 0;
+    uint64 previousVertexBuffer = 0;
+    Vec4 lobes{}, optics{}, specular{};
+    std::array<uint64, 5> surfaceMaps{};
+    float lodTransition = 0;
+    float triplanarScale = 0;
 };
 
 // HDR scene path (PBR, shadows, image-based lighting) owned by a backend.
@@ -56,7 +62,6 @@ public:
     virtual void ClearDraws() = 0;
     virtual bool Render(const PerspectiveCamera& camera, const Render3DSettings& settings,
                         float exposure, const CoastalWaterFrame* coastalWater,
-                        std::span<const LocalFogVolume> fogVolumes,
                         std::string& error) = 0;
     virtual bool EnvironmentReady() const = 0;
     virtual bool WaterReflectionReady() const = 0;
@@ -108,8 +113,10 @@ public:
     virtual bool CreateBuffer(BufferType type, uint32 sizeBytes, uint64& handle) = 0;
     virtual bool CreateOceanBuffer(uint32 resolution, std::span<const float> modes,
                                    float patchLength, float foamThreshold, float foamSoftness,
-                                   float foamHalfLifeSeconds,
-                                   uint64& handle) = 0;
+                                   float foamHalfLifeSeconds, uint64& handle) = 0;
+    virtual bool CreateSkinBuffer(uint32 vertices, uint32 bones, std::span<const float> seed,
+                                  uint64& handle) = 0;
+    virtual bool UpdateSkinBuffer(uint64 handle, std::span<const float> palette) = 0;
     virtual bool UpdateOceanBuffer(uint64 handle, float timeSeconds) = 0;
     virtual bool UpdateBuffer(uint64 handle, const void* data, uint32 sizeBytes,
                               uint32 offsetBytes) = 0;

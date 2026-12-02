@@ -25,7 +25,8 @@
 namespace {
 using Float3 = std::array<float, 3>;
 using Float4 = std::array<float, 4>;
-using InstanceData = std::array<Float4, LUX_RAY_INSTANCE_STRIDE>;
+constexpr uint32_t InstanceStride = LUX_RAY_INSTANCE_STRIDE;
+using InstanceData = std::array<Float4, InstanceStride>;
 using TriangleData = std::array<Float4, LUX_RAY_TRIANGLE_STRIDE>;
 constexpr uint32_t MaxTriangles = 2'000'000;
 constexpr uint32_t MaxInstances = 16'384;
@@ -165,7 +166,8 @@ float PackedNormal(const Float3& normal) {
     if (!std::isfinite(length) || length <= 1e-12f)
         return 0;
     return PackChannels({.5f + .5f * normal[0] / length, .5f + .5f * normal[1] / length,
-                         .5f + .5f * normal[2] / length}, 1u << 31);
+                         .5f + .5f * normal[2] / length},
+                        1u << 31);
 }
 
 float PackedColor(const Float4& color) {
@@ -260,8 +262,8 @@ struct ForgeRayTracing {
         uint32_t capacity = std::max(triangleCapacity, 256u);
         while (capacity < used + count)
             capacity = std::min(capacity * 2, MaxTriangles);
-        auto* replacement = CreateMetadata(capacity * LUX_RAY_TRIANGLE_STRIDE,
-                                           "LuxForge ray triangle attributes");
+        auto* replacement =
+            CreateMetadata(capacity * LUX_RAY_TRIANGLE_STRIDE, "LuxForge ray triangle attributes");
         if (!replacement)
             return false;
         auto* destination = static_cast<TriangleData*>(replacement->pCpuMappedAddress);
@@ -338,7 +340,8 @@ struct ForgeRayTracing {
             auto& triangle = attributes[face];
             triangle[0] = FaceNormal(a.position, b.position, c.position);
             triangle[0][3] = PackedNormal(a.normal);
-            triangle[1] = {Texcoord(a.uv[0]), Texcoord(a.uv[1]), Texcoord(b.uv[0]), Texcoord(b.uv[1])};
+            triangle[1] = {Texcoord(a.uv[0]), Texcoord(a.uv[1]), Texcoord(b.uv[0]),
+                           Texcoord(b.uv[1])};
             triangle[2] = {Texcoord(c.uv[0]), Texcoord(c.uv[1]), TexcoordDensity(a, b, c),
                            PackedNormal(b.normal)};
             triangle[3] = {PackedColor(a.color), PackedColor(b.color), PackedColor(c.color),
@@ -419,10 +422,9 @@ void CollectForgeRayTracing(ForgeRayTracing* ray, uint64_t completedFrame) {
         return true;
     });
     for (auto& slot : ray->instanceSlots) {
-        if (slot.buffer &&
+        if (slot.buffer && slot.lastFrame <= completedFrame &&
             (completedFrame == UINT64_MAX ||
-             (slot.lastFrame <= completedFrame &&
-              completedFrame - slot.lastFrame >= InstanceBufferIdleFrames))) {
+             completedFrame - slot.lastFrame >= InstanceBufferIdleFrames)) {
             removeResource(slot.buffer);
             slot = {};
         }
@@ -488,6 +490,7 @@ void UpdateForgeRayBuffer(ForgeRayTracing* ray, Buffer* buffer, int type, uint32
     }
 
     source.vertices.resize(totalSize / VertexStride);
+    // Retain positions and colors for acceleration structures and ray-hit shading.
     const uint32_t end = offset + size;
     const auto copy = [&](void* destination, uint32_t position, uint32_t length) {
         const uint32_t start = std::max(offset, position);
@@ -561,16 +564,15 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
         material[1] = {std::isfinite(draw.roughness) ? std::clamp(draw.roughness, .045f, 1.f) : .5f,
                        water ? draw.water[3] : 1.f, 0, water ? 1.f : 0.f};
         const auto* emissiveTint = input.emissiveTextureColor;
-        // Normal matrix rows reserve their fourth components for emissive RGB.
         for (size_t channel = 0; channel < 3; ++channel)
-            material[2 + channel][3] = draw.emissive[channel] *
-                                       (emissiveTint ? emissiveTint[channel] : 1.f);
+            material[2 + channel][3] =
+                draw.emissive[channel] * (emissiveTint ? emissiveTint[channel] : 1.f);
         material[5] = {draw.albedo[0], draw.albedo[1], draw.albedo[2], 0};
         std::memcpy(&material[5][3], &input.materialTextures, sizeof(input.materialTextures));
         material[6] = {draw.emissive[0], draw.emissive[1], draw.emissive[2], 0};
         for (unsigned row = 2; row < 5; ++row)
-            material[6][3] = std::max(material[6][3], std::hypot(material[row][0], material[row][1],
-                                                                material[row][2]));
+            material[6][3] = std::max(
+                material[6][3], std::hypot(material[row][0], material[row][1], material[row][2]));
         material[6][3] = std::min(material[6][3], 1e5f);
         material[7] = {draw.model[12], draw.model[13], draw.model[14], draw.triplanarScale};
         materials.push_back(material);
@@ -580,10 +582,10 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
         return {};
 
     const auto used = static_cast<uint32_t>(instances.size());
-    InstanceSlot* slot = nullptr;
-    if (instanceSlot < ray->instanceSlots.size() &&
-        ray->instanceSlots[instanceSlot].lastFrame <= completedFrame)
-        slot = &ray->instanceSlots[instanceSlot];
+    auto* slot = instanceSlot < ray->instanceSlots.size() &&
+                         ray->instanceSlots[instanceSlot].lastFrame <= completedFrame
+                     ? &ray->instanceSlots[instanceSlot]
+                     : nullptr;
     const bool reuse = slot && slot->capacity >= used;
     uint32_t instanceCapacity = used;
     if (slot && !reuse) {
@@ -591,12 +593,12 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
         while (instanceCapacity < used)
             instanceCapacity *= 2;
     }
-    Buffer* instanceBuffer =
-        reuse ? slot->buffer : CreateMetadata(instanceCapacity * LUX_RAY_INSTANCE_STRIDE,
-                                              "LuxForge ray instances");
+    auto* instanceBuffer =
+        reuse ? slot->buffer
+              : CreateMetadata(instanceCapacity * InstanceStride, "LuxForge ray instances");
     if (!instanceBuffer && instanceCapacity != used) {
         instanceCapacity = used;
-        instanceBuffer = CreateMetadata(used * LUX_RAY_INSTANCE_STRIDE, "LuxForge ray instances");
+        instanceBuffer = CreateMetadata(used * InstanceStride, "LuxForge ray instances");
     }
     if (!instanceBuffer)
         return {};

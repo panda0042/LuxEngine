@@ -14,9 +14,33 @@ STRUCT(LuxDraw) {
     DATA(float4, water, None); // RGB absorption per world unit and index of refraction
     DATA(float4, textureOptions, None);
     DATA(float4, coastalBreaker, None);
-    DATA(float4x4, previousViewProjectionModel, None);
-    DATA(float4, emissive, None);
+    DATA(float4, surfaceWeather, None); // wet film saturation, water ripple slope strength
+    DATA(float4, foliage, None);        // wind displacement (m), RGB subsurface radius (m)
+    DATA(float4x4, previousMvp, None);
+    DATA(float4x4, previousWindProjection, None);
+    DATA(float4, emissive, None); // linear HDR radiance and textured flag
+    // POM depth in metres, layer height contrast, base and layer height flags.
+    DATA(float4, relief, None);
+    DATA(float4, previousWind, None); // time, surface ID, FFT history flag, stable coverage seed
+    DATA(float4, previousPhaseX, None);
+    DATA(float4, previousPhaseZ, None);
+    DATA(float4, previousDeformation, None); // old wind.xy, amplitude, breaker height
+    DATA(float4, lobes, None);
+    DATA(float4, optics, None);
+    DATA(float4, specular, None);
+    DATA(float4, lod, None);
     DATA(float4, projectionOptions, None);
+    DATA(float4, previousCoast, None); // old unwrapped-minus-wrapped origin, breaker time
+};
+
+STRUCT(LuxScreenLightingData) {
+    DATA(float4, options, None); // GTAO radius, contact distance, enable Hi-Z SSR, PCSS texel scale
+};
+
+STRUCT(LuxRayHistoryParams) {
+    DATA(float4x4, previousViewProjection, None);
+    DATA(float4, displacement, None); // current origin minus previous, w permits reprojection
+    DATA(float4, controls, None);     // frame seed, temporal resampling, denoise
 };
 
 // Lighting set with SetLighting (16 point lights, like the Vulkan backend).
@@ -44,12 +68,19 @@ STRUCT(LuxSceneData) {
     DATA(float4, rayOptions, None);    // effects mask, distance, bounces, diffuse strength
     DATA(float4, waterReflection, None);
     DATA(uint4, virtualShadowPages, None);
+    DATA(float4, atmosphere, None);
+    DATA(float4, wind, None);
+    DATA(float4, weatherOrigin, None);
+    DATA(float4, foliageContacts[2], None);
+    DATA(float4, previousContacts[2], None);
+    DATA(float4, skyLighting, None);
+    DATA(float4, solarSource, None);
+    DATA(float4, shadowCascades[4], None);
+    DATA(float4, shadowMetrics, None);
     DATA(float4x4, previousWaterViewProjection, None);
     DATA(float4, waterTemporal, None);
     DATA(float4, waterPreviousCamera, None);
     DATA(float4, coastalShore, None);
-    DATA(float4, colorGrading, None);
-    DATA(float4, outputSize, None);
 };
 
 #endif

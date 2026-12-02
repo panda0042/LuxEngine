@@ -76,8 +76,8 @@ void TestSpectrum() {
     bool foundResidue = false;
     for (size_t i = 0; i < coverage.size(); ++i) {
         const auto& cell = ocean.Grid()[i];
-        const double source = std::clamp((settings.foamThreshold - cell.jacobian) /
-                                         settings.foamSoftness, 0., 1.);
+        const double source =
+            std::clamp((settings.foamThreshold - cell.jacobian) / settings.foamSoftness, 0., 1.);
         Check(std::abs(cell.foam - std::max(source, .5 * coverage[i])) < 1e-9,
               "passive coverage follows elapsed simulation time");
         foundResidue |= cell.foam > source + .01;
@@ -229,15 +229,15 @@ void TestCoastalSpillingBreaker() {
     const auto trailing = SampleCoastalSpillingBreaker({*crestX + 4.5, 0}, 2, coastHeight);
     const auto apron = SampleCoastalSpillingBreaker({*spillingX - 4, 0}, 2.9, coastHeight);
     Check(crest.displacement.y > .6 && crest.foam > .55 &&
-              shoulder.displacement.y > .6 * crest.displacement.y &&
-              apron.foam > .35 && apron.displacement.y < .25,
+              shoulder.displacement.y > .6 * crest.displacement.y && apron.foam > .35 &&
+              apron.displacement.y < .25,
           "a broad shoulder must spill into a low shoreward foam apron");
     Check(trailing.displacement.y > .28 * crest.displacement.y &&
               trailing.displacement.y < .70 * crest.displacement.y && trailing.foam < .20,
           "the following swell must stay low and mostly clear before it breaks");
     const auto repeated = SampleCoastalSpillingBreaker({*crestX, 0}, 258, coastHeight);
-    Check((repeated.displacement - crest.displacement).Dot(repeated.displacement - crest.displacement) <
-              1e-8 &&
+    Check((repeated.displacement - crest.displacement)
+                      .Dot(repeated.displacement - crest.displacement) < 1e-8 &&
               std::abs(repeated.foam - crest.foam) < 1e-4,
           "spilling wave groups must repeat at the render clock wrap");
     Check(!CoastalSpillingCrestX(31, 2, coastHeight) && !CoastalSpillingCrestX(0, 2, 0) &&
@@ -253,9 +253,8 @@ void TestCoastalSpillingBreaker() {
                 for (double x = -14.5 + dx; x <= 16.5; x += dx) {
                     const auto wave = SampleCoastalSpillingBreaker({x, z}, time, height);
                     const double spacing = dx + wave.displacement.x - previous.displacement.x;
-                    Check(spacing > .60 * dx &&
-                              SampleCoastalSpillingBreakerHorizontal({x, z}, time, height) ==
-                                  wave.displacement.x,
+                    Check(spacing > .60 * dx && SampleCoastalSpillingBreakerHorizontal(
+                                                    {x, z}, time, height) == wave.displacement.x,
                           "beach breakers must not fold and position queries must agree");
                     if (height <= roughSeaHeight) {
                         const double slopeLimit = height == coastHeight ? .80 : 1.10;

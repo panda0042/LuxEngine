@@ -42,9 +42,9 @@ public:
             identity.insert(identity.end(), driver.begin(), driver.end());
             if (!AppendRootSignature(identity))
                 return;
-            path_ /= std::string(family) + "-" + std::to_string(SceneCacheChecksum(identity)) + "-" +
-                     std::to_string(gpu.mVendorId) + "-" + std::to_string(gpu.mModelId) + "-" +
-                     std::to_string(static_cast<unsigned>(format)) + ".bin";
+            path_ /= std::string(family) + "-" + std::to_string(SceneCacheChecksum(identity)) +
+                     "-" + std::to_string(gpu.mVendorId) + "-" + std::to_string(gpu.mModelId) +
+                     "-" + std::to_string(static_cast<unsigned>(format)) + ".bin";
             auto data = Read();
             PipelineCacheDesc desc{};
             desc.mSize = data.size();

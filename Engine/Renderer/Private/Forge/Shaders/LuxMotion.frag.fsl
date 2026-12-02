@@ -1,28 +1,23 @@
 #include "LuxSceneResources.h"
 
-STRUCT(MeshOutput)
+STRUCT(MotionVertex)
 {
     DATA(float4, position, SV_Position);
-    DATA(float4, color, COLOR);
-    DATA(float2, uv, TEXCOORD0);
-    DATA(float3, world, TEXCOORD1);
-    DATA(float3, normal, TEXCOORD2);
-    DATA(float4, options, TEXCOORD3);
-    DATA(float4, previousClip, TEXCOORD4);
+    DATA(float4, currentClip, TEXCOORD0);
+    DATA(float4, previousClip, TEXCOORD1);
+    DATA(float3, uvAlpha, TEXCOORD2);
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
-float4 PS_MAIN(MeshOutput In)
+float4 PS_MAIN(MotionVertex In)
 {
     INIT_MAIN;
-    if (gDraw.options.y > 0.5f &&
-        BelowAlphaCutoff(SampleMaterial(gTexture, In.uv).a, In.color.a, In.uv, In.position.xy))
+    if (BelowLodCoverage(In.position.xy)) discard;
+    if (gDraw.options.y > 0.5f && gDraw.options.y < 1.5f &&
+        BelowAlphaCutoff(SampleMaterial(gTexture, In.uvAlpha.xy).a, In.uvAlpha.z, In.uvAlpha.xy, In.position.xy))
         discard;
-    const float instance = gDraw.textureOptions.w;
-    const float4 clip = In.previousClip;
-    if (instance <= 0.0f || !(clip.w > 0.0f))
-        RETURN(float4(0.0f, 0.0f, 0.0f, abs(instance)));
-    const float2 previousUv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
-    const float2 currentUv = In.position.xy * gScene.frameSize.zw;
-    RETURN(float4(previousUv - currentUv, clip.w, instance));
+    if (In.previousClip.w <= 0.0f || In.previousClip.w > 65504.0f)
+        RETURN(float4(0.0f, 0.0f, 0.0f, -gDraw.previousWind.y));
+    const float2 delta = In.previousClip.xy / In.previousClip.w - In.currentClip.xy / In.currentClip.w;
+    RETURN(float4(delta * float2(0.5f, -0.5f), In.previousClip.w, gDraw.previousWind.y));
 }

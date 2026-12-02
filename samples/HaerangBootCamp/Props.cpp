@@ -102,8 +102,8 @@ Material3D Props::MaterialFor(const std::string& name, bool& ok) const {
         if (name.find(model) == std::string::npos)
             continue;
         const bool grass = std::string_view(model) == "grass_bermuda_01";
-        m.baseColorTexture =
-            file(fs::path("models") / (std::string(model) + (grass ? "_albedo.png" : "_albedo.jpg")));
+        m.baseColorTexture = file(fs::path("models") /
+                                  (std::string(model) + (grass ? "_albedo.png" : "_albedo.jpg")));
         m.normalTexture = file(fs::path("models") / (std::string(model) + "_normal.png"));
         m.roughnessTexture = file(fs::path("models") / (std::string(model) + "_rough.png"));
         m.roughness = 1;
@@ -182,10 +182,10 @@ void Props::Load(GpuDevice* gpu, const fs::path& assets) {
             models_.emplace(key, std::move(model));
         }
     }
-    for (const char* need : {"k2", "grenade", "grenade_pin", "smoke", "ibs", "paddle", "wall",
-                             "beam", "wire", "tire", "ropeframe", "sandbag", "target", "podium",
-                             "flagpole", "wooden_crate_02", "barrel_03", "boulder_01",
-                             "grass_bermuda_01"})
+    for (const char* need :
+         {"k2", "grenade", "grenade_pin", "smoke", "ibs", "paddle", "wall", "beam", "wire", "tire",
+          "ropeframe", "sandbag", "target", "podium", "flagpole", "wooden_crate_02", "barrel_03",
+          "boulder_01", "grass_bermuda_01"})
         if (!Has(need))
             throw std::runtime_error(std::string("소품이 없습니다: ") + need);
 }

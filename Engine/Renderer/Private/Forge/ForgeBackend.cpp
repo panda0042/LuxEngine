@@ -1,5 +1,6 @@
 #include "ForgeBackend.hpp"
 
+#include "ColorGradingCube.hpp"
 #include "LuxForgeApi.h"
 #include "Renderer3D/ShadowProjection.hpp"
 #include <LuxEngine/Environment/EnvironmentMap.hpp>
@@ -11,8 +12,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <numbers>
 #include <thread>
@@ -148,10 +151,7 @@ bool ForgeBackend::Initialize(Window& window, const GpuDeviceConfig& config) {
     desc.vsync = config.vsync ? 1 : 0;
     desc.validation = config.validation == GpuValidation::Off ? 0 : 1;
     desc.maxFrameVertexBytes = config.maxFrameVertexBytes;
-    const char* disableRayInstancePool = SDL_getenv("LUX_FORGE_DIAG_DISABLE_RAY_INSTANCE_POOL");
-    desc.disableRayInstancePool = disableRayInstancePool &&
-                                  disableRayInstancePool[0] == '1' &&
-                                  disableRayInstancePool[1] == '\0';
+    desc.disableRayInstancePool = config.disableRayInstancePool;
     char error[512] = {};
     lib->device = lib->api->create(&desc, error, sizeof(error));
     if (!lib->device)
@@ -251,11 +251,16 @@ void ForgeBackend::CollectFrameStats(GpuFrameStats& frame) const {
     frame.dlssRenderWidth = stats.dlssRenderWidth;
     frame.dlssRenderHeight = stats.dlssRenderHeight;
     frame.temporalHistoryPasses = stats.temporalHistoryPasses;
-    frame.temporalMotionDraws = stats.temporalMotionDraws;
-    frame.temporalDeformedMotionDraws = stats.temporalDeformedMotionDraws;
     frame.restirPasses = stats.restirPasses;
+    frame.temporalRestirPasses = stats.temporalRestirPasses;
+    frame.objectMotionDraws = stats.objectMotionDraws;
+    frame.skinningDispatches = stats.skinningDispatches;
+    frame.deformedMotionDraws = stats.deformedMotionDraws;
+    frame.waterMotionDraws = stats.waterMotionDraws;
+    frame.rayDenoiserPasses = stats.rayDenoiserPasses;
     frame.radianceCascadePasses = stats.radianceCascadePasses;
     frame.virtualShadowPages = stats.virtualShadowPages;
+    frame.reusedShadowPages = stats.reusedShadowPages;
     frame.requestedShadowPages = stats.requestedShadowPages;
     frame.vertexBytes = stats.vertexBytes;
     frame.uploadBytes = stats.uploadBytes;
@@ -507,17 +512,36 @@ bool ForgeBackend::CreateBuffer(BufferType type, uint32 sizeBytes, uint64& handl
 
 bool ForgeBackend::CreateOceanBuffer(uint32 resolution, std::span<const float> modes,
                                      float patchLength, float foamThreshold, float foamSoftness,
-                                     float foamHalfLifeSeconds,
-                                     uint64& handle) {
+                                     float foamHalfLifeSeconds, uint64& handle) {
     if (!Usable() || modes.size() != static_cast<size_t>(resolution) * resolution * 8)
         return false;
-    const auto id = lib_->api->createOceanBuffer(lib_->device, resolution, modes.data(),
-                                                 patchLength, foamThreshold, foamSoftness, foamHalfLifeSeconds);
+    const auto id =
+        lib_->api->createOceanBuffer(lib_->device, resolution, modes.data(), patchLength,
+                                     foamThreshold, foamSoftness, foamHalfLifeSeconds);
     if (!id)
         return ForgeFailure();
     handle = id;
     buffers_.insert(handle);
     return true;
+}
+
+bool ForgeBackend::CreateSkinBuffer(uint32 vertices, uint32 bones, std::span<const float> seed,
+                                    uint64& handle) {
+    if (!Usable() || seed.size() % 4 || seed.size() / 4 > UINT32_MAX)
+        return false;
+    const auto id = lib_->api->createSkinBuffer(lib_->device, vertices, bones, seed.data(),
+                                                uint32(seed.size() / 4));
+    if (!id)
+        return false;
+    buffers_.insert(id);
+    handle = id;
+    return true;
+}
+
+bool ForgeBackend::UpdateSkinBuffer(uint64 handle, std::span<const float> palette) {
+    return Usable() && frameOpen_ && buffers_.count(handle) && palette.size() % 16 == 0 &&
+           lib_->api->updateSkinBuffer(lib_->device, uint32(handle), palette.data(),
+                                       uint32(palette.size() / 16));
 }
 
 bool ForgeBackend::UpdateOceanBuffer(uint64 handle, float timeSeconds) {
@@ -590,17 +614,11 @@ struct SceneEnvironment {
         return handle != 0 && activePath == path;
     }
 
-    bool Ready() const {
-        return Matches(requestedPath) && activeRevision == requestedRevision &&
-               activeFaceSize == requestedFaceSize && !job;
-    }
-
     uint32 handle = 0;
     std::shared_ptr<EnvironmentJob> job;
     std::string requestedPath, activePath, error;
     uint64 requestedRevision = UINT64_MAX, activeRevision = UINT64_MAX;
     uint32 requestedFaceSize = 0;
-    uint32 activeFaceSize = 0;
     bool attempted = false;
     double preparationMs = 0;
 };
@@ -629,6 +647,8 @@ public:
             lib->api->destroyEnvironment(lib->device, environment_.handle);
             lib->api->destroyEnvironment(lib->device, waterEnvironment_.handle);
             lib->api->destroyEnvironment(lib->device, neutral_);
+            for (const auto& grade : gradingCache_)
+                lib->api->destroyTexture(lib->device, grade.handle);
         }
     }
 
@@ -637,9 +657,10 @@ public:
             !backend_->buffers_.count(draw.indexBuffer) ||
             (draw.texture && !backend_->textures_.count(draw.texture)))
             return false;
-        for (const auto handle : {draw.normalTexture, draw.metallicTexture, draw.roughnessTexture,
-                                  draw.occlusionTexture, draw.terrainColor, draw.terrainNormal,
-                                  draw.terrainRoughness, draw.emissiveTexture})
+        for (const auto handle :
+             {draw.normalTexture, draw.metallicTexture, draw.roughnessTexture,
+              draw.occlusionTexture, draw.terrainColor, draw.terrainNormal, draw.terrainRoughness,
+              draw.emissiveTexture, draw.heightTexture, draw.terrainHeight})
             if (handle && !backend_->textures_.count(handle))
                 return false;
         LuxForgeSceneDraw d = {};
@@ -658,28 +679,41 @@ public:
         d.metallicTexture = static_cast<uint32_t>(draw.metallicTexture);
         d.roughnessTexture = static_cast<uint32_t>(draw.roughnessTexture);
         d.occlusionTexture = static_cast<uint32_t>(draw.occlusionTexture);
+        d.triplanarScale = draw.triplanarScale;
+        d.emissiveTexture = static_cast<uint32_t>(draw.emissiveTexture);
+        d.emissive[0] = float(draw.emissive.x);
+        d.emissive[1] = float(draw.emissive.y);
+        d.emissive[2] = float(draw.emissive.z);
         d.normalScale = draw.normalScale;
         d.occlusionStrength = draw.occlusionStrength;
         d.sampling = draw.sampling;
         d.shadowOnly = draw.shadowOnly ? 1 : 0;
         d.shadowPageMask = draw.shadowPageMask;
+        Copy4(d.lobes, draw.lobes);
+        Copy4(d.optics, draw.optics);
+        Copy4(d.specular, draw.specular);
+        d.lodTransition = draw.lodTransition;
+        for (size_t i = 0; i < draw.surfaceMaps.size(); ++i) {
+            if (draw.surfaceMaps[i] && !backend_->textures_.count(draw.surfaceMaps[i]))
+                return false;
+            d.surfaceMaps[i] = static_cast<uint32_t>(draw.surfaceMaps[i]);
+        }
+        d.previousVertexBuffer = static_cast<uint32_t>(draw.previousVertexBuffer);
+        d.motionInstance = draw.motionInstance;
+        d.geometryRevision = draw.geometryRevision;
         d.terrainColor = static_cast<uint32_t>(draw.terrainColor);
         d.terrainNormal = static_cast<uint32_t>(draw.terrainNormal);
         d.terrainRoughness = static_cast<uint32_t>(draw.terrainRoughness);
-        d.emissive[0] = static_cast<float>(draw.emissive.x);
-        d.emissive[1] = static_cast<float>(draw.emissive.y);
-        d.emissive[2] = static_cast<float>(draw.emissive.z);
-        d.emissiveTexture = static_cast<uint32_t>(draw.emissiveTexture);
-        d.triplanarScale = draw.triplanarScale;
+        d.heightTexture = static_cast<uint32_t>(draw.heightTexture);
+        d.terrainHeight = static_cast<uint32_t>(draw.terrainHeight);
+        d.parallaxDepth = draw.parallaxDepth;
+        d.heightBlend = draw.heightBlend;
         Copy4(d.water, draw.water);
-        d.motionId = draw.motionId;
-        d.hasPrevious =
-            draw.hasPrevious &&
-            (!draw.previousVertexBuffer || backend_->buffers_.contains(draw.previousVertexBuffer));
-        d.previousVertexBuffer =
-            d.hasPrevious ? static_cast<uint32_t>(draw.previousVertexBuffer) : 0;
+        Copy4(d.surfaceWeather, draw.surfaceWeather);
+        Copy4(d.foliage, draw.foliage);
+        d.subsurfaceThickness = draw.subsurfaceThickness;
         draws_.push_back(d);
-        models_.push_back({draw.model, draw.previousModel});
+        models_.push_back(draw.model);
         return true;
     }
 
@@ -693,11 +727,15 @@ public:
     }
 
     bool EnvironmentReady() const override {
-        return environment_.Ready();
+        return environment_.Matches(environment_.requestedPath) &&
+               environment_.activeRevision == environment_.requestedRevision && !environment_.job;
     }
 
     bool WaterReflectionReady() const override {
-        return waterEnvironmentRequested_ && waterEnvironment_.Ready();
+        return waterEnvironmentRequested_ &&
+               waterEnvironment_.Matches(waterEnvironment_.requestedPath) &&
+               waterEnvironment_.activeRevision == waterEnvironment_.requestedRevision &&
+               !waterEnvironment_.job;
     }
 
     double EnvironmentPreparationMs() const override {
@@ -705,8 +743,7 @@ public:
     }
 
     bool Render(const PerspectiveCamera& camera, const Render3DSettings& settings, float exposure,
-                const CoastalWaterFrame* coastalWater, std::span<const LocalFogVolume> fogVolumes,
-                std::string& error) override {
+                const CoastalWaterFrame* coastalWater, std::string& error) override {
         auto lib = Library();
         if (!lib || !backend_->Usable() || !backend_->frameOpen_)
             return false;
@@ -738,25 +775,114 @@ public:
 
         LuxForgeScene scene = {};
         CopyMatrix(scene.viewProjection, viewProjection);
-        if (settings.temporalAntialiasing || settings.dlss) {
-            scene.temporalView = temporalView_;
-            scene.temporalMotion = SDL_getenv("LUX_FORGE_DIAG_DISABLE_MOTION") == nullptr;
-        }
+        scene.temporalView = temporalView_;
         scene.dlss = settings.dlss ? (settings.dlssQuality ? 2u : 1u) : 0u;
-        if (water.temporalAntialiasing)
-            scene.waterReflectionTemporal = temporalView_;
-        if (settings.temporalAntialiasing || settings.dlss || water.temporalAntialiasing ||
-            (coastalWater && (coastalWater->breakerHeight > 0 || coastalWater->shoreRunup > 0))) {
-            scene.temporalOrigin[0] = origin.x;
-            scene.temporalOrigin[1] = origin.y;
-            scene.temporalOrigin[2] = origin.z;
+        scene.waterReflectionTemporal = water.temporalAntialiasing ? temporalView_ : 0;
+        scene.shoreRunup = coastalWater ? coastalWater->shoreRunup : 0.f;
+        scene.postView = temporalView_;
+        Copy4(scene.optics, {settings.vignette, settings.filmGrain, settings.chromaticAberration,
+                             settings.lensDistortion});
+        scene.lensFlareStrength = settings.lensFlareStrength;
+        scene.temporalSharpness = settings.temporalSharpness;
+        scene.temporalDebugView = static_cast<uint32_t>(settings.temporalDebugView);
+        scene.motionBlurShutter = settings.motionBlurShutter;
+        scene.shutterSeconds =
+            settings.physicalCamera.motionBlur ? settings.physicalCamera.shutterSeconds : 0.f;
+        scene.temporalAntialiasing = settings.temporalAntialiasing;
+        scene.temporalRestir = settings.rayTracing.temporalRestir;
+        scene.rayDenoiser = settings.rayTracing.denoiser;
+        scene.temporalOrigin[0] = origin.x;
+        scene.temporalOrigin[1] = origin.y;
+        scene.temporalOrigin[2] = origin.z;
+        scene.gtaoRadius = settings.gtaoRadius;
+        scene.contactShadowDistance = settings.contactShadowDistance;
+        scene.shadowLightAngularRadius = settings.shadowLightAngularRadius;
+        scene.hierarchicalReflections = settings.hierarchicalReflections;
+        Copy4(scene.postEffects, {settings.bloomIntensity, settings.bloomThreshold,
+                                  settings.depthOfFieldRadius, settings.focusDistance});
+        scene.autoExposure = settings.autoExposure ? 1.f : 0.f;
+        scene.physicallyBasedBloom = settings.physicallyBasedBloom;
+        const auto& meter = settings.metering;
+        Copy4(scene.meterRange,
+              {meter.lowPercentile, meter.highPercentile, meter.minEV, meter.maxEV});
+        Copy4(scene.meterResponse, {meter.brightenSpeed, meter.darkenSpeed, meter.compensationEV,
+                                    settings.physicalCamera.autofocusSpeed});
+        scene.bloomRadius = settings.bloomRadius;
+        scene.bloomScatter = settings.bloomScatter;
+        const auto& grade = settings.colorGrade;
+        Copy4(scene.gradeControls, {grade.saturation, grade.vibrance, grade.contrast,
+                                    float(grade != SceneColorGrade{})});
+        std::copy_n(grade.lift.begin(), 3, scene.gradeLift);
+        std::copy_n(grade.gamma.begin(), 3, scene.gradeGamma);
+        std::copy_n(grade.gain.begin(), 3, scene.gradeGain);
+        std::copy_n(grade.shadows.begin(), 3, scene.gradeShadows);
+        std::copy_n(grade.midtones.begin(), 3, scene.gradeMids);
+        std::copy_n(grade.highlights.begin(), 3, scene.gradeHighs);
+        // CIE daylight chromaticity mapped to linear Rec.709; the 6500 K response is unity.
+        const auto white = [](double kelvin) {
+            const double k = 1000. / kelvin;
+            const double x =
+                kelvin < 4000   ? -.2661239 * k * k * k - .234358 * k * k + .8776956 * k + .17991
+                : kelvin < 7000 ? -4.607 * k * k * k + 2.9678 * k * k + .09911 * k + .244063
+                                : -2.0064 * k * k * k + 1.9018 * k * k + .24748 * k + .23704;
+            const double y = kelvin < 4000 ? -.9549476 * x * x * x - 1.37418593 * x * x +
+                                                 2.09137015 * x - .16748867
+                                           : -3 * x * x + 2.87 * x - .275;
+            const double X = x / y, Z = (1 - x - y) / y;
+            return Vec3{3.2406 * X - 1.5372 - .4986 * Z, -.9689 * X + 1.8758 + .0415 * Z,
+                        .0557 * X - .204 + 1.057 * Z};
+        };
+        const Vec3 reference = white(6500), illuminant = white(grade.temperatureK);
+        scene.gradeLift[3] = float(reference.x / std::max(.1, illuminant.x));
+        scene.gradeGamma[3] =
+            float(reference.y / std::max(.1, illuminant.y) * std::exp2(-grade.tint));
+        scene.gradeGain[3] = float(reference.z / std::max(.1, illuminant.z));
+        scene.localExposure = settings.localExposure;
+        scene.apertureBlades = settings.apertureBlades;
+        scene.gradingStrength = settings.colorGradingStrength;
+        scene.postDebugView = static_cast<uint32_t>(settings.postDebugView);
+        scene.luminanceScale = settings.physicalCamera.luminanceScale;
+        scene.gradeMix = settings.colorGradingMix;
+        scene.bloomFirefly = settings.bloomFireflySuppression;
+        gradingError_.clear();
+        scene.gradingTextureB =
+            GradingTexture(*lib, settings.secondaryColorGradingLut,
+                           settings.colorGradingStrength > 0 && settings.colorGradingMix > 0);
+        scene.gradingTexture =
+            GradingTexture(*lib, settings.colorGradingLut, settings.colorGradingStrength > 0);
+        Copy4(scene.skyLighting,
+              {settings.dynamicAtmosphere && settings.dynamicSkyLighting ? 1.f : 0.f,
+               settings.cloudShadowStrength, std::exp2(settings.textureLodBias), 0.f});
+        const float solar = settings.atmosphereSolarIrradiance;
+        Copy4(scene.solarSource, {solar, solar, solar, solar > 0.f ? 1.f : 0.f});
+        Copy4(scene.atmosphere,
+              {settings.dynamicAtmosphere ? 1.f : 0.f, settings.aerosolDensity,
+               settings.cloudCoverage, float(std::clamp(origin.y, -1000., 100000.))});
+        Copy4(scene.wind, {float(settings.windVelocity.x), float(settings.windVelocity.y),
+                           float(std::remainder(settings.weatherTime, 4096.)), 0});
+        // The wind waves repeat after 256 m. Cloud noise repeats after 262144 m.
+        const auto cloudOrigin = [&](double coordinate, double speed) {
+            constexpr double period = 262144.;
+            const double offset =
+                std::abs(speed) < 1e-12
+                    ? 0.
+                    : std::remainder(settings.weatherTime, period / std::abs(speed)) * speed;
+            return float(std::remainder(std::remainder(coordinate, period) - offset, period));
+        };
+        Copy4(scene.weatherOrigin,
+              {float(std::remainder(origin.x, 256.)), float(std::remainder(origin.z, 256.)),
+               cloudOrigin(origin.x, settings.windVelocity.x),
+               cloudOrigin(origin.z, settings.windVelocity.y)});
+        for (size_t i = 0; i < settings.foliageInteractions.size(); ++i) {
+            const auto& area = settings.foliageInteractions[i];
+            const double x = area.center.x - origin.x, z = area.center.y - origin.z;
+            if (area.radius > 0 && std::abs(x) < 100000 && std::abs(z) < 100000)
+                Copy4(scene.foliageContacts[i],
+                      {float(x) + scene.weatherOrigin[0], float(z) + scene.weatherOrigin[1],
+                       area.radius, area.strength});
         }
-        const Mat4 relative = Mat4::Translate(origin * -1.0);
-        for (size_t index = 0; index < draws_.size(); ++index) {
-            CopyMatrix(draws_[index].model, relative * models_[index].current);
-            if (draws_[index].hasPrevious)
-                CopyMatrix(draws_[index].previousModel, relative * models_[index].previous);
-        }
+        for (size_t index = 0; index < draws_.size(); ++index)
+            CopyMatrix(draws_[index].model, Mat4::Translate(origin * -1.0) * models_[index]);
         Copy4(scene.camera, {0, 0, 0, exposure});
         Copy4(scene.environment,
               {static_cast<float>(settings.environmentColor.x),
@@ -766,15 +892,12 @@ public:
         scene.options[1] = settings.imageBasedLighting && active ? 1.f : 0.f;
         scene.options[2] =
             (settings.toneMapping ? 1.f : 0.f) + (settings.screenSpaceAntialiasing ? 2.f : 0.f);
-        scene.options[3] = settings.showSkybox && active ? 1.f : 0.f;
-        scene.bloomOptions[0] = settings.bloom.enabled ? 1.f : 0.f;
-        scene.bloomOptions[1] = settings.bloom.intensity;
-        scene.bloomOptions[2] = settings.bloom.threshold;
-        scene.bloomOptions[3] = settings.bloom.multiscale ? 1.f : 0.f;
-        scene.colorGrading[0] = settings.colorGrading.saturation - 1.f;
-        scene.colorGrading[1] = settings.colorGrading.contrast - 1.f;
-        scene.colorGrading[2] = settings.colorGrading.temperature;
-        scene.colorGrading[3] = settings.colorGrading.vignette;
+        scene.options[3] = (settings.dynamicAtmosphere || (settings.showSkybox && active)) &&
+                                   (settings.postDebugView < PostDebugView::TextureMip ||
+                                    settings.postDebugView == PostDebugView::CloudDensity ||
+                                    settings.postDebugView == PostDebugView::VolumetricFog)
+                               ? 1.f
+                               : 0.f;
         const auto& view = camera.GetViewMatrix().elements;
         const auto& projection = camera.GetProjectionMatrix().elements;
         for (int i = 0; i < 3; ++i) {
@@ -784,10 +907,33 @@ public:
         }
         scene.right[3] = static_cast<float>(projection[10]);
         scene.up[3] = static_cast<float>(projection[14]);
+        const auto& lens = settings.physicalCamera;
+        if (lens.exposure) {
+            // Saturation-based exposure: Lmax = 1.2 * 2^EV100 in cd/m².
+            const double sensitivity = lens.iso / 100.0;
+            scene.physicalExposureGain =
+                static_cast<float>(lens.luminanceScale * sensitivity * lens.shutterSeconds /
+                                   (1.2 * lens.fNumber * lens.fNumber));
+            scene.camera[3] *= scene.physicalExposureGain;
+        }
+        if (lens.depthOfField) {
+            const double sensor = lens.sensorHeightMm / 1000.0;
+            const double focal = 0.5 * sensor * std::abs(projection[5]);
+            // A real lens cannot focus inside its focal length. Stop just outside that limit.
+            const double focus = std::max(double(settings.focusDistance), focal + .0001);
+            scene.postEffects[3] = static_cast<float>(focus);
+            scene.focalMetres = static_cast<float>(focal);
+            scene.physicalCocFraction =
+                static_cast<float>(focal * focal / (2.0 * lens.fNumber * (focus - focal) * sensor));
+        }
         scene.forward[3] = coastalWater ? coastalWater->breakerHeight : 0.f;
-        scene.shoreRunup = coastalWater ? coastalWater->shoreRunup : 0.f;
         if (settings.shadows) {
-            CopyMatrix(scene.shadowMatrix, SceneShadowProjection(camera, settings));
+            if (settings.cascadedShadows) {
+                const auto fit = FitShadowCascades(camera, settings);
+                CopyMatrix(scene.shadowMatrix, fit.projection);
+                std::memcpy(scene.shadowCascades, fit.crops.data(), sizeof scene.shadowCascades);
+            } else
+                CopyMatrix(scene.shadowMatrix, SceneShadowProjection(camera, settings));
             scene.shadowOptions[0] = 1;
             scene.shadowOptions[1] = 1.f / settings.shadowResolution;
             scene.shadowOptions[2] = settings.shadowDepthBias;
@@ -819,24 +965,24 @@ public:
               {fog.maxDistance, fog.heightFalloff,
                static_cast<float>(std::clamp(origin.y - fog.baseHeight, -1e6, 1e6)),
                fog.anisotropy});
-        scene.rayTracedFog = fog.rayTracedShadows;
-        const double farCorner = fog.maxDistance * std::hypot(1., 1. / projection[0], 1. / projection[5]);
-        for (const auto& volume : fogVolumes) {
-            const auto center = volume.center - origin;
-            const auto radius = std::max({volume.radii.x, volume.radii.y, volume.radii.z});
-            const auto depth = center.Dot({scene.forward[0], scene.forward[1], scene.forward[2]});
-            if (depth + radius <= 0 || depth - radius >= fog.maxDistance ||
-                center.Dot(center) > (radius + farCorner) * (radius + farCorner))
-                continue;
-            const auto index = scene.fogVolumeCount++;
-            Copy4(scene.fogVolumes[index], {float(center.x), float(center.y), float(center.z),
-                                            volume.peakExtinction});
-            Copy4(scene.fogInverseRadii[index], {float(1. / volume.radii.x), float(1. / volume.radii.y),
-                                                 float(1. / volume.radii.z), 0});
-            Copy4(scene.fogVolumeAlbedo[index], {float(volume.scatteringAlbedo.x),
-                                                 float(volume.scatteringAlbedo.y),
-                                                 float(volume.scatteringAlbedo.z), 0});
+        Copy4(scene.fogMedia, {fog.densityVariation, fog.multipleScattering, fog.historyWeight,
+                               static_cast<float>(fog.volumes.size())});
+        for (size_t i = 0; i < fog.volumes.size() && i < 8; ++i) {
+            const auto& v = fog.volumes[i];
+            Copy4(scene.fogLocal[i], {static_cast<float>(v.center[0] - origin.x),
+                                      static_cast<float>(v.center[1] - origin.y),
+                                      static_cast<float>(v.center[2] - origin.z), v.density});
+            Copy4(scene.fogLocalInverseRadii[i],
+                  {static_cast<float>(1. / (v.radius * v.axisScale.x)),
+                   static_cast<float>(1. / (v.radius * v.axisScale.y)),
+                   static_cast<float>(1. / (v.radius * v.axisScale.z)), 0});
+            const auto albedo =
+                v.albedo.value_or(std::array{fog.color.x, fog.color.y, fog.color.z});
+            Copy4(scene.fogLocalAlbedo[i],
+                  {static_cast<float>(albedo[0]), static_cast<float>(albedo[1]),
+                   static_cast<float>(albedo[2]), 0});
         }
+        scene.rayTracedFog = fog.rayTracedShadows;
         scene.virtualShadows = settings.shadows && settings.virtualShadows;
         const auto& cascades = settings.radianceCascades;
         scene.cascadeOptions[0] = cascades.strength;
@@ -863,7 +1009,7 @@ public:
         if (drawn < draws_.size())
             error = "3D object budget reached; excess objects skipped";
         for (const auto& environmentError :
-             {environment_.error,
+             {gradingError_, environment_.error,
               water.environmentPath.empty() ? std::string{} : waterEnvironment_.error})
             if (!environmentError.empty())
                 error += (error.empty() ? "" : "; ") + environmentError;
@@ -880,6 +1026,79 @@ private:
         const LuxForgeEnvironmentImage images[4] = {ToForge(data.sky), ToForge(data.diffuse),
                                                     ToForge(data.specular), ToForge(data.brdf)};
         return lib.api->createEnvironment(lib.device, images);
+    }
+
+    struct GradingEntry {
+        std::string path, error;
+        uint32_t handle = 0;
+        uint64_t usedFrame = 0;
+        std::filesystem::file_time_type stamp{};
+        std::chrono::steady_clock::time_point nextCheck{};
+    };
+
+    uint32_t GradingTexture(ForgeLibrary& lib, const std::string& path, bool enabled) {
+        constexpr uint64_t idleFrames = 600;
+        constexpr size_t maxEntries = 32; // Two LUTs per scene pass, up to sixteen views.
+        const uint64_t frame = lib.api->framesPresented(lib.device);
+        if (frame - lastGradingSweep_ >= 60) {
+            std::erase_if(gradingCache_, [&](const GradingEntry& item) {
+                if (frame - item.usedFrame < idleFrames)
+                    return false;
+                lib.api->destroyTexture(lib.device, item.handle);
+                return true;
+            });
+            lastGradingSweep_ = frame;
+        }
+        if (path.empty() || !enabled)
+            return 0;
+        auto it = std::find_if(gradingCache_.begin(), gradingCache_.end(),
+                               [&](const GradingEntry& entry) { return entry.path == path; });
+        if (it == gradingCache_.end()) {
+            if (gradingCache_.size() >= maxEntries) {
+                it = std::min_element(gradingCache_.begin(), gradingCache_.end(),
+                                      [](const GradingEntry& a, const GradingEntry& b) {
+                                          return a.usedFrame < b.usedFrame;
+                                      });
+                // The bridge defers deletion until all submitted references complete.
+                lib.api->destroyTexture(lib.device, it->handle);
+                *it = {};
+            } else {
+                gradingCache_.emplace_back();
+                it = std::prev(gradingCache_.end());
+            }
+            it->path = path;
+        }
+        auto& grade = *it;
+        grade.usedFrame = frame;
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= grade.nextCheck) {
+            grade.nextCheck = now + std::chrono::seconds(1);
+            const auto file = std::filesystem::u8path(path);
+            std::error_code ec;
+            const auto stamp = std::filesystem::last_write_time(file, ec);
+            if (!grade.handle || grade.stamp != stamp || !grade.error.empty()) {
+                uint32_t size = 0;
+                std::vector<uint8_t> pixels;
+                grade.error.clear();
+                if (ReadColorGradingCube(file, size, pixels, grade.error)) {
+                    const void* image = pixels.data();
+                    const auto replacement =
+                        lib.api->createTexture(lib.device, size * size, size, &image, 0, 0, 1);
+                    if (replacement) {
+                        lib.api->destroyTexture(lib.device, grade.handle);
+                        grade.handle = replacement;
+                    } else {
+                        grade.error = "Color grading LUT upload failed";
+                    }
+                }
+                grade.stamp = stamp;
+                if (!grade.error.empty())
+                    grade.error += " (" + path + ")";
+            }
+        }
+        if (!grade.error.empty())
+            gradingError_ = grade.error;
+        return grade.handle;
     }
 
     void PollEnvironment(ForgeLibrary& lib, SceneEnvironment& state, const std::string& path,
@@ -908,7 +1127,6 @@ private:
                         state.handle = uploaded;
                         state.activePath = path;
                         state.activeRevision = revision;
-                        state.activeFaceSize = faceSize;
                         state.preparationMs = prepared->preparationMs;
                         state.error.clear();
                     } else
@@ -953,7 +1171,7 @@ private:
             const auto& d = draws_[index];
             if (d.shadowOnly)
                 continue;
-            const Mat4 model = relative * models_[index].current;
+            const Mat4 model = relative * models_[index];
             const Vec4 albedo(d.albedo[0] * exposure, d.albedo[1] * exposure,
                               d.albedo[2] * exposure, d.albedo[3]);
             if (!backend_->DrawIndexed(d.vertexBuffer, d.indexBuffer, d.indexCount, viewProjection,
@@ -967,14 +1185,11 @@ private:
     std::weak_ptr<ForgeLibrary> library_;
     const uint64 temporalView_ = nextTemporalView.fetch_add(1, std::memory_order_relaxed);
     std::vector<LuxForgeSceneDraw> draws_;
-
-    struct DrawTransforms {
-        Mat4 current;
-        Mat4 previous;
-    };
-
-    std::vector<DrawTransforms> models_;
+    std::vector<Mat4> models_;
     uint32_t neutral_ = 0;
+    std::vector<GradingEntry> gradingCache_;
+    uint64_t lastGradingSweep_ = 0;
+    std::string gradingError_;
     SceneEnvironment environment_;
     SceneEnvironment waterEnvironment_;
     bool waterEnvironmentRequested_ = false;

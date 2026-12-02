@@ -392,7 +392,8 @@ private:
         settings_.rayTracing.shadows = rt && options_.sunRt;
         settings_.temporalAntialiasing = options_.taa;
         settings_.screenSpaceAntialiasing = !options_.taa;
-        settings_.bloom = {options_.post, .29f, .72f, true};
+        settings_.bloomIntensity = options_.post ? .29f : 0.f;
+        settings_.bloomThreshold = .72f;
         const bool localShadow = rt && options_.localShadow;
         const std::array lights{
             PointLight{{24.75, 4.90, 30.82}, {1, .79, .59}, 7.8f, 12.f, localShadow},
@@ -531,7 +532,7 @@ private:
         std::cout << "scene_ready=1 ray_traced_passes=" << stats.rayTracedPasses
                   << " temporal_resolve_passes=" << stats.temporalResolvePasses
                   << " temporal_history_passes=" << stats.temporalHistoryPasses
-                  << " temporal_motion_draws=" << stats.temporalMotionDraws
+                  << " temporal_motion_draws=" << stats.objectMotionDraws
                   << " volumetric_fog_passes=" << stats.volumetricFogPasses
                   << " water_reflection_passes=" << stats.waterReflectionPasses
                   << " water_rt=" << settings_.rayTracing.waterReflections
@@ -543,7 +544,8 @@ private:
                   << " water_temporal=" << settings_.waterReflection.temporalAntialiasing
                   << " water_temporal_resolve_passes=" << stats.waterTemporalResolvePasses
                   << " water_temporal_history_passes=" << stats.waterTemporalHistoryPasses
-                  << " gpu_fft=" << gpuWater_ << " multiscale_bloom=" << settings_.bloom.enabled
+                  << " gpu_fft=" << gpuWater_
+                  << " multiscale_bloom=" << (settings_.bloomIntensity > 0)
                   << " validation_errors=" << GetGpuDevice().GetCounters().validationErrors
                   << " gpu_ms=" << stats.gpuTimeMs
                   << (options_.display2 ? " verified_display=DISPLAY2" : "") << std::endl;
@@ -601,16 +603,15 @@ int Run(int argc, char* argv[]) {
     for (int i = 1; i < argc; ++i) {
         const std::string_view argument(argv[i]);
         if (argument == "--help") {
-            std::cout
-                << "SampleHangangView [--display2] [--fullscreen] [--size WIDTHxHEIGHT]\n"
-                   "  [--capture FILE.ppm | --capture-sequence DIR [--sequence-frames N] "
-                   "[--sequence-freeze-scene]\n"
-                   "   | --smoke-test | --benchmark-frames N [--benchmark-pan | "
-                   "--benchmark-fast-pan]]\n"
-                   "  [--rt-off] [--water-rt-off] [--reflection-rt-on | --reflection-rt-off] "
-                   "[--refraction-rt-off] "
-                   "[--sun-rt-off]\n  [--local-shadow-off] [--water-filter-off] "
-                   "[--water-temporal-off] [--taa-off] [--post-off]\n";
+            std::cout << "SampleHangangView [--display2] [--fullscreen] [--size WIDTHxHEIGHT]\n"
+                         "  [--capture FILE.ppm | --capture-sequence DIR [--sequence-frames N] "
+                         "[--sequence-freeze-scene]\n"
+                         "   | --smoke-test | --benchmark-frames N [--benchmark-pan | "
+                         "--benchmark-fast-pan]]\n"
+                         "  [--rt-off] [--water-rt-off] [--reflection-rt-on | --reflection-rt-off] "
+                         "[--refraction-rt-off] "
+                         "[--sun-rt-off]\n  [--local-shadow-off] [--water-filter-off] "
+                         "[--water-temporal-off] [--taa-off] [--post-off]\n";
             return 0;
         }
         if (argument == "--display2")

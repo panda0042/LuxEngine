@@ -51,11 +51,11 @@ Vec4 Shade(Vec4 c, double k) {
 
 // 놀이 구역: 평평하게 다지는 곳
 double PlayMask(double x, double z) {
-    return std::max({BoxMask(x, z, -48, 48, -40, 46, 14),          // 연병장·생활관
-                     BoxMask(x, z, -72, -40, -116, 44, 10),        // 유격장
-                     BoxMask(x, z, 26, 66, -150, -10, 10),         // 사격장
-                     BoxMask(x, z, 70, 108, -60, -8, 10),          // 투척장
-                     BoxMask(x, z, -48, 108, -12, 52, 10)});       // 길
+    return std::max({BoxMask(x, z, -48, 48, -40, 46, 14),    // 연병장·생활관
+                     BoxMask(x, z, -72, -40, -116, 44, 10),  // 유격장
+                     BoxMask(x, z, 26, 66, -150, -10, 10),   // 사격장
+                     BoxMask(x, z, 70, 108, -60, -8, 10),    // 투척장
+                     BoxMask(x, z, -48, 108, -12, 52, 10)}); // 길
 }
 } // namespace
 
@@ -226,28 +226,34 @@ MeshData Patch(double x0, double x1, double z0, double z1, double cell, double l
 
 MeshData ParadeGround() {
     // 해병대 연병장: 다진 모래 마당. 대열 자리는 발자국으로 흙(층)이 드러난다
-    return Patch(-36, 36, -30, 30, 1.5, .035, 4, [](double x, double z) {
-        const double feet = BoxMask(x, z, -9, 9, Layout::Formation.z - 4, Layout::Formation.z + 5, 3);
-        return .15 + .45 * feet * Fbm(x * .4, z * .4) + .3 * Fbm(x * .05, z * .05);
-    }, {1, 1, 1, 1});
+    return Patch(-36, 36, -30, 30, 1.5, .035, 4,
+                 [](double x, double z) {
+                     const double feet =
+                         BoxMask(x, z, -9, 9, Layout::Formation.z - 4, Layout::Formation.z + 5, 3);
+                     return .15 + .45 * feet * Fbm(x * .4, z * .4) + .3 * Fbm(x * .05, z * .05);
+                 },
+                 {1, 1, 1, 1});
 }
 
 MeshData CourseTrack() {
     const double z1 = Layout::CourseStart.z + 6, z0 = Layout::CourseStart.z - CourseLength - 8;
     const double x0 = LaneX(1) - 2.6, x1 = LaneX(3) + 2.6;
     const auto& wire = CourseLayout()[2];
-    return Patch(x0, x1, z0, z1, 1, .03, 3.5, [&](double x, double z) {
-        const double s = Layout::CourseStart.z - z;
-        // 철조망 아래와 출발선 근처는 진흙, 나머지는 바퀴자국처럼 군데군데
-        const double pit = Smooth(wire.start - 3, wire.start, s) *
-                           (1 - Smooth(wire.start + wire.length, wire.start + wire.length + 3, s));
-        return std::max(pit, .55 * Smooth(.62, .8, Fbm(x * .3, z * .12)));
-    }, {.95f, .92f, .88f, 1});
+    return Patch(x0, x1, z0, z1, 1, .03, 3.5,
+                 [&](double x, double z) {
+                     const double s = Layout::CourseStart.z - z;
+                     // 철조망 아래와 출발선 근처는 진흙, 나머지는 바퀴자국처럼 군데군데
+                     const double pit =
+                         Smooth(wire.start - 3, wire.start, s) *
+                         (1 - Smooth(wire.start + wire.length, wire.start + wire.length + 3, s));
+                     return std::max(pit, .55 * Smooth(.62, .8, Fbm(x * .3, z * .12)));
+                 },
+                 {.95f, .92f, .88f, 1});
 }
 
 // ================================================================ 건물
-MeshData Barracks(Vec3 c, double L, double D, double H, int floors, MeshData& roof,
-                  MeshData& glass, MeshData& trim) {
+MeshData Barracks(Vec3 c, double L, double D, double H, int floors, MeshData& roof, MeshData& glass,
+                  MeshData& trim) {
     MeshData walls;
     const Vec4 wall{.93f, .9f, .82f, 1}, base{.55f, .53f, .5f, 1}, white{.92f, .92f, .9f, 1};
     const double y0 = TerrainHeight(c.x, c.z) - .3;
@@ -295,10 +301,8 @@ MeshData Barracks(Vec3 c, double L, double D, double H, int floors, MeshData& ro
               uv(xa, 0), uv(xb, 0), uv(xb, slope), uv(xa, slope));
     roof.Quad({xb, top, za}, {xa, top, za}, {xa, top + ridge, c.z}, {xb, top + ridge, c.z}, r,
               uv(xb, 0), uv(xa, 0), uv(xa, slope), uv(xb, slope));
-    roof.Quad({xa, top - .25, zb}, {xb, top - .25, zb}, {xb, top, zb}, {xa, top, zb},
-              Shade(r, .6));
-    roof.Quad({xb, top - .25, za}, {xa, top - .25, za}, {xa, top, za}, {xb, top, za},
-              Shade(r, .6));
+    roof.Quad({xa, top - .25, zb}, {xb, top - .25, zb}, {xb, top, zb}, {xa, top, zb}, Shade(r, .6));
+    roof.Quad({xb, top - .25, za}, {xa, top - .25, za}, {xa, top, za}, {xb, top, za}, Shade(r, .6));
     // 박공 벽(삼각형을 납작한 사각형으로)
     for (const double side : {-1., 1.}) {
         const double x = c.x + side * L / 2;
@@ -492,8 +496,7 @@ std::vector<Scatter> Crates() {
                        .1 * i,
                        1});
     for (int i = 0; i < 3; ++i)
-        out.push_back(
-            {{t.x + 8 + i * .95, TerrainHeight(t.x + 8, t.z + 4), t.z + 4}, .05 * i, 1});
+        out.push_back({{t.x + 8 + i * .95, TerrainHeight(t.x + 8, t.z + 4), t.z + 4}, .05 * i, 1});
     return out;
 }
 } // namespace BootCamp

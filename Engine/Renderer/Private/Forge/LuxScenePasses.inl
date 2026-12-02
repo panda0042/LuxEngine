@@ -24,13 +24,14 @@ void DrawShadowPass(const ScenePass& pass, uint32_t entry, const VirtualShadowPl
     Transition(cmd, device->shadow, RESOURCE_STATE_DEPTH_WRITE);
     BindRenderTargetsDesc bind = {};
     bind.mDepthStencil.pDepthStencil = device->shadow.target;
-    bind.mDepthStencil.mLoadAction = LOAD_ACTION_CLEAR;
+    bind.mDepthStencil.mLoadAction = shadowPlan.preserve ? LOAD_ACTION_LOAD : LOAD_ACTION_CLEAR;
     bind.mDepthStencil.mStoreAction = STORE_ACTION_STORE;
     bind.mDepthStencil.mLoadActionStencil = LOAD_ACTION_DONTCARE;
     bind.mDepthStencil.mStoreActionStencil = STORE_ACTION_DONTCARE;
     cmdBindRenderTargets(cmd, &bind);
     DrawVirtualShadowPages(device, cmd, pass.draws.meshes, pass.firstDraw, entry, shadowPlan);
     device->frameStats.virtualShadowPages += shadowPlan.count;
+    device->frameStats.reusedShadowPages += shadowPlan.reused;
     device->frameStats.requestedShadowPages += shadowPlan.requestedPages;
     cmdBindRenderTargets(cmd, nullptr);
     Transition(cmd, device->shadow, RESOURCE_STATE_SHADER_RESOURCE);
@@ -39,22 +40,23 @@ void DrawShadowPass(const ScenePass& pass, uint32_t entry, const VirtualShadowPl
     device->shadow.lastUsedFrame = pass.frame;
 }
 
-void DrawHdrPass(const ScenePass& pass, uint32_t entry, bool showSkybox, size_t end,
-                 bool rayTracing) {
+void DrawHdrPass(const ScenePass& pass, uint32_t entry, bool showSkybox, bool water,
+                 bool rayTracing, LuxForgeDevice::SceneTarget& color,
+                 LuxForgeDevice::SceneTarget& depth) {
     auto* device = pass.device;
     auto* cmd = pass.command;
     // HDR pass. Alpha 0 marks pixels no 3D geometry touched; the tone pass skips them.
-    Transition(cmd, device->hdr, RESOURCE_STATE_RENDER_TARGET);
-    Transition(cmd, device->sceneDepth, RESOURCE_STATE_DEPTH_WRITE);
+    Transition(cmd, color, RESOURCE_STATE_RENDER_TARGET);
+    Transition(cmd, depth, RESOURCE_STATE_DEPTH_WRITE);
     {
         BindRenderTargetsDesc bind = {};
         bind.mRenderTargetCount = 1;
-        bind.mRenderTargets[0].pRenderTarget = device->hdr.target;
+        bind.mRenderTargets[0].pRenderTarget = color.target;
         bind.mRenderTargets[0].mLoadAction = LOAD_ACTION_CLEAR;
         bind.mRenderTargets[0].mStoreAction = STORE_ACTION_STORE;
         bind.mRenderTargets[0].mClearValue = {{0.0f, 0.0f, 0.0f, 0.0f}};
         bind.mRenderTargets[0].mOverrideClearValue = 1;
-        bind.mDepthStencil.pDepthStencil = device->sceneDepth.target;
+        bind.mDepthStencil.pDepthStencil = depth.target;
         bind.mDepthStencil.mLoadAction = LOAD_ACTION_CLEAR;
         bind.mDepthStencil.mStoreAction = STORE_ACTION_STORE;
         bind.mDepthStencil.mLoadActionStencil = LOAD_ACTION_DONTCARE;
@@ -64,14 +66,18 @@ void DrawHdrPass(const ScenePass& pass, uint32_t entry, bool showSkybox, size_t 
     SetSceneViewport(device, cmd);
     if (showSkybox) {
         BindPipeline(device, cmd, device->pipelineSky);
+        BindDescriptors(device, cmd,
+                        device->frameSlot * LuxForgeDevice::kMaxLightBlocks + device->currentLight,
+                        device->lightSet);
         BindDescriptors(device, cmd, entry, device->sceneSet);
         cmdDraw(cmd, 3, 0);
         ++device->frameStats.drawCalls;
     }
+    const size_t end = water ? pass.draws.opaqueEnd : pass.draws.colorEnd;
     DrawColorMeshes(device, cmd, pass.draws.meshes, pass.firstDraw, 0, end, entry, rayTracing);
     cmdBindRenderTargets(cmd, nullptr);
-    Transition(cmd, device->hdr, RESOURCE_STATE_SHADER_RESOURCE);
-    device->hdr.lastUsedFrame = device->sceneDepth.lastUsedFrame = pass.frame;
+    Transition(cmd, color, RESOURCE_STATE_SHADER_RESOURCE);
+    color.lastUsedFrame = depth.lastUsedFrame = pass.frame;
 }
 
 void DrawWaterPass(const ScenePass& pass, uint32_t entry, bool waterRayTracing, bool rayTracing,
@@ -146,33 +152,6 @@ void DrawWaterPass(const ScenePass& pass, uint32_t entry, bool waterRayTracing, 
     device->waterHdr.lastUsedFrame = device->waterDepth.lastUsedFrame = pass.frame;
 }
 
-void DrawMotionPass(const ScenePass& pass, uint32_t entry) {
-    auto* device = pass.device;
-    auto* cmd = pass.command;
-    auto& motion = device->temporal.motion;
-    Transition(cmd, motion, RESOURCE_STATE_RENDER_TARGET);
-    BindRenderTargetsDesc bind = {};
-    bind.mRenderTargetCount = 1;
-    bind.mRenderTargets[0].pRenderTarget = motion.target;
-    bind.mRenderTargets[0].mLoadAction = LOAD_ACTION_CLEAR;
-    bind.mRenderTargets[0].mStoreAction = STORE_ACTION_STORE;
-    bind.mDepthStencil.pDepthStencil = device->sceneDepth.target;
-    bind.mDepthStencil.mLoadAction = LOAD_ACTION_LOAD;
-    bind.mDepthStencil.mStoreAction = STORE_ACTION_STORE;
-    bind.mDepthStencil.mLoadActionStencil = LOAD_ACTION_DONTCARE;
-    bind.mDepthStencil.mStoreActionStencil = STORE_ACTION_DONTCARE;
-    cmdBindRenderTargets(cmd, &bind);
-    SetSceneViewport(device, cmd);
-    auto* pipeline = MotionPipeline(device, *pass.draws.meshes.front().draw);
-    BindPipeline(device, cmd, pipeline);
-    BindDescriptors(device, cmd, entry, device->sceneSet);
-    DrawSceneMeshes(device, cmd, pass.draws.meshes, pass.firstDraw, 0, pass.draws.opaqueEnd,
-                    pipeline, entry, nullptr, false, LUX_VIRTUAL_SHADOW_ALL_PAGES, true);
-    cmdBindRenderTargets(cmd, nullptr);
-    Transition(cmd, motion, RESOURCE_STATE_SHADER_RESOURCE);
-    motion.lastUsedFrame = pass.frame;
-}
-
 void DrawResolvedOverlays(const ScenePass& pass, uint32_t entry,
                           LuxForgeDevice::SceneTarget& currentDepth,
                           LuxForgeDevice::SceneTarget& composite, bool rayTracing) {
@@ -195,7 +174,6 @@ void DrawResolvedOverlays(const ScenePass& pass, uint32_t entry,
                     pass.draws.colorEnd, entry, rayTracing);
     cmdBindRenderTargets(cmd, nullptr);
     Transition(cmd, composite, RESOURCE_STATE_SHADER_RESOURCE);
-    composite.lastUsedFrame = pass.frame;
 }
 
 void DrawTonePass(const ScenePass& pass, uint32_t entry) {

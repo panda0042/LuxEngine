@@ -38,11 +38,12 @@
 
 namespace LuxEngine {
 namespace {
-std::atomic<uint32> s_RenderInstanceScope{1};
+std::atomic<uint32> nextRenderInstanceScope{1};
 }
 
 Scene::Scene()
-    : renderInstanceScope_(s_RenderInstanceScope.fetch_add(1, std::memory_order_relaxed)) {}
+    : renderInstanceScope_(nextRenderInstanceScope.fetch_add(1, std::memory_order_relaxed)) {}
+
 Scene::~Scene() = default;
 
 uint64 Scene::GetRenderInstanceId(uint32 id) const {
@@ -616,14 +617,12 @@ void Scene::OnRender3D() {
         if (Finite(meshComp.material.albedoColor) && Finite(meshComp.material.metallic) &&
             Finite(meshComp.material.roughness)) {
             auto material = meshComp.material;
-            for (auto* path : {&material.baseColorTexture, &material.normalTexture,
-                               &material.metallicTexture, &material.roughnessTexture,
-                               &material.occlusionTexture, &material.emissiveTexture})
+            material.motionInstance = GetRenderInstanceId(entity.GetId());
+            for (auto* path : MaterialTexturePaths(material))
                 if (!path->empty())
                     *path = ResolveAssetPath(*path);
-            const auto instance = GetRenderInstanceId(entity.GetId());
             if (meshComp.meshPath.empty())
-                Renderer3D::DrawMeshAsset({}, world, material, -1, -1, 0.0, instance);
+                Renderer3D::DrawMesh(world, material);
             else {
                 const auto path = ResolveAssetPath(meshComp.meshPath);
                 if (ModelAsset::IsGltfPath(path)) {
@@ -632,16 +631,16 @@ void Scene::OnRender3D() {
                     if (inserted)
                         model = ModelAsset::Load(path, error);
                     Renderer3D::DrawGltfAsset(path, world, material, meshComp.modelSubmesh, model,
-                                              error, instance);
+                                              error);
                     continue;
                 }
                 const auto* animation = entity.TryGetComponent<ModelAnimationComponent>();
-                Renderer3D::DrawMeshAsset(path, world, material, meshComp.modelSubmesh,
-                                          animation ? animation->clip : -1,
-                                          animation ? animation->time : 0.0, instance,
-                                          animation ? animation->mixedPose.get() : nullptr,
-                                          animation ? animation->poseRevision : 0,
-                                          animation ? animation->mixedPose : nullptr);
+                Renderer3D::DrawMeshAsset(
+                    path, world, material, meshComp.modelSubmesh, animation ? animation->clip : -1,
+                    animation ? animation->time : 0.0, material.motionInstance,
+                    animation ? animation->mixedPose.get() : nullptr,
+                    animation ? animation->poseRevision : 0,
+                    animation ? animation->mixedPose : nullptr);
             }
         }
     }
@@ -1160,13 +1159,44 @@ bool Scene::ValidateForSerialization() {
                 return false;
         }
         if (const auto* mesh = TryGetComponent<MeshRendererComponent>(id)) {
-            for (const auto* path :
-                 {&mesh->material.normalTexture, &mesh->material.metallicTexture,
-                  &mesh->material.roughnessTexture, &mesh->material.occlusionTexture,
-                  &mesh->material.emissiveTexture})
+            for (const auto* path : MaterialTexturePaths(mesh->material))
                 if (path->size() > 4096 || path->find('\0') != std::string::npos ||
                     !IsValidUtf8(*path))
                     return false;
+            if (!Finite(mesh->material.parallaxDepth) || mesh->material.parallaxDepth < 0 ||
+                mesh->material.parallaxDepth > 1 ||
+                (mesh->material.terrainLayer &&
+                 (!Finite(mesh->material.terrainLayer->heightBlend) ||
+                  mesh->material.terrainLayer->heightBlend < 0 ||
+                  mesh->material.terrainLayer->heightBlend > 1)))
+                return false;
+            if ((mesh->material.surface && !mesh->material.surface->IsValid()) ||
+                !(mesh->material.lodTransition >= -1 && mesh->material.lodTransition <= 1))
+                return false;
+            const auto& emission = mesh->material.emissive;
+            if (!Finite(emission) || std::min({emission.x, emission.y, emission.z}) < 0 ||
+                std::max({emission.x, emission.y, emission.z}) > 65504)
+                return false;
+            if (!Finite(mesh->material.wettingResponse) || mesh->material.wettingResponse < 0 ||
+                mesh->material.wettingResponse > 1)
+                return false;
+            if (const auto& w = mesh->material.water) {
+                if (!Finite(w->absorption) ||
+                    std::min({w->absorption.x, w->absorption.y, w->absorption.z}) < 0 ||
+                    std::max({w->absorption.x, w->absorption.y, w->absorption.z}) > 100 ||
+                    !Finite(w->indexOfRefraction) || w->indexOfRefraction <= 1 ||
+                    w->indexOfRefraction > 2.5f || !Finite(w->rippleStrength) ||
+                    w->rippleStrength < 0 || w->rippleStrength > 1)
+                    return false;
+            }
+            const auto& scatter = mesh->material.subsurfaceRadius;
+            if (!Finite(scatter) || std::min({scatter.x, scatter.y, scatter.z}) < 0 ||
+                std::max({scatter.x, scatter.y, scatter.z}) > 1 ||
+                !Finite(mesh->material.subsurfaceThickness) ||
+                mesh->material.subsurfaceThickness < 0 || mesh->material.subsurfaceThickness > 1 ||
+                !Finite(mesh->material.windAmplitude) || mesh->material.windAmplitude < 0 ||
+                mesh->material.windAmplitude > 10)
+                return false;
             if (!Finite(mesh->material.normalScale) || mesh->material.normalScale < 0 ||
                 mesh->material.normalScale > 16 || !Finite(mesh->material.occlusionStrength) ||
                 mesh->material.occlusionStrength < 0 || mesh->material.occlusionStrength > 1 ||
@@ -1182,10 +1212,6 @@ bool Scene::ValidateForSerialization() {
                 mesh->material.baseColorTexture.size() > 4096 ||
                 mesh->material.baseColorTexture.find('\0') != std::string::npos ||
                 !IsValidUtf8(mesh->material.baseColorTexture))
-                return false;
-            const auto& emissive = mesh->material.emissive;
-            if (!Finite(emissive) || std::min({emissive.x, emissive.y, emissive.z}) < 0 ||
-                std::max({emissive.x, emissive.y, emissive.z}) > MaxEmissiveRadiance)
                 return false;
         }
         if (const auto* animation = TryGetComponent<ModelAnimationComponent>(id)) {
@@ -1620,7 +1646,7 @@ void Scene::AdoptLoadedScene(Scene& parsed) {
     referenceIdentities_.swap(parsed.referenceIdentities_);
     entitiesByReferenceIdentity_.swap(parsed.entitiesByReferenceIdentity_);
     nextEntityId_ = parsed.nextEntityId_;
-    renderInstanceScope_ = parsed.renderInstanceScope_;
+    std::swap(renderInstanceScope_, parsed.renderInstanceScope_);
     std::swap(settings_, parsed.settings_);
     ResetPhysicsTiming();
     physics2D_.reset();

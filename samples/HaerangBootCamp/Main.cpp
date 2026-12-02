@@ -116,13 +116,34 @@ TerrainLayer3D Layer(const fs::path& root, const std::string& set) {
 
 // ============================================================== 캐릭터
 enum class Anim {
-    Idle, Walk, Attention, Salute, Run, March, Jump, Climb, Crawl, Prone, Balance, Paddle, Seat,
-    Aim, Shoot, PortRun, Throw, Toss, Cover, Cheer, ParadeRest, Whistle, Count
+    Idle,
+    Walk,
+    Attention,
+    Salute,
+    Run,
+    March,
+    Jump,
+    Climb,
+    Crawl,
+    Prone,
+    Balance,
+    Paddle,
+    Seat,
+    Aim,
+    Shoot,
+    PortRun,
+    Throw,
+    Toss,
+    Cover,
+    Cheer,
+    ParadeRest,
+    Whistle,
+    Count
 };
 constexpr std::array<const char*, size_t(Anim::Count)> AnimNames{
-    "idle",  "walk",   "attention", "salute", "run",   "march", "jump",     "climb",
-    "crawl", "prone",  "balance",   "paddle", "seat",  "aim",   "shoot",    "port_run",
-    "throw", "toss",   "cover",     "cheer",  "parade_rest", "whistle"};
+    "idle",  "walk",  "attention", "salute", "run",         "march",  "jump",  "climb",
+    "crawl", "prone", "balance",   "paddle", "seat",        "aim",    "shoot", "port_run",
+    "throw", "toss",  "cover",     "cheer",  "parade_rest", "whistle"};
 
 class CharacterModel {
 public:
@@ -356,7 +377,8 @@ public:
     }
 
     Vec3 Node(const Mat4& placement, int32 node) const {
-        return placement.TransformPoint(pose_->nodeWorldTransforms.at(size_t(node)).TransformPoint({}));
+        return placement.TransformPoint(
+            pose_->nodeWorldTransforms.at(size_t(node)).TransformPoint({}));
     }
 
     Vec3 GripR(const Mat4& p) const {
@@ -403,10 +425,10 @@ enum class Sprite { SmokeWhite, SmokeBlack, Explosion, Muzzle, Dirt, Spark, Flar
 
 struct Particle {
     Vec3 position, velocity;
-    double age = 0, life = 1, size0 = .2, size1 = .5, rotation = 0, spin = 0, drag = 0,
-           gravity = 0, fadeIn = .05;
+    double age = 0, life = 1, size0 = .2, size1 = .5, rotation = 0, spin = 0, drag = 0, gravity = 0,
+           fadeIn = .05;
     Sprite sprite = Sprite::SmokeWhite;
-    int frame = 0;      // 같은 종류 안의 그림 번호
+    int frame = 0; // 같은 종류 안의 그림 번호
     bool flipbook = false;
     Vec4 color{1, 1, 1, 1};
 };
@@ -429,7 +451,8 @@ public:
         : Application({"미니 해랑이 해병대 훈련소 · LuxEngine",
                        options.capture.empty() ? 1600u : 1280u,
                        options.capture.empty() ? 900u : 720u}),
-          options_(std::move(options)), game_(Automated() ? 1949 : uint32_t(std::random_device{}())) {}
+          options_(std::move(options)),
+          game_(Automated() ? 1949 : uint32_t(std::random_device{}())) {}
 
     int Run() {
         const int result = Application::Run();
@@ -542,14 +565,15 @@ private:
         flagMarineMat_.baseColorTexture = Utf8(root_ / "gen" / "flag_marine.png");
         bermMat_ = Textured(root_, "rocks_ground_02", {.85f, .8f, .72f, 1});
         for (const auto& [sprite, prefix, count] :
-             std::array<std::tuple<Sprite, const char*, int>, 8>{{{Sprite::SmokeWhite, "smoke_white", 4},
-                                                                  {Sprite::SmokeBlack, "smoke_black", 4},
-                                                                  {Sprite::Explosion, "explosion", 9},
-                                                                  {Sprite::Muzzle, "muzzle", 5},
-                                                                  {Sprite::Dirt, "dirt", 3},
-                                                                  {Sprite::Spark, "spark", 7},
-                                                                  {Sprite::Flare, "flare", 1},
-                                                                  {Sprite::Circle, "circle", 1}}}) {
+             std::array<std::tuple<Sprite, const char*, int>, 8>{
+                 {{Sprite::SmokeWhite, "smoke_white", 4},
+                  {Sprite::SmokeBlack, "smoke_black", 4},
+                  {Sprite::Explosion, "explosion", 9},
+                  {Sprite::Muzzle, "muzzle", 5},
+                  {Sprite::Dirt, "dirt", 3},
+                  {Sprite::Spark, "spark", 7},
+                  {Sprite::Flare, "flare", 1},
+                  {Sprite::Circle, "circle", 1}}}) {
             auto& list = sprites_[size_t(sprite)];
             for (int i = 0; i < count; ++i) {
                 const auto path = root_ / "vfx" / std::format("{}_{}.png", prefix, i);
@@ -625,8 +649,9 @@ private:
     void BakeScenery(GpuDevice& gpu) {
         std::vector<Mat4> grass, rocks, bags, tires, stakes;
         for (const auto& g : GrassClumps())
-            grass.push_back(Mat4::Translate(g.position) * Mat4::RotateY(g.yaw) *
-                            Mat4::Scale({g.scale * 1.5, g.scale * (1.3 + .7 * Hash(g.yaw)), g.scale * 1.5}));
+            grass.push_back(
+                Mat4::Translate(g.position) * Mat4::RotateY(g.yaw) *
+                Mat4::Scale({g.scale * 1.5, g.scale * (1.3 + .7 * Hash(g.yaw)), g.scale * 1.5}));
         props_.Bake(gpu, "grass_bermuda_01", grass);
         for (const auto& b : Boulders())
             rocks.push_back(Mat4::Translate(b.position) * Mat4::RotateY(b.yaw) *
@@ -648,7 +673,8 @@ private:
         const auto& t = Layout::ThrowLine;
         for (int row = 0; row < 4; ++row)
             for (int k = 0; k < 20; ++k)
-                bag({t.x - 5.6 + k * .58 + (row % 2) * .29, row * .13, t.z - 1.35}, .03 * std::sin(k * 3.3 + row));
+                bag({t.x - 5.6 + k * .58 + (row % 2) * .29, row * .13, t.z - 1.35},
+                    .03 * std::sin(k * 3.3 + row));
         const Vec3 pit = PitWorld();
         for (int k = 0; k < 26; ++k) {
             const double a = 2 * Pi * k / 26;
@@ -660,8 +686,9 @@ private:
             for (const double row : {15.5, 18.5, 21.5})
                 for (const double dx : {-.75, 0., .75}) {
                     const Vec3 p = CoursePoint(row, lane);
-                    tires.push_back(Mat4::Translate({p.x + dx, TerrainHeight(p.x, p.z) + .02, p.z}) *
-                                    Mat4::RotateY(row + dx) * Mat4::Scale({.9, .9, .9}));
+                    tires.push_back(
+                        Mat4::Translate({p.x + dx, TerrainHeight(p.x, p.z) + .02, p.z}) *
+                        Mat4::RotateY(row + dx) * Mat4::Scale({.9, .9, .9}));
                 }
         props_.Bake(gpu, "tire", tires);
     }
@@ -714,19 +741,31 @@ private:
         int step = int(time_ * 7) % 3;
         for (const auto cue : game_.TakeCues()) {
             switch (cue) {
-            case Cue::Whistle: Sound("whistle.wav", .6f); break;
-            case Cue::Command: Sound("command.wav", .55f); break;
-            case Cue::Good: Sound("good.wav", .5f); break;
-            case Cue::Bad: Sound("bad.wav", .45f); break;
+            case Cue::Whistle:
+                Sound("whistle.wav", .6f);
+                break;
+            case Cue::Command:
+                Sound("command.wav", .55f);
+                break;
+            case Cue::Good:
+                Sound("good.wav", .5f);
+                break;
+            case Cue::Bad:
+                Sound("bad.wav", .45f);
+                break;
             case Cue::Step:
                 Sound(std::format("step_dirt_{}.wav", step++ % 3), .35f);
                 break;
-            case Cue::Jump: Sound("whoosh.wav", .35f); break;
+            case Cue::Jump:
+                Sound("whoosh.wav", .35f);
+                break;
             case Cue::Land:
                 Sound(std::format("step_dirt_{}.wav", step++ % 3), .55f);
                 Dust(PlayerFeet(), .5);
                 break;
-            case Cue::Climb: Sound(std::format("hit_wood_{}.wav", step++ % 3), .4f); break;
+            case Cue::Climb:
+                Sound(std::format("hit_wood_{}.wav", step++ % 3), .4f);
+                break;
             case Cue::Thud:
                 Sound("thud.wav", .7f);
                 shake_ = std::max(shake_, .25);
@@ -736,20 +775,32 @@ private:
                 Sound("crawl.wav", .4f);
                 Mud(PlayerFeet());
                 break;
-            case Cue::Wobble: Sound("creak.wav", .35f); break;
+            case Cue::Wobble:
+                Sound("creak.wav", .35f);
+                break;
             case Cue::Fall:
                 Sound("thud.wav", .7f);
                 shake_ = .4;
                 break;
-            case Cue::RopeGrab: Sound("rope.wav", .45f); break;
-            case Cue::Bell: Sound("bell.wav", .55f); break;
-            case Cue::Beat: Sound("drum.wav", .45f); break;
+            case Cue::RopeGrab:
+                Sound("rope.wav", .45f);
+                break;
+            case Cue::Bell:
+                Sound("bell.wav", .55f);
+                break;
+            case Cue::Beat:
+                Sound("drum.wav", .45f);
+                break;
             case Cue::Stroke:
                 Sound("stroke.wav", .45f);
                 strokeSplash_ = true;
                 break;
-            case Cue::Perfect: Sound("perfect.wav", .4f); break;
-            case Cue::Wave: Sound("wave.wav", .55f); break;
+            case Cue::Perfect:
+                Sound("perfect.wav", .4f);
+                break;
+            case Cue::Wave:
+                Sound("wave.wav", .55f);
+                break;
             case Cue::Broach:
                 Sound("broach.wav", .75f);
                 shake_ = .5;
@@ -759,7 +810,9 @@ private:
                 Sound("surf.wav", .5f);
                 Sound("cheer.wav", .55f);
                 break;
-            case Cue::Shot: Shot(); break;
+            case Cue::Shot:
+                Shot();
+                break;
             case Cue::Hit:
                 Sound(std::format("hit_soft_{}.wav", step++ % 3), .5f);
                 break;
@@ -771,19 +824,39 @@ private:
                 Dust(p, .9);
                 break;
             }
-            case Cue::TargetUp: Sound("target_up.wav", .45f); break;
-            case Cue::Pin: Sound("pin.wav", .55f); break;
-            case Cue::Spoon: Sound("spoon.wav", .45f); break;
-            case Cue::Throw: Sound("whoosh.wav", .5f); break;
-            case Cue::Bounce: Sound("thud.wav", .25f); break;
-            case Cue::Explosion: Explosion(ThrowWorld(game_.GetThrowing().BlastAt())); break;
-            case Cue::Smoke: Sound("smoke.wav", .45f); break;
-            case Cue::Cover: Sound("cover.wav", .55f); break;
+            case Cue::TargetUp:
+                Sound("target_up.wav", .45f);
+                break;
+            case Cue::Pin:
+                Sound("pin.wav", .55f);
+                break;
+            case Cue::Spoon:
+                Sound("spoon.wav", .45f);
+                break;
+            case Cue::Throw:
+                Sound("whoosh.wav", .5f);
+                break;
+            case Cue::Bounce:
+                Sound("thud.wav", .25f);
+                break;
+            case Cue::Explosion:
+                Explosion(ThrowWorld(game_.GetThrowing().BlastAt()));
+                break;
+            case Cue::Smoke:
+                Sound("smoke.wav", .45f);
+                break;
+            case Cue::Cover:
+                Sound("cover.wav", .55f);
+                break;
             case Cue::Cheer:
                 Sound(game_.GetStage() == Stage::Entry ? "shout.wav" : "cheer.wav", .6f);
                 break;
-            case Cue::Fanfare: Sound("fanfare.wav", .5f); break;
-            case Cue::Click: Sound("ui_click.wav", .5f); break;
+            case Cue::Fanfare:
+                Sound("fanfare.wav", .5f);
+                break;
+            case Cue::Click:
+                Sound("ui_click.wav", .5f);
+                break;
             }
         }
     }
@@ -803,7 +876,7 @@ private:
         if (game_.GetStage() == Stage::Title)
             for (int i = 0; i < 6; ++i)
                 if (Input::WasActionPressed(std::format("stage{}", i + 1))) {
-                    constexpr std::array stages{Stage::Entry, Stage::Course, Stage::Boat,
+                    constexpr std::array stages{Stage::Entry, Stage::Course,  Stage::Boat,
                                                 Stage::Range, Stage::Grenade, Stage::Graduation};
                     game_.Begin(stages[size_t(i)]);
                 }
@@ -822,7 +895,8 @@ private:
             const double sense = sightZoom_ > .5 ? .00028 : .0006;
             c.lookX = mx * sense + c.steer * .25 * step;
             c.lookY = -my * sense + (double(Input::IsActionDown("aimup")) -
-                                     double(Input::IsActionDown("aimdown"))) * .12 * step;
+                                     double(Input::IsActionDown("aimdown"))) *
+                                        .12 * step;
             c.steer = 0;
             c.forward = false;
         } else if (game_.GetStage() == Stage::Grenade) {
@@ -863,7 +937,8 @@ private:
         if (s == "beam")
             return game_.Player().GetMode() == Runner::Mode::Beam && game_.Player().S() > 78;
         if (s == "rope")
-            return game_.Player().GetMode() == Runner::Mode::Rope && game_.Player().RopeHeight() > 2;
+            return game_.Player().GetMode() == Runner::Mode::Rope &&
+                   game_.Player().RopeHeight() > 2;
         if (s == "boat")
             return stage == Stage::Boat && t > 14;
         if (s == "range")
@@ -906,13 +981,14 @@ private:
     };
 
     using Clock = std::chrono::steady_clock;
+
     static double Ms(Clock::time_point a, Clock::time_point b) {
         return std::chrono::duration<double, std::milli>(b - a).count();
     }
 
     void BenchmarkStep(double frameMs) {
         constexpr double StageSeconds = 9, Warmup = 1.5;
-        constexpr std::array order{Stage::Title, Stage::Entry, Stage::Course, Stage::Boat,
+        constexpr std::array order{Stage::Title, Stage::Entry,   Stage::Course,    Stage::Boat,
                                    Stage::Range, Stage::Grenade, Stage::Graduation};
         if (bench_.empty() || benchClock_ >= StageSeconds) {
             if (bench_.size() == order.size()) {
@@ -940,7 +1016,8 @@ private:
     void WriteBenchmark() {
         std::ofstream out(options_.benchmark, std::ios::trunc);
         out << "HaerangBootCamp benchmark " << width_ << "x" << height_ << " (vsync off)\n";
-        out << "stage            fps    avg_ms  p99_ms | logic  ocean  anim  fx  submit  hud | draws  pose_eval/s\n";
+        out << "stage            fps    avg_ms  p99_ms | logic  ocean  anim  fx  submit  hud | "
+               "draws  pose_eval/s\n";
         for (auto& b : bench_) {
             if (b.frames.empty())
                 continue;
@@ -952,9 +1029,11 @@ private:
             const double avg = sum / sorted.size();
             const double p99 = sorted[std::min(sorted.size() - 1, size_t(sorted.size() * .99))];
             const double n = std::max(1, b.samples);
-            const uint64 evals = (&b == &bench_.back() ? recruit_.evaluations_
-                                                        : (&b + 1)->evaluations) - b.evaluations;
-            out << std::format("{:<14} {:6.1f} {:8.2f} {:7.2f} | {:5.2f} {:6.2f} {:5.2f} {:4.2f} {:7.2f} {:4.2f} | {:5.0f} {:8.1f}\n",
+            const uint64 evals =
+                (&b == &bench_.back() ? recruit_.evaluations_ : (&b + 1)->evaluations) -
+                b.evaluations;
+            out << std::format("{:<14} {:6.1f} {:8.2f} {:7.2f} | {:5.2f} {:6.2f} {:5.2f} {:4.2f} "
+                               "{:7.2f} {:4.2f} | {:5.0f} {:8.1f}\n",
                                std::string(StageName(b.stage)), 1000 / avg, avg, p99, b.ms[0] / n,
                                b.ms[1] / n, b.ms[2] / n, b.ms[3] / n, b.ms[4] / n, b.ms[5] / n,
                                b.draws / n, evals / 7.5);
@@ -998,7 +1077,8 @@ private:
             throw std::runtime_error("바다 물결 계산 실패");
         if (waterVisible_ && !water_.UpdateOcean(float(time_)))
             throw std::runtime_error("FFT 바다 GPU 계산 실패: " + gpu.GetLastError());
-        const bool flags = stage == Stage::Title || stage == Stage::Entry || stage == Stage::Graduation;
+        const bool flags =
+            stage == Stage::Title || stage == Stage::Entry || stage == Stage::Graduation;
         if (flags && frames_ % 3 == 0) {
             flagKorea_ = Flag(time_, 2.7, 1.8);
             flagMarine_ = Flag(time_ + 1.3, 2.7, 1.8);
@@ -1046,8 +1126,8 @@ private:
         auto t5 = Clock::now();
         DrawHud();
         auto t6 = Clock::now();
-        const std::array<double, 6> ms{Ms(t0, t1), Ms(t1, t2), Ms(t2, t3), Ms(t3, t4), Ms(t4, t5),
-                                       Ms(t5, t6)};
+        const std::array<double, 6> ms{Ms(t0, t1), Ms(t1, t2), Ms(t2, t3),
+                                       Ms(t3, t4), Ms(t4, t5), Ms(t5, t6)};
         for (size_t i = 0; i < ms.size(); ++i)
             perf_.ms[i] = Benchmarking() ? ms[i] : Approach(perf_.ms[i], ms[i], 4, dt);
         perf_.hudDraws = hud_->DrawCalls();
@@ -1144,7 +1224,8 @@ private:
         const double ground = TerrainHeight(x, z);
         const double sea = SurfaceHeight({x, 0, z});
         const double y = std::max(sea - .05, ground + .02);
-        const double pitch = (SurfaceHeight({x - 1.6, 0, z}) - SurfaceHeight({x + 1.6, 0, z})) * .25;
+        const double pitch =
+            (SurfaceHeight({x - 1.6, 0, z}) - SurfaceHeight({x + 1.6, 0, z})) * .25;
         const double yaw = -Pi / 2 + boat.Heading();
         return Mat4::Translate({x, y, z}) * Mat4::RotateY(Pi - yaw) * Mat4::RotateX(pitch) *
                Mat4::RotateZ(boat.Roll() * .35) * Mat4::Scale({.85, .85, .85});
@@ -1207,13 +1288,13 @@ private:
             const double since = stage == Stage::Entry ? entry.SinceCall() : game_.StageTime();
             for (size_t i = 0; i < 10; ++i) {
                 const int row = int(i / 5), col = int(i % 5);
-                const Vec3 at = Layout::Formation +
-                                Vec3{(col - 2) * 1.55, 0, row * 1.9 - (i == 2 ? .6 : 0)};
+                const Vec3 at =
+                    Layout::Formation + Vec3{(col - 2) * 1.55, 0, row * 1.9 - (i == 2 ? .6 : 0)};
                 // 대열은 구령에 맞춰 함께 움직인다(동기는 한 박자 늦은 두 무리)
                 const double delay = i == 2 ? 0 : (i % 2 ? .1 : .2);
                 const double clip = anim == Anim::Salute && stage == Stage::Graduation
                                         ? game_.StageTime() - delay
-                                    : anim == Anim::Cheer ? t + (i % 2) * .25
+                                    : anim == Anim::Cheer  ? t + (i % 2) * .25
                                     : anim == Anim::Salute ? since - delay
                                                            : t;
                 const auto m = place(i, anim, clip, at, 0, 0, anim != Anim::Salute);
@@ -1285,17 +1366,16 @@ private:
             instructorAt.y = TerrainHeight(instructorAt.x, instructorAt.z);
             instructorYaw = Pi / 2;
             instructorAnim = game_.Player().GetMode() == Runner::Mode::Stumble ? Anim::Whistle
-                                                                                : Anim::ParadeRest;
+                                                                               : Anim::ParadeRest;
             break;
         }
         case Stage::Boat: {
             const auto& boat = game_.GetBoat();
             const Mat4 bm = BoatMatrix();
             // 일곱 명: 오른쪽(-X) 셋 + 왼쪽(+X) 셋 + 키잡이(뒤). 해랑이는 오른쪽 맨 앞
-            const std::array<Vec3, 7> seats{Vec3{-.62, .3, 1.2}, Vec3{-.62, .3, .15},
-                                            Vec3{-.62, .3, -.95}, Vec3{.62, .3, 1.2},
-                                            Vec3{.62, .3, .15},  Vec3{.62, .3, -.95},
-                                            Vec3{0, .3, -1.75}};
+            const std::array<Vec3, 7> seats{
+                Vec3{-.62, .3, 1.2}, Vec3{-.62, .3, .15}, Vec3{-.62, .3, -.95}, Vec3{.62, .3, 1.2},
+                Vec3{.62, .3, .15},  Vec3{.62, .3, -.95}, Vec3{0, .3, -1.75}};
             const double stroke = boat.Landed() ? 0 : boat.StrokePhase();
             for (size_t i = 0; i < seats.size(); ++i) {
                 const Vec3 at = bm.TransformPoint(seats[i]);
@@ -1303,8 +1383,8 @@ private:
                 const double yaw = std::atan2(fwd.x, -fwd.z);
                 const bool left = seats[i].x > 0;
                 // 동기는 박자에 맞춰, 해랑이는 누른 순간부터 한 번 젓는다
-                const double crew =
-                    std::fmod(boat.Elapsed() / Boat::Beat, 1.0) * recruits_[i].Duration(Anim::Paddle);
+                const double crew = std::fmod(boat.Elapsed() / Boat::Beat, 1.0) *
+                                    recruits_[i].Duration(Anim::Paddle);
                 double clip = i == 0 ? stroke * recruits_[0].Duration(Anim::Paddle) : crew;
                 Anim anim = i == 6 ? Anim::Seat : Anim::Paddle;
                 if (boat.Landed()) {
@@ -1324,9 +1404,8 @@ private:
             const auto& range = game_.GetRange();
             const Vec3 base = RangeWorld({});
             const bool kick = range.SinceShot() < .12;
-            const auto m = place(0, kick ? Anim::Shoot : Anim::Aim,
-                                 kick ? range.SinceShot() : t, base + Vec3{0, 0, .35},
-                                 range.AimYaw(), 0, !kick);
+            const auto m = place(0, kick ? Anim::Shoot : Anim::Aim, kick ? range.SinceShot() : t,
+                                 base + Vec3{0, 0, .35}, range.AimYaw(), 0, !kick);
             held_.push_back({0, Held::Rifle, m});
             playerFeet_ = base;
             // 옆 사로 동기들
@@ -1335,9 +1414,8 @@ private:
                 const Vec3 at = base + Vec3{lane * 4.2, 0, .35};
                 const double phase = std::fmod(t * (.55 + .1 * i) + i * .37, 1.0);
                 const bool firing = phase < .08;
-                const auto mm = place(i, firing ? Anim::Shoot : Anim::Aim,
-                                      firing ? phase * 1.5 : t, at, .02 * std::sin(i * 3.1), 0,
-                                      !firing);
+                const auto mm = place(i, firing ? Anim::Shoot : Anim::Aim, firing ? phase * 1.5 : t,
+                                      at, .02 * std::sin(i * 3.1), 0, !firing);
                 held_.push_back({i, Held::Rifle, mm});
             }
             instructorAt = base + Vec3{2.2, 0, 2.4};
@@ -1570,9 +1648,9 @@ private:
                         Mat4::Translate(at(layout[1].start + .5)) * Mat4::Scale({1.05, 1, 1}));
             for (int k = 0; k < 3; ++k)
                 props_.Draw(renderer_, "wire",
-                            Mat4::Translate(at(layout[2].start + 2 + k * 4)) * Mat4::RotateY(Pi / 2) *
-                                Mat4::Scale({1, 1, 1}) * Mat4::RotateY(-Pi / 2) *
-                                Mat4::Scale({1.35, 1, 1}));
+                            Mat4::Translate(at(layout[2].start + 2 + k * 4)) *
+                                Mat4::RotateY(Pi / 2) * Mat4::Scale({1, 1, 1}) *
+                                Mat4::RotateY(-Pi / 2) * Mat4::Scale({1.35, 1, 1}));
             props_.Draw(renderer_, "beam",
                         Mat4::Translate(at(layout[3].start + layout[3].length / 2)));
             props_.Draw(renderer_, "ropeframe",
@@ -1628,7 +1706,8 @@ private:
         // 상자·드럼통
         for (const auto& c : Crates())
             props_.Draw(renderer_, "wooden_crate_02",
-                        Mat4::Translate(c.position) * Mat4::RotateY(c.yaw) * Mat4::Scale({.9, .9, .9}));
+                        Mat4::Translate(c.position) * Mat4::RotateY(c.yaw) *
+                            Mat4::Scale({.9, .9, .9}));
         for (int i = 0; i < 3; ++i) {
             const Vec3 p{-32. + i * .8, 0, -26 + (i % 2) * .7};
             props_.Draw(renderer_, "barrel_03",
@@ -1652,9 +1731,9 @@ private:
             const auto& th = game_.GetThrowing();
             using P = Throwing::Phase;
             const auto phase = th.GetPhase();
-            const bool flying = th.Released() && (phase == P::Flight || phase == P::Cover ||
-                                                  phase == P::SmokeFlight || phase == P::Smoke ||
-                                                  phase == P::Done);
+            const bool flying =
+                th.Released() && (phase == P::Flight || phase == P::Cover ||
+                                  phase == P::SmokeFlight || phase == P::Smoke || phase == P::Done);
             if (flying) {
                 const Vec3 p = ThrowWorld(th.Position());
                 const double spin = th.SinceRelease() * 14;
@@ -1696,7 +1775,8 @@ private:
                 props_.Draw(renderer_, smoke ? "smoke" : "grenade",
                             Basis(gr - y * .06, x * 1.4, y * 1.4, z * 1.4));
                 if (!game_.GetThrowing().PinOut())
-                    props_.Draw(renderer_, "grenade_pin", Basis(gr - y * .06, x * 1.4, y * 1.4, z * 1.4));
+                    props_.Draw(renderer_, "grenade_pin",
+                                Basis(gr - y * .06, x * 1.4, y * 1.4, z * 1.4));
                 break;
             }
             }
@@ -1716,7 +1796,8 @@ private:
         const Vec3 rear{0, .129, -.065};
         const double back = .085 + kick * .05;
         const Vec3 origin = eye_ + f * back - (x * rear.x + y * rear.y + z * rear.z) -
-                            u * (kick * .012) - u * (1 - sightZoom_) * .1 + r * (1 - sightZoom_) * .08;
+                            u * (kick * .012) - u * (1 - sightZoom_) * .1 +
+                            r * (1 - sightZoom_) * .08;
         props_.Draw(renderer_, "k2", Basis(origin, x, y, z));
     }
 
@@ -1737,8 +1818,9 @@ private:
         for (int row = -4; row <= 4; ++row)
             for (int column = 0; column <= 5; ++column)
                 renderer_.DrawMeshWithTextures(
-                    water_, Mat4::Translate({160 + column * Patch, Layout::WaterLevel, row * Patch}),
-                    water, {.normal = &capillary_});
+                    water_,
+                    Mat4::Translate({160 + column * Patch, Layout::WaterLevel, row * Patch}), water,
+                    {.normal = &capillary_});
     }
 
     // ------------------------------------------------------------ 효과
@@ -1782,7 +1864,8 @@ private:
             p.spin = .6;
             particles_.push_back(p);
         }
-        flashes_.push_back({{{float(at.x), float(at.y), float(at.z)}, {1, .75f, .45f}, 6, 6}, 0, .06});
+        flashes_.push_back(
+            {{{float(at.x), float(at.y), float(at.z)}, {1, .75f, .45f}, 6, 6}, 0, .06});
     }
 
     void Dust(Vec3 at, double strength) {
@@ -1790,7 +1873,8 @@ private:
             Particle p;
             const double a = Hash(time_ * 7 + i) * 2 * Pi;
             p.position = at + Up * .1;
-            p.velocity = Vec3{std::cos(a) * .8, 1.2 + 1.5 * Hash(i + time_), std::sin(a) * .8} * strength;
+            p.velocity =
+                Vec3{std::cos(a) * .8, 1.2 + 1.5 * Hash(i + time_), std::sin(a) * .8} * strength;
             p.life = .9 + .5 * Hash(i * 3 + time_);
             p.size0 = .15 * strength;
             p.size1 = .9 * strength;
@@ -1878,7 +1962,8 @@ private:
             p.color = {3, 2.2f, 1.2f, 1};
             particles_.push_back(p);
         }
-        flashes_.push_back({{{float(at.x), float(at.y + 1.5), float(at.z)}, {1, .7f, .4f}, 60, 30}, 0, .35});
+        flashes_.push_back(
+            {{{float(at.x), float(at.y + 1.5), float(at.z)}, {1, .7f, .4f}, 60, 30}, 0, .35});
     }
 
     void UpdateEffects(double dt) {
@@ -1892,7 +1977,8 @@ private:
         }
         std::erase_if(particles_, [](const Particle& p) { return p.age >= p.life; });
         if (particles_.size() > 450) // 오래된 것부터 버린다
-            particles_.erase(particles_.begin(), particles_.begin() + ptrdiff_t(particles_.size() - 450));
+            particles_.erase(particles_.begin(),
+                             particles_.begin() + ptrdiff_t(particles_.size() - 450));
         for (auto& c : clods_) {
             c.age += dt;
             c.velocity.y -= 9.8 * dt;
@@ -1918,7 +2004,8 @@ private:
                 smokeEmit_ -= 1;
                 Particle p;
                 p.position = at + Up * .15;
-                p.velocity = Vec3{(Hash(time_ * 31) - .5) * .8, 1.4 + Hash(time_ * 17), (Hash(time_ * 23) - .5) * .8};
+                p.velocity = Vec3{(Hash(time_ * 31) - .5) * .8, 1.4 + Hash(time_ * 17),
+                                  (Hash(time_ * 23) - .5) * .8};
                 p.life = 7 + 2 * Hash(time_ * 5);
                 p.size0 = .35;
                 p.size1 = 5.5;
@@ -1969,8 +2056,10 @@ private:
             if (broachSplash_) {
                 for (int i = 0; i < 14; ++i) {
                     Particle p;
-                    p.position = bm.TransformPoint({(Hash(i) - .5) * 3, .3, (Hash(i * 3) - .5) * 4});
-                    p.velocity = Vec3{(Hash(i * 5) - .5) * 3, 3 + 3 * Hash(i * 7), (Hash(i * 9) - .5) * 3};
+                    p.position =
+                        bm.TransformPoint({(Hash(i) - .5) * 3, .3, (Hash(i * 3) - .5) * 4});
+                    p.velocity =
+                        Vec3{(Hash(i * 5) - .5) * 3, 3 + 3 * Hash(i * 7), (Hash(i * 9) - .5) * 3};
                     p.life = 1.1;
                     p.size0 = .5;
                     p.size1 = 1.8;
@@ -2034,12 +2123,14 @@ private:
         }
         const auto clod = Tinted({.17f, .13f, .09f, 1}, .95);
         for (const auto& c : clods_)
-            renderer_.DrawMesh(sphere_, Mat4::Translate(c.position) * Mat4::Scale({c.size, c.size * .8, c.size}),
-                               clod);
+            renderer_.DrawMesh(
+                sphere_, Mat4::Translate(c.position) * Mat4::Scale({c.size, c.size * .8, c.size}),
+                clod);
     }
 
     // ------------------------------------------------------------ HUD
-    // pixel: 예전 HUD 글자 크기 단위(글줄 높이 = pixel * 7). 한글 고딕은 같은 높이에서 더 작아 보여 1.3배
+    // pixel: 예전 HUD 글자 크기 단위(글줄 높이 = pixel * 7). 한글 고딕은 같은 높이에서 더 작아
+    // 보여 1.3배
     static double LineHeight(float pixel) {
         return pixel * 7 * 1.3;
     }
@@ -2077,7 +2168,8 @@ private:
              {.52f, .55f, .42f, .8f});
     }
 
-    void Gauge(double cx, double cy, double w, double value, Vec4 fill, Vec4 back = {.2f, .2f, .18f, .9f}) {
+    void Gauge(double cx, double cy, double w, double value, Vec4 fill,
+               Vec4 back = {.2f, .2f, .18f, .9f}) {
         hud_->Quad({cx, cy}, {w + .16, .5}, {.06f, .07f, .05f, .9f});
         hud_->Quad({cx, cy}, {w, .34}, back);
         value = std::clamp(value, 0., 1.);
@@ -2097,13 +2189,26 @@ private:
             RedTape(-edge + 2.7, 5.25, 5.0, 1.0);
             Write(StageName(stage), -edge + 2.7, 5.42, .05f, Gold, true);
             switch (stage) {
-            case Stage::Entry: DrawEntryHud(edge); break;
-            case Stage::Course: DrawCourseHud(edge); break;
-            case Stage::Boat: DrawBoatHud(edge); break;
-            case Stage::Range: DrawRangeHud(edge); break;
-            case Stage::Grenade: DrawThrowHud(edge); break;
-            case Stage::Graduation: DrawGraduation(edge); break;
-            default: break;
+            case Stage::Entry:
+                DrawEntryHud(edge);
+                break;
+            case Stage::Course:
+                DrawCourseHud(edge);
+                break;
+            case Stage::Boat:
+                DrawBoatHud(edge);
+                break;
+            case Stage::Range:
+                DrawRangeHud(edge);
+                break;
+            case Stage::Grenade:
+                DrawThrowHud(edge);
+                break;
+            case Stage::Graduation:
+                DrawGraduation(edge);
+                break;
+            default:
+                break;
             }
             if (stage != Stage::Graduation)
                 DrawMessage();
@@ -2118,12 +2223,13 @@ private:
     void DrawPerf(double edge) {
         const double x = edge - 4.3, y = 4.5;
         hud_->Quad({x + 2, y - 1.55}, {4.3, 3.4}, {0, 0, 0, .62f});
-        constexpr std::array names{"로직", "바다·깃발", "해랑이 동작", "효과·카메라", "장면 제출", "HUD"};
+        constexpr std::array names{"로직",        "바다·깃발", "해랑이 동작",
+                                   "효과·카메라", "장면 제출", "HUD"};
         const Vec4 c = perf_.fps >= 55 ? Green : perf_.fps >= 30 ? Gold : Alarm;
         hud_->Text(std::format("{:.0f} FPS  {:.1f}ms", perf_.fps, perf_.frame), x, y, .36, c);
         for (size_t i = 0; i < names.size(); ++i)
-            hud_->Text(std::format("{}  {:.2f}ms", names[i], perf_.ms[i]), x, y - .45 - i * .34, .27,
-                       Paper);
+            hud_->Text(std::format("{}  {:.2f}ms", names[i], perf_.ms[i]), x, y - .45 - i * .34,
+                       .27, Paper);
         hud_->Text(std::format("그리기 {} · HUD {} · 자세 계산 {}", perf_.draws, perf_.hudDraws,
                                recruit_.evaluations_),
                    x, y - 2.6, .25, Dim);
@@ -2156,7 +2262,8 @@ private:
         for (size_t i = 0; i < lines.size(); ++i)
             Write(lines[i], -edge + 5.6, 1.3 - double(i) * .62, .038f, i == 2 ? Dim : Paper, true);
         if (game_.Best() > 0)
-            Write(std::format("최고 기록 {}점", game_.Best()), -edge + 5.6, -1.25, .045f, Gold, true);
+            Write(std::format("최고 기록 {}점", game_.Best()), -edge + 5.6, -1.25, .045f, Gold,
+                  true);
         const float blink = float(.65 + .35 * std::sin(time_ * 4));
         Write("스페이스 또는 클릭으로 입소!", 0, -4.6, .065f, {1, .88f, .45f, blink}, true);
     }
@@ -2212,12 +2319,23 @@ private:
             hint = "W를 눌러 출발!";
         else if (next && ahead < 5 && ahead > -1) {
             switch (next->type) {
-            case Obstacle::Tires: hint = "타이어! 스페이스로 뛰어넘기"; break;
-            case Obstacle::Wall: hint = "벽! 바로 앞에서 스페이스"; break;
-            case Obstacle::Wire: hint = r.GetMode() == Runner::Mode::Crawl ? "" : "철조망! C로 엎드려"; break;
-            case Obstacle::Beam: hint = "평균대! A/D로 균형"; break;
-            case Obstacle::Rope: hint = "밧줄! A, D 번갈아"; break;
-            default: break;
+            case Obstacle::Tires:
+                hint = "타이어! 스페이스로 뛰어넘기";
+                break;
+            case Obstacle::Wall:
+                hint = "벽! 바로 앞에서 스페이스";
+                break;
+            case Obstacle::Wire:
+                hint = r.GetMode() == Runner::Mode::Crawl ? "" : "철조망! C로 엎드려";
+                break;
+            case Obstacle::Beam:
+                hint = "평균대! A/D로 균형";
+                break;
+            case Obstacle::Rope:
+                hint = "밧줄! A, D 번갈아";
+                break;
+            default:
+                break;
             }
         }
         if (!hint.empty() && game_.MessageTime() > 1.5)
@@ -2251,8 +2369,9 @@ private:
             const double glow = now ? std::max(0., 1 - phase * 3) : 0;
             const double x = -1.4 + i * 2.8;
             hud_->Quad({x, -1.6}, {1.9 + glow * .6, 1.1 + glow * .4},
-                           {float(.3 + .6 * glow), float(.08 + .1 * glow), .07f, .9f});
-            Write(i == 0 ? "하나!" : "둘!", x, -1.42, .05f, {1, .92f, .7f, float(.6 + .4 * glow)}, true);
+                       {float(.3 + .6 * glow), float(.08 + .1 * glow), .07f, .9f});
+            Write(i == 0 ? "하나!" : "둘!", x, -1.42, .05f, {1, .92f, .7f, float(.6 + .4 * glow)},
+                  true);
         }
         // 박자 막대: 가운데 선에 원이 닿을 때 누르기
         const double w = 8;
@@ -2265,7 +2384,11 @@ private:
         }
         if (b.GradeTime() < .7) {
             const auto grade = b.LastGrade();
-            Write(grade, 0, -.6, .07f, grade == "완벽!" ? Gold : grade == "좋아" ? Paper : Alarm, true);
+            Write(grade, 0, -.6, .07f,
+                  grade == "완벽!"  ? Gold
+                  : grade == "좋아" ? Paper
+                                    : Alarm,
+                  true);
         }
         // 파도 경고 + 뱃머리 방향
         if (b.WaveEta() < 3.5) {
@@ -2273,8 +2396,8 @@ private:
             const float blink = float(.5 + .5 * std::sin(time_ * 12));
             RedTape(0, 3.3, 6.2, 1.1);
             Write(std::abs(diff) < .3 ? "큰 파도! 그대로 정면 돌파"
-                  : diff > 0         ? "큰 파도! D(오른쪽)로 틀어라 ▶"
-                                     : "◀ 큰 파도! A(왼쪽)로 틀어라",
+                  : diff > 0          ? "큰 파도! D(오른쪽)로 틀어라 ▶"
+                                      : "◀ 큰 파도! A(왼쪽)로 틀어라",
                   0, 3.48, .045f, {1, .9f, .6f, blink}, true);
         }
         hud_->Quad({edge - 2, -4.6}, {3.2, .3}, {.1f, .1f, .08f, .8f});
@@ -2288,7 +2411,8 @@ private:
         Controls_(edge, "마우스 조준 · 우클릭/Shift 숨 참기 · 클릭 사격");
         Write(std::format("탄 {} / {}", r.Ammo(), Range::Rounds), -edge + .5, 4.4, .055f, Paper);
         Write(std::format("명중 {}  {}점", r.Hits(), r.Points()), -edge + .5, 3.75, .05f, Gold);
-        Gauge(-edge + 2.2, 3.1, 3.2, r.Breath(), r.Holding() ? Vec4{.5f, .8f, 1, 1} : Vec4{.6f, .7f, .8f, .8f});
+        Gauge(-edge + 2.2, 3.1, 3.2, r.Breath(),
+              r.Holding() ? Vec4{.5f, .8f, 1, 1} : Vec4{.6f, .7f, .8f, .8f});
         Write("숨", -edge + .4, 3.25, .03f, Dim);
         if (r.ActiveTarget() >= 0) {
             const auto& t = r.GetTargets()[size_t(r.ActiveTarget())];
@@ -2320,11 +2444,13 @@ private:
         Controls_(edge, "E 안전핀 · 꾹 눌러 힘(왕복) 떼서 투척 · A/D 방향 · C 엎드려");
         const auto phase = th.GetPhase();
         if (phase == P::Pin || phase == P::SmokeBrief)
-            Write("E : 안전핀 뽑기", 0, -2.4, .07f, {1, .9f, .45f, float(.7 + .3 * std::sin(time_ * 8))}, true);
+            Write("E : 안전핀 뽑기", 0, -2.4, .07f,
+                  {1, .9f, .45f, float(.7 + .3 * std::sin(time_ * 8))}, true);
         if (phase == P::Charge || phase == P::SmokeCharge) {
             const double p = th.Power();
             Gauge(0, -4.6, 8, p, p > .45 && p < .7 ? Gold : Vec4{.95f, .4f, .25f, 1});
-            Write(th.SmokeStage() ? "목표: 주황 깃발" : "목표: 빨간 원(22m)", 0, -3.85, .045f, Paper, true);
+            Write(th.SmokeStage() ? "목표: 주황 깃발" : "목표: 빨간 원(22m)", 0, -3.85, .045f,
+                  Paper, true);
             Write(std::format("방향 {:+.0f}°", th.Aim() * 180 / Pi), 0, -5.3, .035f, Dim, true);
         }
         if ((phase == P::Flight || phase == P::Cover) && !th.Covered()) {
@@ -2333,7 +2459,8 @@ private:
             Write("엎드려!! (C)", 0, 1.95, .1f, {1, .9f, .4f, blink}, true);
         }
         if (phase == P::Flight || phase == P::Cover)
-            Write(std::format("폭발까지 {:.1f}", std::max(0., th.FuseLeft())), 0, 4.5, .05f, Alarm, true);
+            Write(std::format("폭발까지 {:.1f}", std::max(0., th.FuseLeft())), 0, 4.5, .05f, Alarm,
+                  true);
     }
 
     void DrawGraduation(double edge) {
@@ -2351,9 +2478,11 @@ private:
             Write(std::format("{}점", res.score), 4.8, y, .042f, res.score >= 80 ? Gold : Paper);
             hud_->Quad({.6, y - .12}, {4.6 * res.score / 100., .22}, {.6f, .12f, .1f, .85f});
         }
-        Write(std::format("총점 {}점 · {}", game_.Total(), game_.Grade()), 0, -2.65, .065f, Gold, true);
+        Write(std::format("총점 {}점 · {}", game_.Total(), game_.Grade()), 0, -2.65, .065f, Gold,
+              true);
         if (t > 6)
-            Write("스페이스: 처음으로", 0, -5.2, .045f, {1, 1, .9f, float(.6 + .4 * std::sin(time_ * 4))}, true);
+            Write("스페이스: 처음으로", 0, -5.2, .045f,
+                  {1, 1, .9f, float(.6 + .4 * std::sin(time_ * 4))}, true);
         (void)edge;
     }
 
@@ -2362,8 +2491,11 @@ private:
         const float in = float(std::clamp(t * 3, 0., 1.));
         hud_->Quad({0, 0}, {edge * 2, 12}, {0, 0, 0, .35f * in});
         const auto stage = game_.GetStage();
-        const int index = stage == Stage::Entry ? 0 : stage == Stage::Course ? 1 : stage == Stage::Boat ? 2
-                          : stage == Stage::Range ? 3 : 4;
+        const int index = stage == Stage::Entry    ? 0
+                          : stage == Stage::Course ? 1
+                          : stage == Stage::Boat   ? 2
+                          : stage == Stage::Range  ? 3
+                                                   : 4;
         const auto& r = game_.Results()[size_t(index)];
         RedTape(0, 2.2, 9, 1.6);
         Write(std::string(StageName(stage)) + " 완료", 0, 2.55, .07f, {1, .9f, .6f, in}, true);
@@ -2372,12 +2504,16 @@ private:
         Write(std::format("{}점", shown), 0, .55, .14f, {1, .85f, .35f, in}, true);
         Write(r.detail, 0, -.95, .042f, {.95f, .93f, .86f, in}, true);
         if (t > .9) {
-            const std::string_view stamp = r.score >= 90 ? "특급" : r.score >= 75 ? "우수" : r.score >= 60 ? "합격" : "재교육";
+            const std::string_view stamp = r.score >= 90   ? "특급"
+                                           : r.score >= 75 ? "우수"
+                                           : r.score >= 60 ? "합격"
+                                                           : "재교육";
             hud_->Quad({3.6, 1.0}, {2.2, 1.0}, {.7f, .1f, .08f, .85f}, -.2f);
             Write(stamp, 3.6, 1.18, .055f, {1, .9f, .8f, 1}, true);
         }
         if (t > 1.2)
-            Write("스페이스: 다음 훈련", 0, -2.6, .045f, {1, 1, .9f, float(.6 + .4 * std::sin(time_ * 4))}, true);
+            Write("스페이스: 다음 훈련", 0, -2.6, .045f,
+                  {1, 1, .9f, float(.6 + .4 * std::sin(time_ * 4))}, true);
     }
 
     void OnShutdown() override {
@@ -2396,6 +2532,7 @@ private:
 
     struct Held {
         enum Kind { Rifle, Paddle, Grenade, Smoke };
+
         size_t index;
         Kind kind;
         Mat4 placement;
@@ -2439,12 +2576,14 @@ private:
     Clock::time_point start_, last_;
     unsigned frames_ = 0, sceneFrames_ = 0, afterCapture_ = 0;
     bool audio_ = false, muted_ = false, captureRequested_ = false, finished_ = false,
-         relative_ = false, cut_ = true, initialized_ = false, strokeSplash_ = false, broachSplash_ = false;
+         relative_ = false, cut_ = true, initialized_ = false, strokeSplash_ = false,
+         broachSplash_ = false;
 };
 
 int Run(int argc, char** argv) {
     constexpr auto usage =
-        "SampleHaerangBootCamp [--check-assets | --smoke-test | --benchmark REPORT.txt | --capture PATH.ppm [--scene "
+        "SampleHaerangBootCamp [--check-assets | --smoke-test | --benchmark REPORT.txt | --capture "
+        "PATH.ppm [--scene "
         "title|entry|course|wire|beam|rope|boat|range|range-shot|grenade|smoke|graduation]]\n";
     Options options;
     for (int i = 1; i < argc; ++i) {
@@ -2472,8 +2611,8 @@ int Run(int argc, char** argv) {
                   "textures/rusty_metal_03_albedo.jpg", "textures/rocks_ground_02_albedo.jpg",
                   "gen/gate_sign.png", "gen/flag_korea.png", "gen/flag_marine.png",
                   "sky/kloofendal_48d_partly_cloudy_4k.hdr", "sfx/shot.wav", "sfx/explosion.wav",
-                  "sfx/march.wav", "sfx/ambience.wav", "vfx/explosion_8.png",
-                  "font/HudFont.otf", "font/HudChars.txt"})
+                  "sfx/march.wav", "sfx/ambience.wav", "vfx/explosion_8.png", "font/HudFont.otf",
+                  "font/HudChars.txt"})
                 if (!fs::is_regular_file(root / need)) {
                     std::cout << "  MISS " << need << '\n';
                     ++missing;
@@ -2495,7 +2634,7 @@ int Run(int argc, char** argv) {
             return 2;
         }
     }
-    const std::array scenes{"title", "entry", "course", "wire",       "beam",  "rope",
+    const std::array scenes{"title", "entry", "course",     "wire",    "beam",  "rope",
                             "boat",  "range", "range-shot", "grenade", "smoke", "graduation"};
     if (std::ranges::find(scenes, options.scene) == scenes.end() ||
         (!options.capture.empty() && options.capture.extension() != ".ppm")) {

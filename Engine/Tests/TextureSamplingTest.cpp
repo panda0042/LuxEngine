@@ -67,9 +67,27 @@ void Normals() {
     Check(std::abs(std::sqrt(x * x + y * y + z * z) - 1.f) < .015f,
           "Normal mip was not normalized");
     Check(normal[0] > 210 && normal[1] > 210, "Normal mip orientation is wrong");
+    Check(BuildTextureMipChain(2, 1, pixels, TextureColorSpace::Linear, true, levels, 0,
+                               TextureMipSemantic::NormalVariance) &&
+              std::abs(int(levels.back().pixels[3]) - 181) <= 1,
+          "mean normal length must retain subpixel variance");
+    const std::array<uint8, 16> varyingLength{159, 128, 159, 32,  128, 222, 222, 64,
+                                              159, 128, 159, 128, 128, 222, 222, 192};
+    Check(BuildTextureMipChain(4, 1, varyingLength, TextureColorSpace::Linear, true, levels, 0,
+                               TextureMipSemantic::NormalVariance),
+          "normal variance mips must accept non-unit input normals");
+    for (size_t level = 1; level < levels.size(); ++level)
+        Check(std::abs(int(levels[level].pixels[0]) - int(levels[level].pixels[1])) <= 2 &&
+                  std::abs(int(levels[level].pixels[3]) - 221) <= 2,
+              "normal variance must measure directional spread independently of input length");
+    const std::array<uint8, 8> roughness{0, 0, 0, 255, 255, 255, 255, 255};
+    Check(BuildTextureMipChain(2, 1, roughness, TextureColorSpace::Linear, false, levels, 0,
+                               TextureMipSemantic::PerceptualRoughness) &&
+              std::abs(int(levels.back().pixels[0]) - 214) <= 1,
+          "roughness mips must average GGX slope variance in linear space");
 }
 
-void NormalVariance() {
+void NormalMean() {
     constexpr std::array<uint8, 4> positive{229, 128, 204, 20};
     constexpr std::array<uint8, 4> negative{26, 128, 204, 180};
     std::array<uint8, 32> pixels{};
@@ -77,9 +95,11 @@ void NormalVariance() {
         const auto& value = i % 2 == 0 ? positive : negative;
         std::copy(value.begin(), value.end(), pixels.begin() + i * 4);
     }
-    const TextureSampling sampling{.mipmaps = true, .normalMap = true, .preserveNormalVariance = true};
+    const TextureSampling sampling{
+        .mipmaps = true, .normalMap = true, .mipSemantic = TextureMipSemantic::NormalMean};
     std::vector<TextureMipLevel> levels;
-    Check(BuildTextureMipChain(8, 1, pixels, TextureColorSpace::Linear, sampling, levels) &&
+    Check(BuildTextureMipChain(8, 1, pixels, TextureColorSpace::Linear, sampling.normalMap, levels,
+                               0, sampling.mipSemantic) &&
               levels.size() == 4,
           "Variance normal mip chain was rejected");
     Check(std::equal(pixels.begin(), pixels.end(), levels.front().pixels.begin()),
@@ -108,6 +128,26 @@ void AlphaMaskCoverage() {
     Check(BuildTextureMipChain(4, 1, pixels, TextureColorSpace::Srgb, false, levels, .2f) &&
               levels.back().pixels[3] == 255,
           "Mask coverage ignored the material cutoff");
+
+    // Irregular 13x7 footprints must preserve the integral even at 3x1 and 1x1.
+    std::vector<uint8> thin(13 * 7 * 4, 0);
+    unsigned covered = 0;
+    for (unsigned y = 0; y < 7; ++y)
+        for (unsigned x = 0; x < 13; ++x) {
+            const bool leaf = (x + y * 2) % 5 == 0;
+            thin[4 * (y * 13 + x) + 3] = leaf ? 191 : 48;
+            covered += leaf;
+        }
+    Check(BuildTextureMipChain(13, 7, thin, TextureColorSpace::Srgb, false, levels, .5f),
+          "Irregular alpha-coverage mips build");
+    const double expected = double(covered) / 91.;
+    for (size_t i = 1; i < levels.size(); ++i) {
+        double total = 0;
+        for (size_t a = 3; a < levels[i].pixels.size(); a += 4)
+            total += levels[i].pixels[a] / 255.;
+        Check(std::abs(total / (levels[i].width * levels[i].height) - expected) <= 1.5 / 255.,
+              "A masked NPOT mip lost source coverage");
+    }
 }
 
 void AtomicFailure() {
@@ -131,7 +171,7 @@ int main() {
         Dimensions();
         Colour();
         Normals();
-        NormalVariance();
+        NormalMean();
         AlphaMaskCoverage();
         AtomicFailure();
         std::cout << "Texture mip dimensions, colour space, normals and failure contracts passed\n";

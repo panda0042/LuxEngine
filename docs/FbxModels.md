@@ -33,7 +33,7 @@ FBX 파서는 ufbx 0.23.1을 사용한다. 공식 태그의 커밋 `26a482ae6687
 
 `ModelAsset::Load()`는 파일 확장자에 따라 구조화 FBX 또는 정적 glTF 2.0 모델을 읽는다. 정적 glTF 모델에는 노드 계층과 변환, 삼각형 하위 메시, 기본 PBR 재질과 텍스처를 보존한다. 외부 이미지 경로는 모델 폴더 아래에서 해석하며 GLB의 내장 PNG·JPEG도 사용할 수 있다. [Khronos glTF 2.0 명세](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
 
-glTF의 `emissiveFactor`, `emissiveTexture`와 `KHR_materials_emissive_strength`는 불을 끈 장면에서도 표시되는 발광 재질로 가져온다. 블룸 임계값은 씬 설정에서 조절한다.
+glTF의 `emissiveFactor`, `emissiveTexture`와 `KHR_materials_emissive_strength`는 광원이 꺼진 장면에서도 표시되는 발광 재질로 가져온다. 인스펙터에서 **모델 발광 재정의**를 켜면 지정한 HDR RGB가 적용되며, 세 값을 0으로 두면 모델의 발광을 끌 수 있다.
 
 `MeshRendererComponent::meshPath`에 `.gltf` 또는 `.glb`를 설정하면 씬에서 모델 전체를 그린다. `modelSubmesh`를 지정한 경우 선택한 하위 메시를 엔티티 Transform으로 그린다. `LuxPlayer`의 카메라 자동 맞춤은 동일한 노드 변환을 사용한다. glTF 애니메이션, 스킨, 모프는 후속 범위다.
 

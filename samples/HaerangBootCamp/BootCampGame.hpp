@@ -33,9 +33,41 @@ struct Controls {
 };
 
 enum class Cue {
-    Whistle, Command, Good, Bad, Step, Jump, Land, Climb, Thud, Crawl, Wobble, Fall, RopeGrab,
-    Bell, Beat, Stroke, Perfect, Wave, Broach, Beach, Shot, Hit, Bullseye, Miss, TargetUp,
-    Pin, Spoon, Throw, Bounce, Explosion, Smoke, Cover, Cheer, Fanfare, Click,
+    Whistle,
+    Command,
+    Good,
+    Bad,
+    Step,
+    Jump,
+    Land,
+    Climb,
+    Thud,
+    Crawl,
+    Wobble,
+    Fall,
+    RopeGrab,
+    Bell,
+    Beat,
+    Stroke,
+    Perfect,
+    Wave,
+    Broach,
+    Beach,
+    Shot,
+    Hit,
+    Bullseye,
+    Miss,
+    TargetUp,
+    Pin,
+    Spoon,
+    Throw,
+    Bounce,
+    Explosion,
+    Smoke,
+    Cover,
+    Cheer,
+    Fanfare,
+    Click,
 };
 
 // ------------------------------------------------------------------ 입소식
@@ -46,16 +78,41 @@ public:
     static constexpr int Orders = 4;
     void Reset(std::mt19937& rng);
     void Step(const Controls& c, double dt, std::vector<Cue>& cues, std::string& message);
-    bool Done() const { return done_; }
+
+    bool Done() const {
+        return done_;
+    }
+
     int Score() const;
-    bool Waiting() const { return !called_; } // 구령 전 대기
-    int Index() const { return index_; }
-    Order Current() const { return Order(std::min(index_, Orders - 1)); }
-    double SinceCall() const { return sinceCall_; }
+
+    bool Waiting() const {
+        return !called_;
+    } // 구령 전 대기
+
+    int Index() const {
+        return index_;
+    }
+
+    Order Current() const {
+        return Order(std::min(index_, Orders - 1));
+    }
+
+    double SinceCall() const {
+        return sinceCall_;
+    }
+
     // 지금 해랑이가 취하는 동작(0 열중쉬어, 1 차렷, 2 경례, 3 함성)
-    int Posture() const { return posture_; }
-    const std::array<double, Orders>& Reactions() const { return reactions_; }
-    int Mistakes() const { return mistakes_; }
+    int Posture() const {
+        return posture_;
+    }
+
+    const std::array<double, Orders>& Reactions() const {
+        return reactions_;
+    }
+
+    int Mistakes() const {
+        return mistakes_;
+    }
 
 private:
     std::array<double, Orders> reactions_{};
@@ -82,16 +139,47 @@ public:
     void Reset(double skill = 1);
     void Step(const Controls& c, double dt, std::mt19937& rng, std::vector<Cue>* cues,
               std::string* message);
-    double S() const { return s_; }      // 코스 진행 거리(m)
-    double Height() const { return y_; } // 땅에서 뜬 높이(점프·줄·벽)
-    double Speed() const { return speed_; }
-    double Balance() const { return balance_; }  // 평균대 -1..1, 넘으면 낙하
-    double RopeHeight() const { return rope_; }  // 줄 오른 높이
-    double ModeTime() const { return modeTime_; }
-    double Elapsed() const { return elapsed_; }
-    double Lean() const { return lean_; } // 평균대에서 몸 기울기(라디안)
-    Mode GetMode() const { return mode_; }
-    int Penalties() const { return penalties_; }
+
+    double S() const {
+        return s_;
+    } // 코스 진행 거리(m)
+
+    double Height() const {
+        return y_;
+    } // 땅에서 뜬 높이(점프·줄·벽)
+
+    double Speed() const {
+        return speed_;
+    }
+
+    double Balance() const {
+        return balance_;
+    } // 평균대 -1..1, 넘으면 낙하
+
+    double RopeHeight() const {
+        return rope_;
+    } // 줄 오른 높이
+
+    double ModeTime() const {
+        return modeTime_;
+    }
+
+    double Elapsed() const {
+        return elapsed_;
+    }
+
+    double Lean() const {
+        return lean_;
+    } // 평균대에서 몸 기울기(라디안)
+
+    Mode GetMode() const {
+        return mode_;
+    }
+
+    int Penalties() const {
+        return penalties_;
+    }
+
     const CourseSection* Section() const; // 지금 있는 장애물 구간(없으면 nullptr)
     const CourseSection* Next() const;    // 앞으로 만날 장애물
 
@@ -116,24 +204,77 @@ public:
     void Reset();
     void Step(const Controls& c, double dt, std::mt19937& rng, std::vector<Cue>& cues,
               std::string& message);
-    double Distance() const { return distance_; } // 해안까지 남은 거리
-    double Speed() const { return speed_; }
-    double Heading() const { return heading_; }       // 0이면 해안 정면. +는 오른쪽
-    double WaveAngle() const { return waveAngle_; }   // 다가오는 큰 파도의 방향
-    double WaveEta() const { return waveEta_; }       // 파도가 닿기까지(초)
-    double BeatPhase() const { return beatPhase_; }   // 0..1, 0이 박자
-    int Count() const { return count_; }              // 1,2 구령 번호
-    double StrokePhase() const { return strokePhase_; }
-    double Roll() const { return roll_; }
-    double Elapsed() const { return elapsed_; }
-    bool Landed() const { return landed_; }
-    double LandTime() const { return landTime_; }
-    int Perfects() const { return perfect_; }
-    int Strokes() const { return strokes_; }
-    int Broaches() const { return broaches_; }
+
+    double Distance() const {
+        return distance_;
+    } // 해안까지 남은 거리
+
+    double Speed() const {
+        return speed_;
+    }
+
+    double Heading() const {
+        return heading_;
+    } // 0이면 해안 정면. +는 오른쪽
+
+    double WaveAngle() const {
+        return waveAngle_;
+    } // 다가오는 큰 파도의 방향
+
+    double WaveEta() const {
+        return waveEta_;
+    } // 파도가 닿기까지(초)
+
+    double BeatPhase() const {
+        return beatPhase_;
+    } // 0..1, 0이 박자
+
+    int Count() const {
+        return count_;
+    } // 1,2 구령 번호
+
+    double StrokePhase() const {
+        return strokePhase_;
+    }
+
+    double Roll() const {
+        return roll_;
+    }
+
+    double Elapsed() const {
+        return elapsed_;
+    }
+
+    bool Landed() const {
+        return landed_;
+    }
+
+    double LandTime() const {
+        return landTime_;
+    }
+
+    int Perfects() const {
+        return perfect_;
+    }
+
+    int Strokes() const {
+        return strokes_;
+    }
+
+    int Broaches() const {
+        return broaches_;
+    }
+
     int Score() const;
-    std::string_view LastGrade() const { return grade_; }
-    double GradeTime() const { return gradeTime_; }
+
+    std::string_view LastGrade() const {
+        return grade_;
+    }
+
+    double GradeTime() const {
+        return gradeTime_;
+    }
+
     Controls Autopilot() const;
 
 private:
@@ -154,7 +295,7 @@ struct Target {
     double window = 4; // 서 있는 시간
     double clock = 0;
     bool hit = false, done = false, active = false;
-    int ring = 0;      // 맞은 점수 고리(7..10)
+    int ring = 0; // 맞은 점수 고리(7..10)
 };
 
 class Range {
@@ -165,23 +306,72 @@ public:
     void Reset(std::mt19937& rng);
     void Step(const Controls& c, double dt, std::mt19937& rng, std::vector<Cue>& cues,
               std::string& message);
+
     // 조준(라디안). yaw +는 오른쪽, pitch +는 위
-    double Yaw() const { return yaw_ + swayX_ + kickX_; }
-    double Pitch() const { return pitch_ + swayY_ + kickY_; }
-    double AimYaw() const { return yaw_; }
-    double AimPitch() const { return pitch_; }
-    double Breath() const { return breath_; } // 숨 참기 남은 양 0..1
-    bool Holding() const { return holding_; }
-    double Kick() const { return kick_; }     // 반동 0..1
-    int Ammo() const { return ammo_; }
-    int Hits() const { return hits_; }
-    int Points() const { return points_; }
-    bool Done() const { return done_; }
-    double SinceShot() const { return sinceShot_; }
-    const std::array<Target, Targets>& GetTargets() const { return targets_; }
-    int ActiveTarget() const { return current_; }
-    Vec3 LastImpact() const { return impact_; } // 사선 기준 (x, y, -거리)
-    bool LastWasHit() const { return lastHit_; }
+    double Yaw() const {
+        return yaw_ + swayX_ + kickX_;
+    }
+
+    double Pitch() const {
+        return pitch_ + swayY_ + kickY_;
+    }
+
+    double AimYaw() const {
+        return yaw_;
+    }
+
+    double AimPitch() const {
+        return pitch_;
+    }
+
+    double Breath() const {
+        return breath_;
+    } // 숨 참기 남은 양 0..1
+
+    bool Holding() const {
+        return holding_;
+    }
+
+    double Kick() const {
+        return kick_;
+    } // 반동 0..1
+
+    int Ammo() const {
+        return ammo_;
+    }
+
+    int Hits() const {
+        return hits_;
+    }
+
+    int Points() const {
+        return points_;
+    }
+
+    bool Done() const {
+        return done_;
+    }
+
+    double SinceShot() const {
+        return sinceShot_;
+    }
+
+    const std::array<Target, Targets>& GetTargets() const {
+        return targets_;
+    }
+
+    int ActiveTarget() const {
+        return current_;
+    }
+
+    Vec3 LastImpact() const {
+        return impact_;
+    } // 사선 기준 (x, y, -거리)
+
+    bool LastWasHit() const {
+        return lastHit_;
+    }
+
     int Score() const;
     Controls Autopilot() const;
     // 사선 기준 좌표에서 조준선이 거리 d 평면을 지나는 점
@@ -199,36 +389,110 @@ private:
 // ------------------------------------------------------------------ 수류탄·연막탄
 class Throwing {
 public:
-    enum class Phase { Brief, Pin, Charge, Flight, Cover, Blast, SmokeBrief, SmokeCharge,
-                       SmokeFlight, Smoke, Done };
+    enum class Phase {
+        Brief,
+        Pin,
+        Charge,
+        Flight,
+        Cover,
+        Blast,
+        SmokeBrief,
+        SmokeCharge,
+        SmokeFlight,
+        Smoke,
+        Done
+    };
     static constexpr double Fuse = 3.6, PitDistance = 22;
-    static Vec3 PitCenter() { return {0, 0, -PitDistance}; }
-    static Vec3 SmokeMark() { return {-7, 0, -13}; }
+
+    static Vec3 PitCenter() {
+        return {0, 0, -PitDistance};
+    }
+
+    static Vec3 SmokeMark() {
+        return {-7, 0, -13};
+    }
+
     void Reset();
     void Step(const Controls& c, double dt, std::vector<Cue>& cues, std::string& message);
-    Phase GetPhase() const { return phase_; }
-    double PhaseTime() const { return time_; }
-    double Power() const { return power_; }
-    double Aim() const { return aim_; } // 좌우 방향(라디안, +오른쪽)
-    Vec3 Position() const { return pos_; } // 참호 앞 사선 기준 위치
-    Vec3 Velocity() const { return vel_; }
-    bool PinOut() const { return pinOut_; }
-    bool Released() const { return released_; }
-    bool SmokeStage() const { return phase_ >= Phase::SmokeBrief; }
-    double FuseLeft() const { return fuse_; }
-    double SinceRelease() const { return sinceRelease_; }
-    bool Covered() const { return covered_; }
-    double GrenadeMiss() const { return grenadeMiss_; } // 구덩이 중심에서 떨어진 거리
-    double SmokeMiss() const { return smokeMiss_; }
-    Vec3 SmokeAt() const { return smokeAt_; }
-    double SmokeAge() const { return smokeAge_; }
-    Vec3 BlastAt() const { return blastAt_; }
+
+    Phase GetPhase() const {
+        return phase_;
+    }
+
+    double PhaseTime() const {
+        return time_;
+    }
+
+    double Power() const {
+        return power_;
+    }
+
+    double Aim() const {
+        return aim_;
+    } // 좌우 방향(라디안, +오른쪽)
+
+    Vec3 Position() const {
+        return pos_;
+    } // 참호 앞 사선 기준 위치
+
+    Vec3 Velocity() const {
+        return vel_;
+    }
+
+    bool PinOut() const {
+        return pinOut_;
+    }
+
+    bool Released() const {
+        return released_;
+    }
+
+    bool SmokeStage() const {
+        return phase_ >= Phase::SmokeBrief;
+    }
+
+    double FuseLeft() const {
+        return fuse_;
+    }
+
+    double SinceRelease() const {
+        return sinceRelease_;
+    }
+
+    bool Covered() const {
+        return covered_;
+    }
+
+    double GrenadeMiss() const {
+        return grenadeMiss_;
+    } // 구덩이 중심에서 떨어진 거리
+
+    double SmokeMiss() const {
+        return smokeMiss_;
+    }
+
+    Vec3 SmokeAt() const {
+        return smokeAt_;
+    }
+
+    double SmokeAge() const {
+        return smokeAge_;
+    }
+
+    Vec3 BlastAt() const {
+        return blastAt_;
+    }
+
     int Score() const;
     Controls Autopilot() const;
 
 private:
     void Launch(bool smoke);
-    void Enter(Phase p) { phase_ = p, time_ = 0; }
+
+    void Enter(Phase p) {
+        phase_ = p, time_ = 0;
+    }
+
     Phase phase_ = Phase::Brief;
     double time_ = 0, power_ = 0, aim_ = 0, fuse_ = Fuse, sinceRelease_ = 0, grenadeMiss_ = 99,
            smokeMiss_ = 99, smokeAge_ = 0;
@@ -248,25 +512,71 @@ public:
     explicit Game(uint32_t seed);
     void Step(const Controls& c, double dt);
     void Begin(Stage stage); // 캡처·연습용으로 바로 그 단계부터
-    Stage GetStage() const { return stage_; }
-    double StageTime() const { return stageTime_; }
-    bool Intermission() const { return intermission_ >= 0; } // 단계 사이 결과 카드
-    double IntermissionTime() const { return intermission_; }
-    std::vector<Cue> TakeCues();
-    const std::string& Message() const { return message_; }
-    double MessageTime() const { return messageTime_; }
 
-    const EntryDrill& Entry() const { return entry_; }
-    const Runner& Player() const { return player_; }
-    const std::array<Runner, 3>& Rivals() const { return rivals_; }
-    const Boat& GetBoat() const { return boat_; }
-    const Range& GetRange() const { return range_; }
-    const Throwing& GetThrowing() const { return throwing_; }
-    const std::array<StageResult, ScoredStages>& Results() const { return results_; }
-    int Total() const;               // 0..100 평균
-    std::string_view Grade() const;  // 특급·1급·2급·3급
-    int Best() const { return best_; }
-    void SetBest(int best) { best_ = best; }
+    Stage GetStage() const {
+        return stage_;
+    }
+
+    double StageTime() const {
+        return stageTime_;
+    }
+
+    bool Intermission() const {
+        return intermission_ >= 0;
+    } // 단계 사이 결과 카드
+
+    double IntermissionTime() const {
+        return intermission_;
+    }
+
+    std::vector<Cue> TakeCues();
+
+    const std::string& Message() const {
+        return message_;
+    }
+
+    double MessageTime() const {
+        return messageTime_;
+    }
+
+    const EntryDrill& Entry() const {
+        return entry_;
+    }
+
+    const Runner& Player() const {
+        return player_;
+    }
+
+    const std::array<Runner, 3>& Rivals() const {
+        return rivals_;
+    }
+
+    const Boat& GetBoat() const {
+        return boat_;
+    }
+
+    const Range& GetRange() const {
+        return range_;
+    }
+
+    const Throwing& GetThrowing() const {
+        return throwing_;
+    }
+
+    const std::array<StageResult, ScoredStages>& Results() const {
+        return results_;
+    }
+
+    int Total() const;              // 0..100 평균
+    std::string_view Grade() const; // 특급·1급·2급·3급
+
+    int Best() const {
+        return best_;
+    }
+
+    void SetBest(int best) {
+        best_ = best;
+    }
 
     Controls Autopilot(double dt);
 

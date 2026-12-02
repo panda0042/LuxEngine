@@ -34,13 +34,7 @@ cmake --build build --target LuxEditor LuxForgeBackendTests
 ctest --test-dir build -L forge --output-on-failure
 ```
 
-`LUX_ENABLE_FORGE`나 `LUX_RENDER_BACKEND`를 선택할 필요가 없다. 렌더러 파일이 없거나 엔진과 ABI가 맞지 않으면 초기화 오류를 반환한다. 국소 안개와 FFT 거품 반감기를 추가한 ABI 버전은 `32`이며 엔진과 렌더러를 함께 빌드해야 한다.
-
-## Windows D3D12의 NVIDIA DLSS
-
-`python Tools/SetupDlss.py`로 고정된 NVIDIA DLSS SDK를 워크스페이스의 `external/LuxNvidiaDLSS`에 준비합니다. Windows x64 MSVC 빌드를 다시 구성하면 SDK를 감지해 NGX 라이브러리를 연결하고, `nvngx_dlss.dll`을 `LuxForge.dll` 옆에 복사합니다. `LUX_DLSS_ROOT`로 별도의 SDK 설치 경로를 사용할 수 있습니다. SDK 파일의 이용 조건은 해당 폴더의 `LICENSE.txt`에 명시되어 있습니다.
-
-`Render3DSettings::dlss`는 NVIDIA DLAA를 요청합니다. `dlssQuality`도 켜면 DLSS Quality 모드를 사용합니다. 두 옵션은 실행 환경에서 설정하며 씬 파일에는 직렬화하지 않습니다. Quality는 NGX가 권장한 내부 해상도에서 장면을 렌더링하고 디스플레이 해상도로 복원한 뒤 블룸과 톤 매핑을 적용합니다. 사용 가능 여부는 `GpuDeviceInfo::dlss`, 실제 적용 여부와 입력 해상도는 `GpuFrameStats::dlssPasses`, `dlssRenderWidth`, `dlssRenderHeight`에서 확인합니다. SDK나 기능을 사용할 수 없으면 기본 TAA로 실행합니다.
+`LUX_ENABLE_FORGE`나 `LUX_RENDER_BACKEND`를 선택할 필요가 없다. 렌더러 파일이 없거나 엔진과 ABI가 맞지 않으면 초기화 오류를 반환한다. ABI 버전은 현재 `23`이며 엔진과 렌더러를 함께 다시 빌드해야 한다.
 
 ## 프레임과 자원 수명
 
@@ -100,24 +94,90 @@ python3 tools/CaptureRenderDoc.py --build-dir out -- scene3d
 
 ### 화면 공간 에지 안티앨리어싱
 
-Render3DSettings::screenSpaceAntialiasing을 켜면 HDR 합성의 SDR 톤 매핑 결과에 대비 적응형 에지 필터를 적용한다. 볼류메트릭 포그도 HDR에서 합성한 뒤 같은 톤 매핑과 에지 필터를 거친다. 주변 네 픽셀의 휘도를 비교하고, 대비가 큰 방향의 픽셀을 혼합한다. 화면 밖 샘플 좌표를 제한하고 HDR 렌더링 영역 밖의 투명 픽셀은 혼합에서 제외한다. 합성 이후 UI는 원래 해상도로 그린다. 기본값은 꺼짐이며 씬 JSON에서는 screen_space_antialiasing으로 저장된다. Frontier County에서 H로 비교할 수 있다.
+Render3DSettings::screenSpaceAntialiasing을 켜면 HDR 합성의 SDR 톤 매핑 결과에 대비 적응형 에지 필터를 적용한다. 주변 네 픽셀의 휘도를 비교하고, 대비가 큰 방향의 픽셀을 혼합한다. 화면 밖 샘플 좌표를 제한하고 HDR 렌더링 영역 밖의 투명 픽셀은 혼합에서 제외한다. 합성 이후 UI는 원래 해상도로 그린다. 기본값은 꺼짐이며 씬 JSON에서는 screen_space_antialiasing으로 저장된다. Frontier County에서 H로 비교할 수 있다.
 
 ### 지형 재질 블렌딩과 TAA
 
 Material3D::terrainLayer는 불투명 커스텀 Mesh3D에서 두 번째 베이스 컬러, 접선 공간 노멀 및 거칠기 지도를 지정한다. Vertex3D::color.a가 보조 층의 가중치다. 두 층은 같은 UV와 RGB 정점 색을 사용한다. 베이스 컬러는 선형화한 후 혼합하고 노멀은 공통 접선 공간에서 보간한다.
 
-Render3DSettings::temporalAntialiasing은 프레임의 첫 3D 패스에 Halton 서브픽셀 지터를 적용한다. 추적되는 불투명 메시와 컷아웃 재질은 이전 Transform을, 스킨 메시는 이전 포즈의 정점 위치도 사용해 모션 벡터를 만든다. 이전 픽셀의 표면 ID와 깊이가 일치할 때만 히스토리를 사용하므로 움직이는 물체 뒤에서 새로 드러난 부분에 이전 물체의 색이 섞이는 것을 줄인다. 추적 ID가 없는 메시와 수면은 카메라와 깊이로 재투영하며, 수면 픽셀은 반사나 파도 모양이 빠르게 바뀌면 히스토리의 가중치를 줄인다.
+프레임의 첫 3D 뷰에서 `Render3DSettings::temporalAntialiasing`을 켜면 Halton 지터 표본으로 선형 HDR 영상을 재구성한다. 이전 표본의 뷰 깊이와 표면 식별자가 일치하는 4×4 영역에서는 Catmull–Rom 필터를 사용한다. 실루엣 주변에서는 일치하는 2×2 표본만 정규화해 섞는다. 카메라 컷, 프레임 단절, 뷰·환경·해상도 변경 시 히스토리를 초기화한다. 수면에서는 반사 변화량에 따라 이전 표본의 가중치를 낮춘다. 알파 블렌드 표면은 현재 프레임에 깊이 순서로 합성하고, UI는 톤 매핑 뒤에 그린다.
 
-씬과 에디터의 메시 컴포넌트는 인스턴스를 자동으로 추적한다. C++ 코드에서 직접 그리는 메시는 `Renderer3D::DrawMeshInstance`에 같은 인스턴스의 프레임 간 고유한 0이 아닌 ID를 전달한다. 애니메이션 모델을 직접 그릴 때는 `DrawMeshAsset`의 `instance` 인자를 사용한다. 새로 등장하거나 이전 정점 데이터를 사용할 수 없는 추적 메시에는 현재 프레임을 사용한다.
+직접 메시를 제출할 때 `Material3D::motionInstance`에 배치별 고유 번호를 지정한다. 씬 엔티티는 자동으로 식별자를 제공한다. 모션 패스는 마지막으로 제출한 메시의 변환과 정점 위치를 추적한다. 한 프레임 사이에 여러 번 `Mesh3D::UpdateVertices`한 경우에도 마지막으로 그렸던 포즈를 기준으로 한다. GPU에서 변형된 수면과 스키닝 메시는 계산 버퍼에 이전 위치를 함께 기록한다. 잎과 가지에는 이전 풍속과 접촉 영역의 변형을 적용한다. 새 토폴로지나 새 배치는 처음 등장한 프레임의 히스토리를 버린다.
 
-일반 반투명 재질은 TAA 이후 현재 프레임의 불투명 또는 수면 깊이를 기준으로 합성한다. 히스토리는 뷰 교체, 카메라 컷, 프레임 단절, 크기 변경, 하늘 환경 교체에 따라 초기화된다. 후속 3D 패스는 기본 경로를 쓴다. 안개 및 톤 매핑은 반투명 합성 이후 적용하며 UI는 최종 화면에 그린다.
+같은 프레임에 보이는 최대 16,384개 배치·메시 쌍은 서로 다른 모션 태그를 받는다. 뷰 깊이와 태그를 히스토리의 독립된 32비트 채널에 저장한다. 같은 표면에 속한 현재 표본으로 YCoCg 색 범위와 분산을 구하고, 조명 변화와 모션에 따라 이전 표본의 가중치를 낮춘다. `temporalSharpness`(0–1, 기본 0.3)는 이웃의 휘도 범위 안에서 현재 디테일을 복원한다. `temporalDebugView`는 속도, 반응도, 히스토리 가중치, 거부율, 블렌드 피복률을 보여준다.
 
-### 블룸
+알파 마스크의 첫 축소 밉은 실제 컷오프를 통과하는 원본 텍셀의 면적과 색을 집계한다. 이후 밉은 면적에 따른 평균 피복률을 유지한다. TAA에서는 UV로 계산한 위치와 밉·배치별 시드를 사용한다. 공간 필터링에서는 타일별로 회전·이동한 8×8 블루 노이즈 순위표를 사용한다. 그림자·호수 가림·모션·컬러가 같은 알파 분류를 공유한다.
 
-씬 설정의 **후처리 → 블룸 사용** 또는 `Render3DSettings::bloom.enabled`로 켠다. 블룸은 반투명과 안개가 합성된 HDR 장면에서 밝은 영역을 분리해 낮은 해상도에서 흐리게 만들고, 톤 매핑 전에 주변에 더한다. `threshold`는 노출 적용 전의 선형 밝기 임계값이며 기본값은 1이다. `intensity`는 번짐의 기여도를 조절하며 기본값은 0.25다. 블룸은 기본적으로 꺼져 있으며 씬 JSON의 `settings.render3d.bloom`에 설정을 저장한다.
+`motionBlurShutter`는 프레임 간격에 대한 노출 비율이다. 0은 꺼짐, 0.5는 180도 셔터다. `physicalCamera.motionBlur`를 켜면 `shutterSeconds`와 프레임 간격으로 이 비율을 구한다. GPU가 16×16 타일과 주변 타일의 최대 속도를 축약한 뒤 픽셀의 속도·깊이·이동 궤적으로 노출 구간을 적분한다. 탐색 범위는 최대 24픽셀이며 UI와 투명 블렌드 표면은 나중에 합성한다. `GpuFrameStats::deformedMotionDraws`, `waterMotionDraws`, `skinningDispatches`로 변형 메시·수면 모션 제출과 본 스키닝 컴퓨트 횟수를 확인할 수 있다.
 
-**다단계 블룸** 또는 `bloom.multiscale`을 켜면 1/2, 1/4, 1/8, 1/16 해상도의 번짐을 합성한다. 가까운 빛 번짐 위에 넓은 후광을 더하되 네 단계의 가중치 합을 1로 유지한다. 기존 씬에서는 단일 해상도 블룸을 사용하며, 다단계를 해제하면 같은 강도·임계값으로 두 방식을 비교할 수 있다.
+### 시간적 ReSTIR와 레이 추적 디노이저
 
-### 색보정
+Vulkan 레이 쿼리 컴퓨트 경로에서 `rayTracing.temporalRestir`를 켜면 ReSTIR DI/GI가 이전 프레임의 리저버를 카메라로 재투영한다. 수신 표면의 위치, 노멀, 인스턴스 및 재질을 확인하고 현재 표면에서 후보 기여도를 다시 평가한다. 유효 표본 수에 상한을 두어 이전 프레임의 조명이 새 조명으로 교체되도록 한다.
 
-`Render3DSettings::colorGrading`으로 채도, 대비, 색온도, 비네팅을 조절한다. 색온도는 톤 매핑 전에 선형 HDR 색상에 적용되며 양수는 따뜻하게, 음수는 차갑게 보정한다. 채도와 대비는 톤 매핑 이후에 적용한다. 설정은 블룸 사용 여부에 관계없이 동작하며, 기본값은 채도와 대비가 1, 색온도와 비네팅이 0이다. 씬 JSON의 `settings.render3d.color_grading`에 저장된다.
+`rayTracing.denoiser`는 불투명 표면의 거친 반사와 간접 확산광에 적용된다. 시야 광선으로 만든 격자에서 노멀·깊이·거칠기가 비슷한 이웃을 사용하고 재투영한 조명 이력을 누적한다. 대응되는 격자 표면이 없는 픽셀은 기존 픽셀 단위 광선 추적을 사용한다. 굴절과 투명 수면 반사는 기존 시그널을 사용한다. 두 옵션은 TAA와 독립적으로 동작한다. `GpuFrameStats`의 `objectMotionDraws`, `temporalRestirPasses`, `rayDenoiserPasses`에서 모션 드로 수, 유효한 이전 프레임을 읽을 수 있는 리저버 패스 수, 디노이저 패스 수를 확인할 수 있다.
+
+디노이저는 간접광과 반사의 로그 휘도 모멘트를 따로 보관한다. 수신 표면과 반사 교차 거리가 바뀌면 이전 반사 표본을 버리고, 재투영 뒤 stride 1과 2의 à-trous 필터가 평면 깊이·노멀·거칠기·휘도 분산을 기준으로 노이즈를 줄인다. ReSTIR GI의 확산 경로는 `maxBounces`에 따라 최대 네 번 표면을 방문한다. Radiance Cascades는 각 프로브의 여섯 방향 깊이 모멘트로 수신점까지의 가시성을 추정한다. 프로브는 유한한 간격으로 배치되므로 얇은 벽의 간접광 누출이 남을 수 있다.
+
+### 조명과 반사
+
+| Render3DSettings 필드 | 단위와 동작 |
+| --- | --- |
+| `gtaoRadius` | 미터. 네 방향의 화면 공간 단면에서 깊이 지평선을 찾아 간접광 가시성을 적분한다. |
+| `shadowLightAngularRadius` | 라디안. PCSS가 차폐물과 수신면의 깊이 차이로 그림자 필터 폭을 정한다. 태양은 약 0.00465를 쓴다. |
+| `contactShadowDistance` | 미터. 수신면에서 태양 방향으로 화면 깊이를 추적한다. |
+| `hierarchicalReflections` | 불투명 HDR 장면과 1, 4, 16픽셀 깊이 계층을 사용한다. 광택 재질과 수면에서 유효한 교차점을 찾고 화면 경계에서는 환경 반사로 혼합한다. |
+
+GTAO, 접촉 그림자, SSR은 불투명 장면의 스냅샷을 공유한다. 화면 밖 물체에는 환경맵이나 지원 장치의 레이 트레이싱 반사를 사용할 수 있다.
+
+### 그림자 해상도와 안개
+
+`cascadedShadows`를 켜면 네 개의 정사영 그림자 분할이 카메라 깊이를 따라 배치된다. 각 분할의 투영 원점은 월드 공간에서 그림자 텍셀에 정렬되고 인접 분할은 마지막 15%를 겹쳐 혼합한다. `virtualShadows`는 가장 먼 분할의 수신 영역을 4×4 가상 페이지로 관리하며, 최대 12개의 상주 페이지를 넘으면 조밀한 그림자 맵을 사용한다. `GpuFrameStats::reusedShadowPages`는 이번 프레임에서 기존 깊이를 재사용한 페이지 수를 보고한다.
+
+Frontier County 보행 카메라(세로 시야각 56°, 화면비 16:9, 근평면 0.09 m)의 실제 투영 행렬에서 구한 월드 공간 텍셀 폭은 다음과 같다. 캐스케이드 경계까지의 눈 공간 거리는 10.88, 23.15, 44.42, 120.00 m다.
+
+| 프리셋 | 분할당 해상도 | 첫 번째 | 두 번째 | 세 번째 | 네 번째 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Low·Medium (단일 맵) | 1024 | 11.72 cm | — | — | — |
+| High | 1024 | 2.54 cm | 5.09 cm | 9.68 cm | 27.99 cm |
+| Ultra·Cinematic | 2048 | 1.27 cm | 2.55 cm | 4.84 cm | 14.00 cm |
+| Extreme | 4096 | 0.63 cm | 1.27 cm | 2.42 cm | 7.00 cm |
+
+`fog.volumes`에는 월드 좌표의 중심, 반경, 중심 소멸계수를 가진 구형 매질을 최대 네 개 지정한다. 전역 높이 안개와 국소 매질의 소멸계수를 합해 로그 깊이의 64×36×32 프록셀에서 투과율을 계산한다. `densityVariation`은 월드 좌표의 밀도 변화, `multipleScattering`은 등방성 다중 산란 근사, `historyWeight`는 이전 프록셀의 재투영 비율이다. 태양광에는 그림자 맵 또는 RT 가시성과 구름 투과율이 적용되며, 점광원은 반경과 위상 함수에 따라 매질을 밝힌다. 최종 합성은 수면을 포함한 깊이 차이로 공간 이웃의 가중치를 조정한다.
+
+### HDR 후처리
+
+장면과 TAA 히스토리는 노출 전 선형 HDR을 저장한다. 안개와 움직임을 합성한 영상에서 계측과 블룸을 계산하고, 렌즈와 심도, 노출, 장면 색 보정, ACES, sRGB 인코딩, 디스플레이 LUT, 그레인 순으로 처리한다. HUD는 마지막에 그린다.
+
+블룸은 최대 여섯 단계로 다운샘플한 뒤 폭 `bloomRadius`의 텐트 필터로 한 단계씩 확대한다. `bloomScatter`는 넓은 쪽 단계의 혼합 비율이다. 기본 모드는 `bloomThreshold` 이상의 하이라이트에 적용한다. `physicallyBasedBloom`은 모든 입사광을 산란시키며, 정규화된 합성이 균일한 표면의 밝기를 보존한다. `bloomFireflySuppression`은 첫 단계에서 휘도 역수 가중치를 사용한다. 점광원의 에너지를 그대로 계측하려면 기본값 0을 사용한다.
+
+사진 노출은 `physicalCamera.exposure`로 켠다. `N = fNumber`, `t = shutterSeconds`, `S = iso`에서 `EV100 = log2(N²/t × 100/S)`이다. HDR 휘도에 `luminanceScale`(장면 휘도 단위당 cd/m²)을 곱한 뒤 `1.2 × 2^EV100`으로 나누고 기존 씬 노출 배율을 적용한다. 자동·지역 노출도 이 보정값을 기준으로 동작한다. [Filament 사진 노출 수식](https://github.com/google/filament/blob/main/filament/src/Exposure.cpp)
+
+`physicalCamera.depthOfField`는 사진 노출과 별도로 켤 수 있다. 센서 세로 길이 `sensorHeightMm`와 실제 세로 시야각으로 초점거리 `f`를 정한다. 화면 높이가 `H` 픽셀이고 센서 높이가 `h`일 때 거리 `z`에서 흐림 반경은 `H/(2h) × f²/[N(Sf−f)] × |1−Sf/z|`이다. `Sf`는 미터 단위 `focusDistance`이고 계산에 쓰이는 렌즈 길이도 미터로 환산한다. 초점면은 선명하며 심도에 따라 앞뒤의 HDR 점광원이 넓어진다. 샘플링 반경은 1080p에서 최대 32픽셀로 제한한다.
+
+`autoExposure`는 같은 시야에 놓인 128×128개 위치를 64개 로그 휘도 구간으로 집계한다. `metering.lowPercentile`과 `highPercentile` 사이의 표본에만 면적 가중치를 주어 하늘의 작은 태양 원반과 검은 여백의 영향을 줄인다. `minEV`와 `maxEV`는 물리 카메라 기준 보정 스톱이며, `brightenSpeed`와 `darkenSpeed`는 초당 지수 수렴률이다. `compensationEV`는 계측 뒤에 한 번 적용한다. `localExposure`는 인접 표면의 깊이와 로그 휘도를 비교해 최대 ±1.5스톱의 국소 보정을 적용한다.
+
+`physicalCamera.autofocusSpeed`가 양수이면 화면 중앙과 주변 네 지점에서 깊이의 중앙값을 구한다. 디옵터 단위로 시간 보간하므로 피사체가 바뀔 때 연속적으로 초점이 이동한다. `apertureBlades`는 원형(0) 또는 3~12날 보케를 고른다. 다각형 조리개에서 플레어를 켜면 가시 HDR 광원을 날 수에 맞는 방향으로 샘플링해 약한 회절 광선을 근사한다.
+
+`colorGrade`의 화이트 밸런스, 암부·중간톤·명부별 RGB 스톱, 리프트·감마·게인, 대비와 채도는 노출된 선형 RGB에서 적용한다. 디스플레이 인코딩 후에는 `colorGradingLut`와 `secondaryColorGradingLut`을 `colorGradingMix`로 혼합한다. 두 슬롯 모두 도메인을 가진 2³~64³의 3D `.cube` 파일을 지원하며 `colorGradingStrength`로 최종 적용 비율을 정한다.
+
+씬 설정 창에서 각 항목과 후처리 볼륨을 편집할 수 있다. 각 카메라의 위치를 기준으로 `postVolumes`의 전역 값과 지역 상자를 우선순위 순서로 평가한다. 상자의 바깥 표면에서 `blendDistance` 미터까지 거리 가중치를 적용하며, 볼륨이 지정한 항목만 혼합한다.
+
+### 하늘, 식생과 표면
+
+`dynamicAtmosphere`는 현재 방향광에서 태양 고도를 구해 파장별 레일리 산란과 에어로졸 산란을 계산한다. `aerosolDensity`로 연무를 조절한다. `cloudCoverage`는 고도 1,250~2,400m의 구름층을 제어한다. 구름 밀도와 햇빛의 감쇠를 시선 방향으로 적분한다. 스카이 패스가 그리는 구름이며, 지형에 드리워지는 구름 그림자와 IBL 큐브의 실시간 갱신은 별도 작업이다.
+
+`windVelocity`의 두 성분은 월드 X와 Z의 초속 미터다. 애플리케이션이 `weatherTime`에 시뮬레이션 초를 전달한다. `Vertex3D::windWeight`를 뿌리에서 0, 끝에서 1로 지정하고 `Material3D::windAmplitude`에 최대 변위(미터)를 준다. 컬러·그림자·모션 패스가 같은 변형을 사용한다. `subsurfaceRadius`는 RGB별 확산 길이(미터)다. 국소 곡률로 입사 확산광을 적분하고 `subsurfaceThickness`가 양수이면 얇은 재질의 역광 투과도 계산한다.
+
+`AppendProjectedDecal`은 수신 메시의 삼각형을 투영 상자의 여섯 면으로 클리핑하고 보간한 노멀과 UV를 생성한다. `uvOrigin`과 `uvSize`로 아틀라스의 영역을 선택한다. `AppendProjectedDecals`는 낮은 `layer`부터 순서대로 같은 메시 버퍼에 추가한다. 결과는 `Mesh3D::Upload`로 업로드하고 알베도·노멀·거칠기·AO를 갖는 PBR 재질로 합성한다. Frontier County는 노면 균열, 진흙, 침식, 물가의 퇴적물, 바위 접지부, 플레이어의 신발 자국과 차량의 타이어 자국을 이 경로로 그린다.
+
+### 렌즈 효과
+
+`Render3DSettings`에서 다음 효과의 강도를 개별 조절한다. 기본값은 모두 0이다. 3D 뷰를 합성한 뒤 UI를 그리므로 글자와 조작 요소는 렌즈의 영향을 받지 않는다.
+
+| 필드 | 범위와 동작 |
+| --- | --- |
+| `lensFlareStrength` | 0~2. 화면 안의 밝은 HDR 광원에서 광축 반대편의 고스트와 헤일로를 만든다. 블룸을 꺼도 작동한다. |
+| `vignette` | 0~1. 센서 중앙에서 모서리로 갈수록 노출을 낮춘다. |
+| `filmGrain` | 0~1. 최종 색 보정 후 중간 밝기 영역에 매 프레임 다른 입자를 더한다. |
+| `chromaticAberration` | 1080p에서 0~10픽셀. 광축에서 멀어질수록 빨강·파랑 채널의 표본 위치를 벌린다. |
+| `lensDistortion` | −0.35~+0.35. 부호로 방사 왜곡 방향을 바꾸며, 화면비에 맞춰 소스 영상을 샘플링한다. |
