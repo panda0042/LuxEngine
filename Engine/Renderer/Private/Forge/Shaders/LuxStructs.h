@@ -14,6 +14,9 @@ STRUCT(LuxDraw) {
     DATA(float4, water, None); // RGB absorption per world unit and index of refraction
     DATA(float4, textureOptions, None);
     DATA(float4, coastalBreaker, None);
+    DATA(float4x4, previousViewProjectionModel, None);
+    DATA(float4, emissive, None);
+    DATA(float4, projectionOptions, None);
 };
 
 // Lighting set with SetLighting (16 point lights, like the Vulkan backend).
@@ -41,6 +44,12 @@ STRUCT(LuxSceneData) {
     DATA(float4, rayOptions, None);    // effects mask, distance, bounces, diffuse strength
     DATA(float4, waterReflection, None);
     DATA(uint4, virtualShadowPages, None);
+    DATA(float4x4, previousWaterViewProjection, None);
+    DATA(float4, waterTemporal, None);
+    DATA(float4, waterPreviousCamera, None);
+    DATA(float4, coastalShore, None);
+    DATA(float4, colorGrading, None);
+    DATA(float4, outputSize, None);
 };
 
 #endif

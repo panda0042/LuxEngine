@@ -293,7 +293,8 @@ private:
                      !mesh->material.normalTexture.empty() ||
                      !mesh->material.metallicTexture.empty() ||
                      !mesh->material.roughnessTexture.empty() ||
-                     !mesh->material.occlusionTexture.empty()) &&
+                     !mesh->material.occlusionTexture.empty() ||
+                     !mesh->material.emissiveTexture.empty()) &&
                     !hasUvs)
                     throw std::runtime_error("텍스처를 적용할 UV 좌표가 없는 모델입니다: " +
                                              mesh->meshPath);
@@ -320,7 +321,7 @@ private:
                 for (const auto* texturePath :
                      {&mesh->material.baseColorTexture, &mesh->material.normalTexture,
                       &mesh->material.metallicTexture, &mesh->material.roughnessTexture,
-                      &mesh->material.occlusionTexture}) {
+                      &mesh->material.occlusionTexture, &mesh->material.emissiveTexture}) {
                     const auto& resource = *texturePath;
                     if (resource.empty())
                         continue;

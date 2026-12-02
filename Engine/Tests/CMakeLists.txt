@@ -173,10 +173,16 @@ set_tests_properties(Engine_csharp PROPERTIES LABELS "headless;scripting" TIMEOU
 
 add_executable(LuxForgeBackendTests ForgeBackendTest.cpp)
 target_link_libraries(LuxForgeBackendTests PRIVATE LuxEngine::Engine)
+if(WIN32)
+    target_link_libraries(LuxForgeBackendTests PRIVATE user32)
+endif()
 target_include_directories(LuxForgeBackendTests PRIVATE "${PROJECT_SOURCE_DIR}/Engine/Renderer/Private")
+target_compile_definitions(LuxForgeBackendTests PRIVATE
+    LUX_EMISSIVE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Fixtures"
+    LUX_TAA_SKIN_FIXTURE="${PROJECT_SOURCE_DIR}/samples/Assets/FrontierPeople/hiker/model.fbx")
 lux_set_target_warnings(LuxForgeBackendTests)
 lux_copy_runtime(LuxForgeBackendTests)
-foreach(suite diagnostics basics misuse ownership resize lifecycle frames drawing meshes scene3d materials material_textures large_mips scene_submission water_composite ocean_fft froxel_fog ray_traced_lighting restir_lighting radiance_cascades virtual_shadow_map)
+foreach(suite diagnostics basics misuse ownership resize lifecycle frames drawing meshes scene3d materials material_textures large_mips scene_submission water_composite ocean_fft froxel_fog scene_post_processing emissive_bloom taa_motion_vectors nvidia_dlss ray_traced_lighting ray_instance_pool ray_emissive restir_lighting radiance_cascades virtual_shadow_map)
     add_test(NAME Forge_${suite} COMMAND LuxForgeBackendTests ${suite})
     set_tests_properties(Forge_${suite} PROPERTIES LABELS "gpu;forge" TIMEOUT 180 SKIP_RETURN_CODE 77
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxForgeBackendTests>" ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")

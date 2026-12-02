@@ -6,6 +6,7 @@
 #include "LuxRadianceCascadesSampling.h"
 #if defined(VULKAN)
 #include "LuxRayVisibility.h"
+#include "LuxRayMaterialTypes.h"
 
 float3 CascadeRayDirection(uint2 cell, uint angles) {
     // A uniform azimuth and uniform cosine of the polar angle give equal solid angles.
@@ -66,11 +67,11 @@ float4 TraceCascadeInterval(float3 position, float3 direction) {
     }
     RayQueryEndForEachCandidate(hit)
     if (RayQueryIsHitTriangle(hit)) {
-        const uint instance = 5u * RayQueryInstanceID(hit);
+        const uint instance = LUX_RAY_INSTANCE_STRIDE * RayQueryInstanceID(hit);
         const float4 material = gRayInstances[instance];
         const float4 optics = gRayInstances[instance + 1u];
         const uint primitive = asuint(optics.z) + RayQueryPrimitiveIndex(hit);
-        const float3 local = gRayTriangles[primitive].xyz;
+        const float3 local = gRayTriangles[LUX_RAY_TRIANGLE_STRIDE * primitive].xyz;
         float3 normal = float3(dot(gRayInstances[instance + 2u].xyz, local),
                                dot(gRayInstances[instance + 3u].xyz, local),
                                dot(gRayInstances[instance + 4u].xyz, local));

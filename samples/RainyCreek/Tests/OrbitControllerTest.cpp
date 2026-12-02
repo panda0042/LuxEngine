@@ -112,6 +112,21 @@ void TestEventPartitioning() {
     CheckCamera(manyFrames, 1.6f);
 }
 
+void TestCinematicTransition() {
+    using namespace RainyCreek;
+    const OrbitState first{3.1f, .20f, 10.f, {0, 1, -2}};
+    const OrbitState second{-3.1f, .40f, 18.f, {2, 3, 0}};
+    Check(Same(BlendOrbit(first, second, 0.), first), "transition begins at the manual pose");
+    Check(Same(BlendOrbit(first, second, 1.), second), "transition ends at the cinematic pose");
+    Check(Same(BlendOrbit(first, second, std::numeric_limits<double>::quiet_NaN()), first),
+          "non-finite transition progress retains the manual pose");
+    const auto halfway = BlendOrbit(first, second, .5);
+    Check(std::abs(halfway.yaw) > 3.13f && Near(halfway.pitch, .30f) &&
+              Near(halfway.distance, 14.f) && Near(halfway.target.x, 1.f) &&
+              Near(halfway.target.y, 2.f) && Near(halfway.target.z, -1.f),
+          "transition must take the short turn across the yaw boundary");
+}
+
 void TestPanScaleAndDirection() {
     RainyCreek::OrbitController nearView;
     RainyCreek::OrbitController farView;
@@ -139,6 +154,7 @@ int RunRainyCreekOrbitTests(int, char**) {
         TestLimitsAndReset();
         TestInvalidInput();
         TestEventPartitioning();
+        TestCinematicTransition();
         TestPanScaleAndDirection();
         std::cout << "Rainy Creek orbit checks passed\n";
         return 0;

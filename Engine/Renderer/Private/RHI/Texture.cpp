@@ -14,10 +14,12 @@ GpuTexture::~GpuTexture() {
 GpuTexture::GpuTexture(GpuTexture&& other) noexcept
     : owner_(std::move(other.owner_)), handle_(other.handle_), width_(other.width_),
       height_(other.height_), mipCount_(other.mipCount_), storageBytes_(other.storageBytes_),
-      alphaMaskCutoff_(other.alphaMaskCutoff_), colorSpace_(other.colorSpace_) {
+      alphaMaskCutoff_(other.alphaMaskCutoff_),
+      preservesNormalVariance_(other.preservesNormalVariance_), colorSpace_(other.colorSpace_) {
     other.owner_.reset();
     other.handle_ = 0;
     other.width_ = other.height_ = 0;
+    other.preservesNormalVariance_ = false;
     other.colorSpace_ = TextureColorSpace::Linear;
 }
 
@@ -32,9 +34,11 @@ GpuTexture& GpuTexture::operator=(GpuTexture&& other) noexcept {
         mipCount_ = other.mipCount_;
         storageBytes_ = other.storageBytes_;
         alphaMaskCutoff_ = other.alphaMaskCutoff_;
+        preservesNormalVariance_ = other.preservesNormalVariance_;
         other.owner_.reset();
         other.handle_ = 0;
         other.width_ = other.height_ = 0;
+        other.preservesNormalVariance_ = false;
         other.colorSpace_ = TextureColorSpace::Linear;
     }
     return *this;
@@ -54,13 +58,15 @@ bool GpuTexture::Initialize(GpuDevice* device, uint32 width, uint32 height, cons
          sampling.addressMode != TextureAddressMode::Repeat))
         return false;
     alphaMaskCutoff = std::ceil(alphaMaskCutoff * 255.f) / 255.f;
+    const bool preserveNormalVariance = sampling.normalMap && sampling.preserveNormalVariance &&
+                                        layout.mipCount > 1;
     std::array<const void*, Rhi::MaxTextureMipLevels> mipPixels{pixelData};
     std::vector<TextureMipLevel> tail;
     if (layout.mipCount > 1 && (pixelData || sampling.normalMap)) {
         const std::span<const uint8> basePixels(static_cast<const uint8*>(pixelData),
                                                 pixelData ? size_t(width) * height * 4 : 0);
         if (!Rhi::BuildTextureMipTail(width, height, basePixels, colorSpace, sampling.normalMap,
-                                      tail, alphaMaskCutoff))
+                                      tail, alphaMaskCutoff, preserveNormalVariance))
             return false;
         for (size_t level = 0; level < tail.size(); ++level)
             mipPixels[level + 1] = tail[level].pixels.data();
@@ -77,6 +83,7 @@ bool GpuTexture::Initialize(GpuDevice* device, uint32 width, uint32 height, cons
     colorSpace_ = colorSpace;
     mipCount_ = layout.mipCount;
     alphaMaskCutoff_ = layout.mipCount > 1 ? alphaMaskCutoff : 0;
+    preservesNormalVariance_ = preserveNormalVariance;
     storageBytes_ = layout.bytes;
     return true;
 }
@@ -91,6 +98,7 @@ void GpuTexture::Release() {
     mipCount_ = 0;
     storageBytes_ = 0;
     alphaMaskCutoff_ = 0;
+    preservesNormalVariance_ = false;
 }
 
 bool GpuTexture::IsValid() const {

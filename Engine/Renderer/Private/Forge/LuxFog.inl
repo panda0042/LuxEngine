@@ -1,6 +1,6 @@
 // Compiled inside LuxForge.cpp alongside the scene and device resource helpers.
 
-constexpr uint32_t kFogUniformStride = 256;
+constexpr uint32_t kFogUniformStride = 1024;
 constexpr ResourceState kFogVolumeSample = RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr ResourceState kFogVolumeWrite = RESOURCE_STATE_UNORDERED_ACCESS;
 
@@ -17,9 +17,15 @@ struct FogConstants {
     float shadowOptions[4];
     float composite[4];
     uint32_t virtualShadowPages[4];
+    uint32_t pointCount[4];
+    float pointPositionRadius[LUX_FOG_POINT_LIGHTS][4];
+    float pointRadiance[LUX_FOG_POINT_LIGHTS][4];
+    float localCenterExtinction[8][4];
+    float localInverseRadii[8][4];
+    float localAlbedo[8][4];
 };
 
-static_assert(sizeof(FogConstants) == 240);
+static_assert(sizeof(FogConstants) == 896 && sizeof(FogConstants) <= kFogUniformStride);
 
 void ShutdownFog(LuxForgeDevice* device) {
     auto* fog = device->fog;
@@ -106,25 +112,14 @@ bool InitFog(LuxForgeDevice* device) {
     graphics.pShaderProgram = fog.compositeShader;
     graphics.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
     graphics.mRenderTargetCount = 1;
-    auto swapFormat = static_cast<TinyImageFormat>(device->swapChain->ppRenderTargets[0]->mFormat);
-    graphics.pColorFormats = &swapFormat;
-    graphics.mDepthStencilFormat = kDepthFormat;
+    TinyImageFormat colorFormat = kHdrFormat;
+    graphics.pColorFormats = &colorFormat;
     graphics.mSampleCount = SAMPLE_COUNT_1;
     RasterizerStateDesc raster = {};
     raster.mCullMode = CULL_MODE_NONE;
     graphics.pRasterizerState = &raster;
     DepthStateDesc depth = {};
     graphics.pDepthState = &depth;
-    BlendStateDesc blend = {};
-    blend.mSrcFactors[0] = BC_SRC_ALPHA;
-    blend.mDstFactors[0] = BC_ONE_MINUS_SRC_ALPHA;
-    blend.mBlendModes[0] = BM_ADD;
-    blend.mSrcAlphaFactors[0] = BC_ONE;
-    blend.mDstAlphaFactors[0] = BC_ONE_MINUS_SRC_ALPHA;
-    blend.mBlendAlphaModes[0] = BM_ADD;
-    blend.mColorWriteMasks[0] = COLOR_MASK_ALL;
-    blend.mRenderTargetMask = BLEND_STATE_TARGET_0;
-    graphics.pBlendState = &blend;
     addPipeline(device->renderer, &composite, &fog.compositePipeline);
     fog.ready = fog.computePipeline && fog.compositePipeline;
     return fog.ready;
@@ -165,8 +160,10 @@ void FillFogConstants(LuxForgeDevice* device, const LuxForgeScene& scene, bool s
         std::memcpy(fog.shadowOptions, scene.shadowOptions, sizeof(fog.shadowOptions));
     fog.composite[0] = 1.f / device->width;
     fog.composite[1] = 1.f / device->height;
-    fog.composite[2] = scene.camera[3];
-    fog.composite[3] = float(uint32_t(scene.options[2]) & 1u);
+    fog.pointCount[1] = std::min(scene.fogVolumeCount, 8u);
+    std::memcpy(fog.localCenterExtinction, scene.fogVolumes, sizeof(fog.localCenterExtinction));
+    std::memcpy(fog.localInverseRadii, scene.fogInverseRadii, sizeof(fog.localInverseRadii));
+    std::memcpy(fog.localAlbedo, scene.fogVolumeAlbedo, sizeof(fog.localAlbedo));
 
     const auto* lights = reinterpret_cast<const float*>(
         static_cast<const uint8_t*>(device->lightBuffers[device->frameSlot]->pCpuMappedAddress) +
@@ -176,13 +173,51 @@ void FillFogConstants(LuxForgeDevice* device, const LuxForgeScene& scene, bool s
         fog.lightRadiance[axis] = std::max(lights[axis + 4], 0.f) * std::max(lights[7], 0.f);
         fog.ambientRadiance[axis] = scene.environment[axis] * scene.environment[3];
     }
+
+    uint32_t count = 0;
+    std::memcpy(&count, lights + 8, sizeof(count));
+    const auto dot = [](const float* a, const float* b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    };
+    const float rightSquared = dot(scene.right, scene.right);
+    const float upSquared = dot(scene.up, scene.up);
+    const float rightNormal = std::sqrt(rightSquared * (1.f + rightSquared));
+    const float upNormal = std::sqrt(upSquared * (1.f + upSquared));
+    for (uint32_t i = 0; i < std::min(count, 16u) && fog.pointCount[0] < LUX_FOG_POINT_LIGHTS;
+         ++i) {
+        const float* position = lights + 16 + 4 * i;
+        const float* color = lights + 80 + 4 * i;
+        const float radius = position[3];
+        if (!(radius > 0 && std::isfinite(radius) && color[3] > 0 && std::isfinite(color[3])))
+            continue;
+        const float depth = dot(position, scene.forward);
+        if (!std::isfinite(depth) || depth + radius <= 0 || depth - radius >= scene.fogOptions[0] ||
+            std::abs(dot(position, scene.right)) > depth * rightSquared + radius * rightNormal ||
+            std::abs(dot(position, scene.up)) > depth * upSquared + radius * upNormal)
+            continue;
+        const float radiance[3] = {std::max(color[0], 0.f) * color[3],
+                                   std::max(color[1], 0.f) * color[3],
+                                   std::max(color[2], 0.f) * color[3]};
+        if (!std::all_of(radiance, radiance + 3, [](float value) { return std::isfinite(value); }) ||
+            std::max({radiance[0], radiance[1], radiance[2]}) <= 0)
+            continue;
+        const uint32_t slot = fog.pointCount[0]++;
+        std::memcpy(fog.pointPositionRadius[slot], position, sizeof(fog.pointPositionRadius[slot]));
+        std::memcpy(fog.pointRadiance[slot], radiance, sizeof(radiance));
+    }
 }
 
-bool RenderFog(LuxForgeDevice* device, const LuxForgeScene& scene, uint32_t pass, bool water,
-               bool shadows, [[maybe_unused]] AccelerationStructure* rayScene = nullptr,
-               const uint32_t* virtualShadowPages = nullptr, Texture* resolved = nullptr) {
-    if (!(scene.fogColorDensity[3] > 0) || !(scene.fogOptions[0] > 0) || !InitFog(device))
-        return false;
+Texture* RenderFog(LuxForgeDevice* device, const LuxForgeScene& scene, uint32_t pass,
+                   Texture* source, LuxForgeDevice::SceneTarget& depth, bool shadows,
+                   [[maybe_unused]] AccelerationStructure* rayScene,
+                   const uint32_t* virtualShadowPages) {
+    if ((scene.fogColorDensity[3] <= 0 && scene.fogVolumeCount == 0) ||
+        !(scene.fogOptions[0] > 0) || !InitFog(device))
+        return nullptr;
+    auto& output = device->fogHdr;
+    if (!output.target && !AddSceneTarget(device, output, device->width, device->height, kHdrFormat,
+                                         8, "LuxForge fog HDR"))
+        return nullptr;
     auto& fog = *device->fog;
     const uint32_t entry = device->frameSlot * LuxForgeDevice::kMaxScenePasses + pass;
     const uint32_t offset = entry * kFogUniformStride;
@@ -199,8 +234,6 @@ bool RenderFog(LuxForgeDevice* device, const LuxForgeScene& scene, uint32_t pass
     std::memcpy(static_cast<uint8_t*>(fog.constants->pCpuMappedAddress) + offset, &constants,
                 sizeof(constants));
 
-    auto& color = water ? device->waterHdr : device->hdr;
-    auto& depth = water ? device->waterDepth : device->sceneDepth;
     DescriptorDataRange range = {offset, sizeof(FogConstants), 0};
     DescriptorData compute[3] = {};
     compute[0].ppBuffers = &fog.constants;
@@ -234,7 +267,6 @@ bool RenderFog(LuxForgeDevice* device, const LuxForgeScene& scene, uint32_t pass
     composite[0].ppBuffers = &fog.constants;
     composite[0].pRanges = &range;
     composite[1].mIndex = SRT_RES_IDX(LuxFogCompositeSrt, Persistent, gFogHdr);
-    Texture* source = resolved ? resolved : color.target->pTexture;
     composite[1].ppTextures = &source;
     composite[2].mIndex = SRT_RES_IDX(LuxFogCompositeSrt, Persistent, gFogDepth);
     composite[2].ppTextures = &depth.target->pTexture;
@@ -243,8 +275,7 @@ bool RenderFog(LuxForgeDevice* device, const LuxForgeScene& scene, uint32_t pass
     updateDescriptorSet(device->renderer, entry, fog.compositeSet, 4, composite);
 
     auto* cmd = device->element.pCmds[0];
-    // Reuse one grid for this viewport. Both the compute writes and the tone pass
-    // reads are serialized on the same graphics queue across all frames.
+    // The graphics queue serializes froxel writes and composite reads across frames.
     BufferBarrier write = {fog.volume, kFogVolumeSample, kFogVolumeWrite};
     BufferBarrier sample = {fog.volume, kFogVolumeWrite, kFogVolumeSample};
     cmdResourceBarrier(cmd, 1, &write, 0, nullptr, 0, nullptr);
@@ -256,10 +287,22 @@ bool RenderFog(LuxForgeDevice* device, const LuxForgeScene& scene, uint32_t pass
     ++device->frameStats.pipelineBinds;
     ++device->frameStats.computeDispatches;
 
-    BindPass(device, false, nullptr);
+    Transition(cmd, output, RESOURCE_STATE_RENDER_TARGET);
+    BindRenderTargetsDesc targets = {};
+    targets.mRenderTargetCount = 1;
+    targets.mRenderTargets[0].pRenderTarget = output.target;
+    targets.mRenderTargets[0].mLoadAction =
+        output.lastUsedFrame == 0 ? LOAD_ACTION_CLEAR : LOAD_ACTION_DONTCARE;
+    targets.mRenderTargets[0].mStoreAction = STORE_ACTION_STORE;
+    cmdBindRenderTargets(cmd, &targets);
+    cmdSetViewport(cmd, 0, 0, float(device->width), float(device->height), 0, 1);
+    cmdSetScissor(cmd, 0, 0, device->width, device->height);
     BindPipeline(device, cmd, fog.compositePipeline);
     BindDescriptors(device, cmd, entry, fog.compositeSet);
     cmdDraw(cmd, 3, 0);
+    cmdBindRenderTargets(cmd, nullptr);
+    Transition(cmd, output, RESOURCE_STATE_SHADER_RESOURCE);
+    output.lastUsedFrame = device->frameNumber + 1;
     device->frameStats.uniformBinds += 2;
     ++device->frameStats.drawCalls;
     ++device->frameStats.volumetricFogPasses;
@@ -267,5 +310,5 @@ bool RenderFog(LuxForgeDevice* device, const LuxForgeScene& scene, uint32_t pass
     if (ray)
         ++device->frameStats.rayVolumetricFogPasses;
 #endif
-    return true;
+    return output.target->pTexture;
 }

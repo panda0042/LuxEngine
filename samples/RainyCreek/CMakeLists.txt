@@ -14,6 +14,9 @@ add_executable(SampleRainyCreek
     Private/CreekRenderer.cpp
     Private/Capture.cpp)
 target_link_libraries(SampleRainyCreek PRIVATE RainyCreekScene)
+if(WIN32)
+    target_link_libraries(SampleRainyCreek PRIVATE user32)
+endif()
 lux_set_target_warnings(SampleRainyCreek)
 lux_copy_runtime(SampleRainyCreek)
 target_include_directories(SampleRainyCreek SYSTEM PRIVATE "${stb_SOURCE_DIR}")

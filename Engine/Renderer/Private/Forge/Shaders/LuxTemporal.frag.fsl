@@ -5,7 +5,7 @@ STRUCT(LuxTemporalData)
     DATA(float4, up, None);      // w: perspective coefficient B
     DATA(float4, forward, None);
     DATA(float4, viewport, None); // width, height and current NDC jitter
-    DATA(float4, history, None);  // x: history valid, y: pre-water depth available
+    DATA(float4, history, None);  // x: history valid, y: pre-water depth, z: motion vectors
 };
 #include "LuxTemporal.srt.h"
 
@@ -17,11 +17,22 @@ STRUCT(FullscreenOutput)
 STRUCT(TemporalOutput)
 {
     DATA(float4, color, SV_Target0);
-    DATA(float, depth, SV_Target1);
+    DATA(float2, depth, SV_Target1);
 #ifdef LUX_TEMPORAL_COMPOSITE
     DATA(float4, composite, SV_Target2);
 #endif
 };
+
+float3 ToHistoryColor(float3 color) {
+    const float center = (color.r + color.b) * 0.5f;
+    return float3((center + color.g) * 0.5f, color.r - color.b, color.g - center);
+}
+
+float3 FromHistoryColor(float3 color) {
+    const float center = color.x - color.z * 0.5f;
+    return max(float3(center + color.y * 0.5f, color.x + color.z * 0.5f,
+                      center - color.y * 0.5f), 0.0f);
+}
 
 ROOT_SIGNATURE(DefaultRootSignature)
 TemporalOutput PS_MAIN(FullscreenOutput In)
@@ -36,22 +47,36 @@ TemporalOutput PS_MAIN(FullscreenOutput In)
         : 0.0f;
     const bool water = eyeDepth > 0.0f && gTemporal.history.y >= 0.5f &&
         hardwareDepth < LoadTex2D(gTemporalOpaqueDepth, NO_SAMPLER, pixel, 0).r;
+    float4 motionSample = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if (!water && gTemporal.history.z >= 0.5f)
+        motionSample = LoadTex2D(gTemporalMotion, NO_SAMPLER, pixel, 0);
     TemporalOutput Out;
     Out.color = current;
-    Out.depth = water ? -eyeDepth : eyeDepth;
+    Out.depth = float2(water ? -eyeDepth : eyeDepth, motionSample.w);
 #ifdef LUX_TEMPORAL_COMPOSITE
     Out.composite = current;
 #endif
     if (eyeDepth <= 0.0f || gTemporal.history.x < 0.5f)
         RETURN(Out);
-
-    const float2 ndc = In.uv * 2.0f - 1.0f - gTemporal.viewport.zw;
-    const float3 position = eyeDepth * (gTemporal.forward.xyz + ndc.x * gTemporal.right.xyz +
-                                        ndc.y * gTemporal.up.xyz);
-    const float4 clip = mul(gTemporal.previousViewProjection, float4(position, 1.0f));
-    if (clip.w <= 0.0f)
+    if (water && gTemporal.history.w > 0.5f &&
+        LoadTex2D(gDedicatedWaterHistory, NO_SAMPLER, pixel, 0).a > 0.0f)
         RETURN(Out);
-    const float2 previousUv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+
+    float2 previousUv;
+    float previousEyeDepth;
+    if (motionSample.w > 0.0f) {
+        previousUv = In.position.xy / gTemporal.viewport.xy + motionSample.xy;
+        previousEyeDepth = motionSample.z;
+    } else {
+        const float2 ndc = In.uv * 2.0f - 1.0f - gTemporal.viewport.zw;
+        const float3 position = eyeDepth * (gTemporal.forward.xyz + ndc.x * gTemporal.right.xyz +
+                                            ndc.y * gTemporal.up.xyz);
+        const float4 clip = mul(gTemporal.previousViewProjection, float4(position, 1.0f));
+        previousEyeDepth = clip.w;
+        previousUv = clip.xy / max(clip.w, 1e-7f) * float2(0.5f, -0.5f) + 0.5f;
+    }
+    if (!(previousEyeDepth > 0.0f))
+        RETURN(Out);
     const float2 previous = previousUv * gTemporal.viewport.xy - 0.5f;
     if (previous.x < 0.0f || previous.y < 0.0f ||
         previous.x > gTemporal.viewport.x - 1.0f || previous.y > gTemporal.viewport.y - 1.0f)
@@ -60,8 +85,8 @@ TemporalOutput PS_MAIN(FullscreenOutput In)
     // Bilinear history, excluding samples from the wrong surface or uncovered pixels.
     const int2 base = int2(floor(previous));
     const float2 f = previous - float2(base);
-    const float epsilon = water ? max(0.023f, clip.w * 0.006f)
-                                : max(0.045f, clip.w * 0.012f);
+    const float epsilon = water ? max(0.023f, previousEyeDepth * 0.006f)
+                                : max(0.045f, previousEyeDepth * 0.012f);
     float3 accumulated = float3(0.0f, 0.0f, 0.0f);
     float confidence = 0.0f;
     UNROLL for (int j = 0; j < 2; ++j)
@@ -69,9 +94,10 @@ TemporalOutput PS_MAIN(FullscreenOutput In)
         UNROLL for (int i = 0; i < 2; ++i)
         {
             const int2 p = min(base + int2(i, j), size - 1);
-            const float d = LoadTex2D(gPreviousDepth, NO_SAMPLER, p, 0).r;
-            const float sampleDepth = water ? -d : d;
-            if (sampleDepth > 0.0f && abs(sampleDepth - clip.w) < epsilon)
+            const float2 d = LoadTex2D(gPreviousDepth, NO_SAMPLER, p, 0).rg;
+            const float sampleDepth = water ? -d.x : d.x;
+            if (d.y == motionSample.w && sampleDepth > 0.0f &&
+                abs(sampleDepth - previousEyeDepth) < epsilon)
             {
                 const float weight = (i == 0 ? 1.0f - f.x : f.x) * (j == 0 ? 1.0f - f.y : f.y);
                 accumulated += LoadTex2D(gPreviousColor, NO_SAMPLER, p, 0).rgb * weight;
@@ -95,18 +121,29 @@ TemporalOutput PS_MAIN(FullscreenOutput In)
             RETURN(Out);
     }
 
-    float3 low = current.rgb, high = current.rgb;
+    const float3 center = ToHistoryColor(current.rgb);
+    float3 low = center, high = center;
+    float lumaSum = 0.0f;
+    float lumaSquared = 0.0f;
     UNROLL for (int y = -1; y <= 1; ++y)
     {
         UNROLL for (int x = -1; x <= 1; ++x)
         {
-            const float3 neighbor = LoadTex2D(gCurrentColor, NO_SAMPLER,
-                                           clamp(pixel + int2(x, y), int2(0, 0), size - 1), 0).rgb;
-            low = min(low, neighbor);
-            high = max(high, neighbor);
+            const int2 p = clamp(pixel + int2(x, y), int2(0, 0), size - 1);
+            const float4 neighbor = LoadTex2D(gCurrentColor, NO_SAMPLER, p, 0);
+            const float3 sampleColor = neighbor.a >= 0.999f ? ToHistoryColor(neighbor.rgb) : center;
+            low = min(low, sampleColor);
+            high = max(high, sampleColor);
+            lumaSum += sampleColor.x;
+            lumaSquared += sampleColor.x * sampleColor.x;
         }
     }
-    const float3 history = clamp(rawHistory, low, high);
+    const float mean = lumaSum / 9.0f;
+    const float deviation = sqrt(max(lumaSquared / 9.0f - mean * mean, 0.0f));
+    const float spread = 1.65f * deviation + 0.002f;
+    low.x = min(center.x, max(low.x, mean - spread));
+    high.x = max(center.x, min(high.x, mean + spread));
+    const float3 history = FromHistoryColor(clamp(ToHistoryColor(rawHistory), low, high));
     if (!water) {
         const float delta = length(current.rgb - history) / max(0.2f, length(current.rgb));
         weight = confidence * lerp(0.85f, 0.22f, saturate(max(delta, motion * 0.035f)));

@@ -253,6 +253,24 @@ if(WIN32)
     if(EXISTS "${TF_THIRD}/DirectXShaderCompiler/bin/x64/dxil.dll")
         list(APPEND LUX_FORGE_RUNTIME_DLLS "${TF_THIRD}/DirectXShaderCompiler/bin/x64/dxil.dll")
     endif()
+    set(LUX_DLSS_ROOT "${CMAKE_SOURCE_DIR}/external/LuxNvidiaDLSS" CACHE PATH "NVIDIA DLSS SDK")
+    set(_lux_ngx_lib "${LUX_DLSS_ROOT}/lib/Windows_x86_64/x64")
+    set(_lux_dlss_dll "${LUX_DLSS_ROOT}/lib/Windows_x86_64/rel/nvngx_dlss.dll")
+    if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "ARM"
+       AND EXISTS "${LUX_DLSS_ROOT}/include/nvsdk_ngx_helpers.h"
+       AND EXISTS "${_lux_ngx_lib}/nvsdk_ngx_d.lib"
+       AND EXISTS "${_lux_ngx_lib}/nvsdk_ngx_d_dbg.lib" AND EXISTS "${_lux_dlss_dll}")
+        target_compile_definitions(LuxForge PRIVATE LUX_FORGE_NVIDIA_DLSS)
+        target_include_directories(LuxForge SYSTEM PRIVATE "${LUX_DLSS_ROOT}/include")
+        target_link_libraries(LuxForge PRIVATE debug "${_lux_ngx_lib}/nvsdk_ngx_d_dbg.lib"
+            optimized "${_lux_ngx_lib}/nvsdk_ngx_d.lib")
+        list(APPEND LUX_FORGE_RUNTIME_DLLS "${_lux_dlss_dll}")
+        if(EXISTS "${LUX_DLSS_ROOT}/LICENSE.txt")
+            install(FILES "${LUX_DLSS_ROOT}/LICENSE.txt" DESTINATION share/LuxEngine/licenses
+                RENAME NVIDIA-DLSS.txt)
+        endif()
+        message(STATUS "LuxForge D3D12 NVIDIA DLSS SDK: ${LUX_DLSS_ROOT}")
+    endif()
     foreach(dll IN LISTS LUX_FORGE_RUNTIME_DLLS)
         add_custom_command(TARGET LuxForge POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}" "$<TARGET_FILE_DIR:LuxForge>")

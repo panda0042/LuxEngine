@@ -81,19 +81,24 @@ bool SameMaterial(Scene& scene, const Material3D& left, const Material3D& right)
                           value.roughness,
                           value.normalScale,
                           value.occlusionStrength,
+                          value.emissive.x,
+                          value.emissive.y,
+                          value.emissive.z,
+                          value.overrideEmissive,
                           value.textureSampling.mipmaps,
                           value.textureSampling.addressMode,
                           value.textureSampling.anisotropic,
                           value.textureSampling.normalMap,
                           value.alphaMode,
                           value.alphaCutoff,
-                          value.doubleSided};
+                          value.doubleSided,
+                          value.specularAntialiasing};
     };
     if (numbers(left) != numbers(right))
         return false;
-    for (const auto field :
-         {&Material3D::baseColorTexture, &Material3D::normalTexture, &Material3D::metallicTexture,
-          &Material3D::roughnessTexture, &Material3D::occlusionTexture}) {
+    for (const auto field : {&Material3D::baseColorTexture, &Material3D::normalTexture,
+                             &Material3D::metallicTexture, &Material3D::roughnessTexture,
+                             &Material3D::occlusionTexture, &Material3D::emissiveTexture}) {
         if ((left.*field).empty() != (right.*field).empty())
             return false;
         if (!(left.*field).empty() &&
@@ -106,7 +111,7 @@ bool SameMaterial(Scene& scene, const Material3D& left, const Material3D& right)
 bool UsesTextures(const Material3D& material) {
     return !material.baseColorTexture.empty() || !material.normalTexture.empty() ||
            !material.metallicTexture.empty() || !material.roughnessTexture.empty() ||
-           !material.occlusionTexture.empty();
+           !material.occlusionTexture.empty() || !material.emissiveTexture.empty();
 }
 
 std::string Label(Entity entity) {

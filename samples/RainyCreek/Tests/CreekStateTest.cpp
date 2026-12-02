@@ -108,6 +108,24 @@ void SettingsCommands() {
     Check(Near(state.GetSettings().exposure, .5), "Finite exposure adjustment was lost");
 }
 
+void StartupPresetReset() {
+    for (const auto lighting : {rc::Lighting::Dusk, rc::Lighting::Day}) {
+        rc::CreekState state(lighting, false);
+        Check(state.GetSettings().lighting == lighting, "Started with a different lighting preset");
+        state.SetTime(5.25);
+        state.Apply(rc::Command::Lighting);
+        state.Apply(rc::Command::Pause);
+        state.Apply(rc::Command::Water);
+        state.Apply(rc::Command::Lamps);
+        state.AdjustExposure(.3f);
+        state.Apply(rc::Command::Reset);
+        const auto& settings = state.GetSettings();
+        Check(settings.lighting == lighting && !settings.paused && !settings.lamps &&
+                  settings.water && Near(settings.exposure, 1.0) && Near(state.Time(), 5.25),
+              "Reset did not restore the startup preset and defaults at the current time");
+    }
+}
+
 void DeterministicPlacement() {
     const rc::CreekState first, second;
     const auto& left = first.Instances();
@@ -181,6 +199,15 @@ void Options() {
     Check(capture.frames > 0 && rc::ToUtf8(capture.capture) == "capture.png",
           "Capture did not select a bounded run");
     Check(Parse({"--capture", "capture.ppm"}).frames > 0, "PPM capture was rejected");
+    const auto preview = Parse({"--no-vsync", "--lamps-off"});
+    Check(preview.disableVsync && !preview.lamps, "Preview switches were not preserved");
+    const auto comparison = Parse({"--no-specular-aa", "--single-scale-bloom"});
+    Check(comparison.enhanced && !comparison.specularAntialiasing && !comparison.multiscaleBloom,
+          "Individual quality comparisons preserve the enhanced scene");
+    const auto trace = Parse({"--benchmark", "--benchmark-vsync", "--trace", "임시/프레임.csv"});
+    Check(trace.benchmark && trace.benchmarkVsync && rc::ToUtf8(trace.trace) == "임시/프레임.csv" &&
+              trace.frames == 240,
+          "Benchmark trace options were not preserved");
     for (const auto preset : {"night", "day"})
         Check(Parse({"--preset", preset}).lighting ==
                   (std::string(preset) == "night" ? rc::Lighting::Night : rc::Lighting::Day),
@@ -196,6 +223,7 @@ void Options() {
         Check(rejected, "Invalid command-line options were accepted");
     };
     rejects({"--frames", "0"});
+    rejects({"--benchmark", "--benchmark-vsync", "--no-vsync"});
     rejects({"--frames", "100001"});
     rejects({"--frames", "3junk"});
     rejects({"--time", "nan"});
@@ -210,6 +238,10 @@ void Options() {
     rejects({"--size", "20x20"});
     rejects({"--preset", "unknown"});
     rejects({"--capture", "capture.jpg"});
+    rejects({"--benchmark-vsync"});
+    rejects({"--trace", "trace.csv"});
+    rejects({"--benchmark", "--trace", "trace.txt"});
+    rejects({"--benchmark", "--trace", ""});
     rejects({"--time"});
     rejects({"--unknown"});
 
@@ -237,6 +269,7 @@ int RunStateTests(int, char**) {
     try {
         SimulationTime();
         SettingsCommands();
+        StartupPresetReset();
         DeterministicPlacement();
         Options();
         std::cout << "Rainy Creek state and option tests passed.\n";

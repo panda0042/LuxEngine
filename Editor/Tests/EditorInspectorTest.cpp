@@ -117,8 +117,18 @@ void TestFields(LuxUI::Application& app, const LuxUI::String& directory) {
     auto* mipmaps = window.findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("materialMipmaps"));
     auto* address = window.findChild<LuxUI::ComboBox*>(LUX_UI_TEXT("materialAddressMode"));
     auto* anisotropic = window.findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("materialAnisotropic"));
-    Check(alphaMode && alphaCutoff && doubleSided && mipmaps && address && anisotropic,
+    auto* specularAA =
+        window.findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("materialSpecularAntialiasing"));
+    Check(alphaMode && alphaCutoff && doubleSided && mipmaps && address && anisotropic && specularAA,
           "material mode and sampling controls exist");
+    Check(!specularAA->isChecked(), "existing materials start with specular antialiasing disabled");
+    specularAA->setChecked(true);
+    Check(selected().GetComponent<MeshRendererComponent>().material.specularAntialiasing,
+          "specular antialiasing edits reach the scene");
+    undo->undo();
+    Check(!selected().GetComponent<MeshRendererComponent>().material.specularAntialiasing,
+          "specular antialiasing undo restores the scene");
+    undo->redo();
     alphaMode->setCurrentIndex(2);
     Check(selected().GetComponent<MeshRendererComponent>().material.alphaMode ==
               MaterialAlphaMode::Blend,
@@ -145,7 +155,7 @@ void TestFields(LuxUI::Application& app, const LuxUI::String& directory) {
               !editedMaterial.textureSampling.mipmaps &&
               editedMaterial.textureSampling.addressMode == TextureAddressMode::Clamp &&
               !editedMaterial.textureSampling.anisotropic && editedMaterial.normalScale == 2 &&
-              editedMaterial.occlusionStrength == .4f,
+              editedMaterial.occlusionStrength == .4f && editedMaterial.specularAntialiasing,
           "material controls preserve authored settings");
     auto* tileGroup = Group(window, "TILEMAP");
     const auto dimensions = tileGroup->findChildren<LuxUI::SpinBox*>();

@@ -62,7 +62,10 @@ bool ValidateRender3DSettings(const Render3DSettings& s) {
            (s.waterReflection.faceSize == 128 || s.waterReflection.faceSize == 256 ||
             s.waterReflection.faceSize == 512) &&
            bounded(s.radianceCascades.strength, 0, 1) &&
-           bounded(s.radianceCascades.spacing, .5, 64);
+           bounded(s.radianceCascades.spacing, .5, 64) && bounded(s.bloom.intensity, 0, 4) &&
+           bounded(s.bloom.threshold, 0, 65504) &&
+           bounded(s.colorGrading.saturation, 0, 2) && bounded(s.colorGrading.contrast, .5, 2) &&
+           bounded(s.colorGrading.temperature, -1, 1) && bounded(s.colorGrading.vignette, 0, 1);
 }
 
 bool IsDefaultRender3DSettings(const Render3DSettings& s) {
@@ -81,8 +84,11 @@ bool IsDefaultRender3DSettings(const Render3DSettings& s) {
             v.fog.anisotropy, v.fog.rayTracedShadows, v.rayTracing.restirDirect,
             v.rayTracing.restirIndirect, v.virtualShadows, v.waterReflection.environmentPath,
             v.waterReflection.rotation, v.waterReflection.intensity, v.waterReflection.faceSize,
+            v.waterReflection.temporalAntialiasing,
             v.radianceCascades.strength, v.radianceCascades.spacing, v.screenSpaceAntialiasing,
-            v.temporalAntialiasing, v.rayTracing.waterReflections);
+            v.temporalAntialiasing, v.rayTracing.waterReflections,
+            v.rayTracing.inheritWaterReflections, v.bloom.enabled, v.bloom.intensity,
+            v.bloom.threshold, v.bloom.multiscale, v.colorGrading);
     };
     return fields(s) == fields(d);
 }

@@ -11,6 +11,7 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -19,11 +20,22 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef near
+#undef far
+#endif
 
 using namespace LuxEngine;
 
@@ -109,21 +121,94 @@ bool CentreIs(const GpuFrameCapture& capture, int r, int g, int b) {
     return Near(p[0], r) && Near(p[1], g) && Near(p[2], b) && p[3] == 255;
 }
 
+#if defined(_WIN32)
+HMONITOR NativeMonitor(SDL_DisplayID display) {
+    return static_cast<HMONITOR>(SDL_GetPointerProperty(
+        SDL_GetDisplayProperties(display), SDL_PROP_DISPLAY_WINDOWS_HMONITOR_POINTER, nullptr));
+}
+
+std::wstring NativeMonitorName(HMONITOR monitor) {
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    return GetMonitorInfoW(monitor, reinterpret_cast<MONITORINFO*>(&info)) ? info.szDevice : L"";
+}
+#endif
+
+SDL_DisplayID FindTestDisplay(const char* requested) {
+    unsigned number = 0;
+    const auto* end = requested + SDL_strlen(requested);
+    const auto parsed = std::from_chars(requested, end, number);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || number == 0)
+        return 0;
+    int count = 0;
+    auto* displays = SDL_GetDisplays(&count);
+    SDL_DisplayID result = 0;
+    if (displays) {
+#if defined(_WIN32)
+        const auto wanted = L"\\\\.\\DISPLAY" + std::to_wstring(number);
+        for (int i = 0; i < count && !result; ++i)
+            if (NativeMonitorName(NativeMonitor(displays[i])) == wanted)
+                result = displays[i];
+#else
+        if (number <= static_cast<unsigned>(count))
+            result = displays[number - 1];
+#endif
+    }
+    SDL_free(displays);
+    return result;
+}
+
+bool IsOnDisplay(SDL_Window* window, SDL_DisplayID display) {
+    if (SDL_GetDisplayForWindow(window) != display)
+        return false;
+#if defined(_WIN32)
+    const auto hwnd = static_cast<HWND>(SDL_GetPointerProperty(
+        SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    const auto monitor = NativeMonitor(display);
+    return hwnd && monitor && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == monitor;
+#else
+    return true;
+#endif
+}
+
 struct Session {
     Window window;
     GpuDevice gpu;
     bool ok = false;
+    SDL_DisplayID testDisplay = 0;
 
     explicit Session(uint32 width = 320, uint32 height = 240, GpuDeviceConfig config = {},
                      bool hidden = false) {
+        const auto* displayNumber = SDL_getenv("LUX_FORGE_TEST_MONITOR");
         WindowProps props;
         props.width = width;
         props.height = height;
         props.title = "LuxEngine Forge backend verification";
-        props.hidden = hidden;
+        props.hidden = hidden || displayNumber;
         props.vulkan = false;
         if (!window.Initialize(props))
             return;
+        if (displayNumber) {
+            auto* native = window.GetNativeHandle();
+            testDisplay = FindTestDisplay(displayNumber);
+            const int center = static_cast<int>(SDL_WINDOWPOS_CENTERED_DISPLAY(testDisplay));
+            if (!testDisplay || !SDL_SetWindowPosition(native, center, center) ||
+                (!hidden && !SDL_ShowWindow(native)) || !SDL_SyncWindow(native) ||
+                !IsOnDisplay(native, testDisplay)) {
+                std::printf("  requested display %s is unavailable: %s\n", displayNumber,
+                            SDL_GetError());
+                return;
+            }
+            SDL_Rect bounds{};
+            if (!SDL_GetDisplayBounds(testDisplay, &bounds))
+                return;
+            std::printf("  display %s verified: SDL id=%u bounds=(%d,%d %dx%d)\n", displayNumber,
+                        testDisplay, bounds.x, bounds.y, bounds.w, bounds.h);
+#if defined(_WIN32)
+            std::printf("  native monitor: %ls\n",
+                        NativeMonitorName(NativeMonitor(testDisplay)).c_str());
+#endif
+        }
         ok = gpu.Initialize(window, config);
         if (!ok)
             std::printf("  init failed: %s\n", gpu.GetLastError().c_str());
@@ -2715,6 +2800,81 @@ void MaterialModes() {
     }
 }
 
+void SpecularAntialiasing() {
+    Session session(97, 97, {}, true);
+    if (!session.ok)
+        return Check(false, "session for specular antialiasing");
+    const std::array<Vertex3D, 4> vertices{{{{-1, -1, 0}, {0, 0, 1}, {0, 0}},
+                                            {{1, -1, 0}, {0, 0, 1}, {1, 0}},
+                                            {{1, 1, 0}, {0, 0, 1}, {1, 1}},
+                                            {{-1, 1, 0}, {0, 0, 1}, {0, 1}}}};
+    auto curvedNormals = vertices;
+    for (auto& vertex : curvedNormals)
+        vertex.normal = {vertex.position.x * .6, 0, .8};
+    constexpr std::array<uint32, 6> indices{0, 1, 2, 0, 2, 3};
+    Mesh3D flat, curved;
+    if (!flat.Upload(&session.gpu, vertices, indices) ||
+        !curved.Upload(&session.gpu, curvedNormals, indices))
+        return Check(false, "specular antialiasing fixtures upload");
+
+    Renderer3D::Context context(&session.gpu);
+    PerspectiveCamera camera(ToRadians(60), 1, .1, 10);
+    camera.SetPosition({0, 0, 3});
+    camera.SetTarget({0, 0, 0});
+    Render3DSettings settings;
+    settings.shadows = settings.imageBasedLighting = settings.toneMapping = false;
+    settings.environmentColor = {};
+    settings.sun.direction = {0, 0, -1};
+    settings.sun.intensity = .008f;
+    Material3D material;
+    material.albedoColor = {0, 0, 0, 1};
+    material.alphaMode = MaterialAlphaMode::Opaque;
+    material.roughness = .09f;
+    const auto render = [&](const Mesh3D& mesh, bool enabled, double offsetX = 0) {
+        material.specularAntialiasing = enabled;
+        GpuFrameCapture image;
+        if (!CaptureFrame(session, image, [&] {
+                if (!session.gpu.Clear(0, 0, 0, 1))
+                    return false;
+                context.BeginScene(camera, settings, 1);
+                context.DrawMesh(mesh, Mat4::Translate({offsetX, 0, 0}), material);
+                context.EndScene();
+                return context.GetLastAssetError().empty();
+            })) {
+            Check(false, "specular antialiasing frame captures");
+            return 0;
+        }
+        int peak = 0;
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dy = -1; dy <= 1; ++dy)
+                peak = std::max(peak, At(image, .5f + dx / float(image.width),
+                                         .5f + dy / float(image.height))[0]);
+        return peak;
+    };
+    const int flatLegacy = render(flat, false), flatFiltered = render(flat, true);
+    const int curvedLegacy = render(curved, false), curvedFiltered = render(curved, true);
+    std::printf("  specular peak flat %d->%d, varying normals %d->%d\n", flatLegacy, flatFiltered,
+                curvedLegacy, curvedFiltered);
+    Check(flatLegacy > 50 && std::abs(flatLegacy - flatFiltered) <= 1,
+          "specular antialiasing preserves a flat glossy highlight");
+    Check(curvedLegacy > 50 && curvedFiltered > 10 && curvedLegacy > curvedFiltered + 8,
+          "specular antialiasing suppresses a narrow peak across varying normals");
+
+    const double pixelWidth = 6.0 * std::tan(ToRadians(30)) / 97.0;
+    const auto peakRange = [&](bool enabled) {
+        std::array<int, 5> peaks{};
+        for (size_t i = 0; i < peaks.size(); ++i)
+            peaks[i] = render(curved, enabled, pixelWidth * static_cast<double>(i) / 8.0);
+        const auto [low, high] = std::minmax_element(peaks.begin(), peaks.end());
+        return *high - *low;
+    };
+    const int movingLegacy = peakRange(false), movingFiltered = peakRange(true);
+    std::printf("  specular subpixel peak range %d->%d across half a pixel of motion\n",
+                movingLegacy, movingFiltered);
+    Check(movingLegacy > 0 && movingFiltered < movingLegacy,
+          "specular antialiasing reduces highlight fluctuation during subpixel motion");
+}
+
 void MaterialTextures() {
     std::printf("[material textures]\n");
     Session session(96, 96);
@@ -2902,6 +3062,29 @@ void MaterialTextures() {
     material.textureSampling.anisotropic = true;
     Check(render(material, &repeatPlane)[0] > 20, "anisotropic Repeat sampler renders");
 
+    auto withoutUvs = vertices;
+    for (auto& vertex : withoutUvs)
+        vertex.texCoords = {.125, .5};
+    Mesh3D projectedPlane;
+    Check(projectedPlane.Upload(&session.gpu, withoutUvs, indices), "constant UV plane uploads");
+    Material3D projected = material;
+    projected.alphaMode = MaterialAlphaMode::Opaque;
+    projected.textureSampling.anisotropic = false;
+    const auto legacyProjection = renderFrame(projected, &projectedPlane);
+    const auto legacyLeft = At(legacyProjection, .4f, .5f);
+    const auto legacyRight = At(legacyProjection, .6f, .5f);
+    projected.triplanarScale = 1.f;
+    const auto triplanarFrame = renderFrame(projected, &projectedPlane);
+    const auto triLeft = At(triplanarFrame, .4f, .5f);
+    const auto triRight = At(triplanarFrame, .6f, .5f);
+    Check(difference(legacyLeft, legacyRight) <= 1 && triLeft[1] > triLeft[0] + 20 &&
+              triRight[0] > triRight[1] + 20,
+          "object-space triplanar color projects onto a surface with constant UVs");
+    projected.normalTexture = tilted;
+    const auto triplanarNormalFrame = renderFrame(projected, &projectedPlane);
+    Check(difference(triRight, At(triplanarNormalFrame, .6f, .5f)) > 15,
+          "object-space triplanar normal maps light a surface with constant UVs");
+
     constexpr size_t maskSize = 64;
     std::vector<uint8> mask(18 + maskSize * maskSize * 4, 255);
     std::fill_n(mask.begin(), 18, uint8{0});
@@ -2933,6 +3116,38 @@ void MaterialTextures() {
                 covered += capture.rgba[(size_t(y) * capture.width + x) * 4] > 20;
         Check(std::abs(covered - expected) <= 4, "minified alpha mask retains authored coverage");
     }
+    std::array<uint8, 8 * 8 * 4> opposingNormals{};
+    for (size_t i = 0; i < opposingNormals.size(); i += 4) {
+        opposingNormals[i] = (i / 4) % 2 == 0 ? 229 : 26;
+        opposingNormals[i + 1] = 128;
+        opposingNormals[i + 2] = 204;
+        opposingNormals[i + 3] = 255;
+    }
+    TextureSampling normalMipSampling{true, TextureAddressMode::Repeat, false, true};
+    GpuTexture normalizedMips, varianceMips;
+    Check(normalizedMips.Initialize(&session.gpu, 8, 8, opposingNormals.data(), TextureFilter::Linear,
+                                     TextureColorSpace::Linear, normalMipSampling),
+          "normalized normal mips upload");
+    normalMipSampling.preserveNormalVariance = true;
+    Check(varianceMips.Initialize(&session.gpu, 8, 8, opposingNormals.data(), TextureFilter::Linear,
+                                   TextureColorSpace::Linear, normalMipSampling),
+          "variance-preserving normal mips upload");
+    Material3D glossy;
+    glossy.albedoColor = {.18f, .18f, .18f, 1};
+    glossy.roughness = .22f;
+    glossy.metallic = .8f;
+    glossy.textureSampling.anisotropic = false;
+    glossy.specularAntialiasing = true;
+    MaterialTextures3D normalMipMaps;
+    normalMipMaps.normal = &normalizedMips;
+    runtimeTextures = &normalMipMaps;
+    const int narrowPeak = render(glossy, &minified)[0];
+    normalMipMaps.normal = &varianceMips;
+    const int filteredPeak = render(glossy, &minified)[0];
+    std::printf("  minified normal specular peak %d -> %d\n", narrowPeak, filteredPeak);
+    Check(filteredPeak > 10 && narrowPeak > filteredPeak + 12,
+          "normal mip variance widens a subpixel glossy highlight instead of losing its energy");
+    runtimeTextures = nullptr;
     auto coloredVertices = vertices;
     for (auto& vertex : coloredVertices)
         vertex.color = {0, 1, 0, 1};
@@ -3073,6 +3288,74 @@ void SceneSubmission() {
           "rebased vertices keep their precision at a distant camera");
 }
 
+void CheckCoastalTileContinuity(Session& session) {
+    constexpr uint32 size = 32;
+    std::array<uint8, size * size * 4> pixels{};
+    for (uint32 y = 0; y < size; ++y) {
+        for (uint32 x = 0; x < size; ++x) {
+            const double phase = 2. * std::numbers::pi * (3 * x + 2 * y) / size;
+            const Vec3 n = Vec3{.5 * std::sin(phase), .34 * std::cos(phase), 1}.Normalized();
+            const size_t i = (y * size + x) * 4;
+            pixels[i] = static_cast<uint8>(std::lround(127.5 * (1 + n.x)));
+            pixels[i + 1] = static_cast<uint8>(std::lround(127.5 * (1 + n.y)));
+            pixels[i + 2] = static_cast<uint8>(std::lround(127.5 * (1 + n.z)));
+            pixels[i + 3] = 128;
+        }
+    }
+    GpuTexture texture;
+    Mesh3D plane;
+    const std::array<Vertex3D, 4> vertices{{{{-.5, 0, .5}, {0, 1, 0}, {0, 1}},
+                                            {{.5, 0, .5}, {0, 1, 0}, {1, 1}},
+                                            {{.5, 0, -.5}, {0, 1, 0}, {1, 0}},
+                                            {{-.5, 0, -.5}, {0, 1, 0}, {0, 0}}}};
+    const std::array<uint32, 6> triangles{0, 1, 2, 0, 2, 3};
+    if (!texture.Initialize(&session.gpu, size, size, pixels.data(), TextureFilter::Linear,
+                            TextureColorSpace::Linear, {true, TextureAddressMode::Repeat, true, true, true}) ||
+        !plane.Upload(&session.gpu, vertices, triangles))
+        return Check(false, "coastal tiling fixture uploads");
+    Renderer3D::Context renderer(&session.gpu);
+    PerspectiveCamera camera(ToRadians(48), 1, .1, 60);
+    camera.SetPosition({0, 3, 5});
+    camera.SetTarget({0, 0, 0});
+    Render3DSettings settings;
+    settings.shadows = false;
+    settings.imageBasedLighting = false;
+    settings.sun = {{0, -.45, .89}, {1, 1, 1}, 2};
+    auto water = WaterSurface::MakeMaterial();
+    water.specularAntialiasing = true;
+    const auto capture = [&](GpuFrameCapture& result, unsigned tiles) {
+        return CaptureFrame(session, result, [&] {
+            if (!session.gpu.Clear(.08f, .12f, .16f, 1))
+                return false;
+            renderer.BeginScene(camera, settings, 1, {}, CoastalWaterFrame{2, 0, 1});
+            const double width = 12. / tiles;
+            for (unsigned x = 0; x < tiles; ++x) {
+                const auto model = Mat4::Translate({-6 + (x + .5) * width, 0, 0}) *
+                                   Mat4::Scale({width, 1, 12});
+                renderer.DrawMeshWithTextures(plane, model, water, {.normal = &texture});
+            }
+            renderer.EndScene();
+            return renderer.GetLastAssetError().empty();
+        });
+    };
+    GpuFrameCapture single, split, flat;
+    if (!capture(single, 1) || !capture(split, 3))
+        return Check(false, "one surface and three adjacent patches capture");
+    water.normalScale = 0;
+    if (!capture(flat, 1) || single.rgba.empty() || single.rgba.size() != split.rgba.size() ||
+        single.rgba.size() != flat.rgba.size())
+        return Check(false, "coastal flat-normal control captures");
+    size_t seams = 0, detail = 0;
+    for (size_t i = 0; i < single.rgba.size(); i += 4) {
+        seams += std::abs(int(single.rgba[i]) - int(split.rgba[i])) > 3;
+        detail += std::abs(int(single.rgba[i]) - int(flat.rgba[i])) > 3;
+    }
+    const size_t count = single.rgba.size() / 4;
+    std::printf("  coastal patch subdivision: %zu/%zu pixels changed, normal detail %zu\n", seams, count, detail);
+    Check(seams * 1000 < count && detail * 30 > count,
+          "coastal normals retain visible detail and stay continuous when the surface is subdivided");
+}
+
 void WaterComposite() {
     std::printf("[water_composite]\n");
     GpuDeviceConfig config;
@@ -3080,6 +3363,7 @@ void WaterComposite() {
     Session session(192, 192, config, true);
     if (!session.ok)
         return Check(false, "session for water compositing");
+    CheckCoastalTileContinuity(session);
 
     const std::array<Vertex3D, 4> quad{{{{-.5, -.5, 0}, {0, 0, 1}, {0, 0}},
                                         {{.5, -.5, 0}, {0, 0, 1}, {1, 0}},
@@ -3318,12 +3602,12 @@ void WaterComposite() {
 
     settings.environmentColor = {0, 0, 0};
     settings.sun = {{0, 0, -1}, {1, 1, 1}, .5f};
-    const auto glint = [&](float indexOfRefraction) {
+    const auto glint = [&](float indexOfRefraction, std::span<const PointLight> points = {}) {
         GpuFrameCapture frame;
         if (!CaptureFrame(session, frame, [&] {
                 if (!session.gpu.Clear(0, 0, 0, 1))
                     return false;
-                context.BeginScene(camera, settings, 1);
+                context.BeginScene(camera, settings, 1, points);
                 Material3D water = WaterSurface::MakeMaterial();
                 water.albedoColor = {0, 0, 0, 1};
                 water.roughness = .3f;
@@ -3333,16 +3617,659 @@ void WaterComposite() {
                 return context.GetLastAssetError().empty();
             })) {
             Check(false, "water glint frame captures");
-            return 0;
+            return std::array<int, 4>{};
         }
-        return read(frame)[0];
+        return read(frame);
     };
-    const int lowIorGlint = glint(1.1f);
-    const int waterGlint = glint(1.333f);
+    const int lowIorGlint = glint(1.1f)[0];
+    const int waterGlint = glint(1.333f)[0];
     Check(lowIorGlint > 0 && waterGlint > lowIorGlint + 20,
           "directional glint uses the water material's index of refraction");
+
+    settings.sun.intensity = 0;
+    PointLight lamp{{0, 0, 1}, {1, 0, 0}, 1.5f, 3.f};
+    const std::span<const PointLight> points(&lamp, 1);
+    const auto unlit = glint(1.333f);
+    const auto local = glint(1.333f, points);
+    lamp.radius = .5f;
+    const auto outOfRange = glint(1.333f, points);
+    lamp.radius = 3.f;
+    lamp.position.z = -1;
+    const auto behind = glint(1.333f, points);
+    Check(local[0] > unlit[0] + 20 && local[1] == unlit[1] && local[2] == unlit[2] &&
+              outOfRange == unlit && behind == unlit,
+          "water responds to a colored point light only within range and on the lit side");
     Check(session.gpu.GetCounters().validationErrors == 0,
           "the opaque color and depth snapshots introduce no GPU validation errors");
+}
+
+void EmissiveBloom() {
+    Session session(320, 180);
+    if (!session.ok)
+        return Check(false, "visible GPU session for emissive and bloom");
+    std::printf("  GPU: %s\n", session.gpu.GetInfo().deviceName.c_str());
+    const std::string gltf = LUX_EMISSIVE_FIXTURE_DIR "/EmissiveQuad.gltf";
+    const std::string fbx = LUX_EMISSIVE_FIXTURE_DIR "/EmissiveQuad.fbx";
+    std::string error;
+    const auto gltfAsset = ModelAsset::Load(gltf, error);
+    if (!gltfAsset || gltfAsset->materials.empty()) {
+        std::printf("  emissive glTF: %s\n", error.c_str());
+        return Check(false, "glTF emissive fixture imports");
+    }
+    const auto fbxAsset = ModelAsset::LoadFbx(fbx, error);
+    if (!fbxAsset || fbxAsset->materials.empty()) {
+        std::printf("  emissive FBX: %s\n", error.c_str());
+        return Check(false, "FBX emissive fixture imports");
+    }
+    Check(gltfAsset->materials[0].emissiveTexture >= 0 && gltfAsset->materials[0].emissive.x > 1 &&
+              fbxAsset->materials[0].emissive.z > 1,
+          "glTF texture and both imported HDR emission factors are present");
+
+    Renderer3D::Context context(&session.gpu);
+    uint32 width = 0, height = 0;
+    if (!session.window.GetFramebufferSize(width, height) || !width || !height)
+        return Check(false, "emissive framebuffer size is available");
+    PerspectiveCamera camera(ToRadians(60), double(width) / height, .1, 100);
+    camera.SetPosition({0, 0, 3});
+    camera.SetTarget({0, 0, 0});
+    Render3DSettings settings;
+    settings.imageBasedLighting = false;
+    settings.toneMapping = false;
+    settings.shadows = false;
+    settings.sun.intensity = 0;
+    settings.environmentColor = {};
+    settings.environmentIntensity = 0;
+    settings.bloom.intensity = .8f;
+    Material3D material;
+    material.albedoColor = {0, 0, 0, 1};
+    material.doubleSided = true;
+    const auto render = [&](GpuFrameCapture& out, bool bloom, float alpha = 1,
+                            float threshold = .15f) {
+        settings.bloom.enabled = bloom;
+        settings.bloom.threshold = threshold;
+        return CaptureFrame(session, out, [&] {
+            if (!session.gpu.Clear(0, 0, 0, alpha))
+                return false;
+            context.BeginScene(camera, settings, 1);
+            const bool gltfDrawn =
+                context.DrawMeshAsset(gltf, Mat4::Translate({-.73, 0, 0}), material, 0);
+            const bool fbxDrawn =
+                context.DrawMeshAsset(fbx, Mat4::Translate({.73, 0, 0}), material, 0);
+            context.EndScene();
+            if (!context.GetLastAssetError().empty())
+                std::printf("  emissive render: %s\n", context.GetLastAssetError().c_str());
+            return gltfDrawn && fbxDrawn && context.GetLastAssetError().empty();
+        });
+    };
+    GpuFrameCapture off, on, offAgain;
+    if (!render(off, false) || !render(on, true) || !render(offAgain, false) ||
+        off.width != on.width || off.height != on.height || off.rgba.size() != on.rgba.size())
+        return Check(false, "emissive frames capture with bloom off, on and off again");
+    const auto darkRed = At(off, .34f, .5f);
+    const auto brightRed = At(off, .43f, .5f);
+    const auto blue = At(off, .62f, .5f);
+    std::printf("  lights off: glTF darker=(%d,%d,%d) brighter=(%d,%d,%d), FBX=(%d,%d,%d)\n",
+                darkRed[0], darkRed[1], darkRed[2], brightRed[0], brightRed[1], brightRed[2],
+                blue[0], blue[1], blue[2]);
+    Check(darkRed[0] > 45 && brightRed[0] > darkRed[0] + 55 && brightRed[0] > brightRed[1] + 60,
+          "glTF texture modulates visible red emission with all lighting off");
+    Check(blue[2] > 125 && blue[2] > blue[1] + 55 && blue[1] > blue[0] + 30,
+          "FBX emits blue light with all lighting off");
+
+    uint32 redHalo = 0, blueHalo = 0;
+    uint8 redPeak = 0, bluePeak = 0;
+    for (uint32 y = 0; y < off.height; ++y) {
+        for (uint32 x = 0; x < off.width; ++x) {
+            const auto* original = Pixel(off, x, y);
+            if (original[0] || original[1] || original[2])
+                continue;
+            const auto* glow = Pixel(on, x, y);
+            if (x < off.width / 2 && glow[0] > 3 && glow[0] > glow[2] + 2) {
+                ++redHalo;
+                redPeak = std::max(redPeak, glow[0]);
+            }
+            if (x >= off.width / 2 && glow[2] > 3 && glow[2] > glow[0] + 2) {
+                ++blueHalo;
+                bluePeak = std::max(bluePeak, glow[2]);
+            }
+        }
+    }
+    std::printf("  bloom halo on black pixels: glTF red=%u (peak %u), FBX blue=%u (peak %u)\n",
+                redHalo, unsigned(redPeak), blueHalo, unsigned(bluePeak));
+    Check(redHalo > 25 && blueHalo > 25, "bloom adds colored halos outside both emissive meshes");
+    Check(offAgain.rgba == off.rgba, "turning bloom off restores the original captured frame");
+
+    GpuFrameCapture filtered, transparent, transparentBloom;
+    if (!render(filtered, true, 1, 16) || !render(transparent, false, 0) ||
+        !render(transparentBloom, true, 0) || transparent.width != transparentBloom.width ||
+        transparent.height != transparentBloom.height ||
+        transparent.rgba.size() != transparentBloom.rgba.size())
+        return Check(false, "high-threshold and transparent bloom frames capture");
+    Check(std::equal(filtered.rgba.begin(), filtered.rgba.end(), off.rgba.begin(), off.rgba.end(),
+                     [](uint8 a, uint8 b) { return std::abs(int(a) - int(b)) <= 1; }),
+          "a bloom threshold above both sources preserves the unfiltered image");
+    uint32 premultipliedHalo = 0;
+    bool alphaMatchesHalo = true;
+    for (size_t i = 0; i < transparent.rgba.size(); i += 4) {
+        const auto* halo = transparentBloom.rgba.data() + i;
+        const int peak = std::max({halo[0], halo[1], halo[2]});
+        if (transparent.rgba[i + 3] != 0 || peak <= 3)
+            continue;
+        ++premultipliedHalo;
+        alphaMatchesHalo &= std::abs(peak - halo[3]) <= 1;
+    }
+    std::printf("  transparent bloom halo: %u premultiplied pixels\n", premultipliedHalo);
+    Check(premultipliedHalo > 50 && alphaMatchesHalo,
+          "bloom adds premultiplied color and alpha outside geometry on a transparent clear");
+
+    settings.bloom.multiscale = true;
+    GpuFrameCapture wide, wideHighThreshold, wideTransparent, wideDisabled;
+    if (!render(wide, true) || !render(wideHighThreshold, true, 1, 16) ||
+        !render(wideTransparent, true, 0) || !render(wideDisabled, false) ||
+        wide.width != off.width || wide.height != off.height ||
+        wide.rgba.size() != off.rgba.size() || wideTransparent.rgba.size() != off.rgba.size())
+        return Check(false, "multiscale bloom frames capture on opaque and transparent clears");
+    uint32 broadHalo = 0;
+    uint32 broadTransparentHalo = 0;
+    bool wideAlphaMatchesHalo = true;
+    for (size_t i = 0; i < off.rgba.size(); i += 4) {
+        const auto peak = [i](const GpuFrameCapture& frame) {
+            return int(std::max({frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2]}));
+        };
+        if (peak(off) == 0 && peak(on) <= 1 && peak(wide) > 3)
+            ++broadHalo;
+        if (transparent.rgba[i + 3] == 0 && peak(transparentBloom) <= 1 &&
+            peak(wideTransparent) > 3) {
+            ++broadTransparentHalo;
+            wideAlphaMatchesHalo &= std::abs(peak(wideTransparent) - wideTransparent.rgba[i + 3]) <= 1;
+        }
+    }
+    std::printf("  multiscale bloom extension: %u opaque pixels, %u transparent pixels\n",
+                broadHalo, broadTransparentHalo);
+    Check(broadHalo > 80 && broadTransparentHalo > 80 && wideAlphaMatchesHalo,
+          "multiscale bloom extends beyond the single-scale halo and preserves transparent alpha");
+    Check(wideDisabled.rgba == off.rgba &&
+              std::equal(wideHighThreshold.rgba.begin(), wideHighThreshold.rgba.end(),
+                         off.rgba.begin(), off.rgba.end(),
+                         [](uint8 a, uint8 b) { return std::abs(int(a) - int(b)) <= 1; }),
+          "multiscale bloom respects disabled and high-threshold settings");
+    settings.bloom.multiscale = false;
+    GpuFrameCapture singleAgain;
+    Check(render(singleAgain, true) && singleAgain.rgba == on.rgba,
+          "switching back to single-scale bloom restores its original image");
+    if (session.testDisplay)
+        Check(IsOnDisplay(session.window.GetNativeHandle(), session.testDisplay),
+              "emissive bloom frames presented on the requested native monitor");
+}
+
+void NvidiaDlss() {
+    Session session(256, 192, {}, true);
+    if (!session.ok)
+        return Check(false, "session for NVIDIA DLSS");
+    Renderer3D::Context context(&session.gpu);
+    PerspectiveCamera camera(ToRadians(60), 4.0 / 3.0, .1, 100);
+    camera.SetPosition({0, 0, 0});
+    camera.SetTarget({0, 0, -1});
+    Render3DSettings settings;
+    settings.imageBasedLighting = false;
+    settings.shadows = false;
+    settings.sun.intensity = 0;
+    settings.temporalAntialiasing = true;
+    Material3D material;
+    material.albedoColor = {0, 0, 0, 1};
+    material.emissive = {1, 0, 0};
+    const auto capture = [&](GpuFrameCapture& frame) {
+        return CaptureFrame(session, frame, [&] {
+            if (!session.gpu.Clear(0, 0, 1, 1))
+                return false;
+            context.BeginScene(camera, settings, 1);
+            context.DrawMesh(Mat4::Translate({0, 0, -3}), material);
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        });
+    };
+    const auto validPixels = [](const GpuFrameCapture& frame) {
+        if (frame.rgba.size() < 4)
+            return false;
+        const size_t center = (size_t(frame.height / 2) * frame.width + frame.width / 2) * 4;
+        return frame.rgba[center] > 190 && frame.rgba[center + 2] < 50 &&
+               frame.rgba[0] < 20 && frame.rgba[2] > 235;
+    };
+    const auto stats = [&] { return session.gpu.GetFrameStats(); };
+    GpuFrameCapture frame;
+    settings.dlss = true;
+    if (!session.gpu.GetInfo().dlss) {
+        Check(capture(frame) && validPixels(frame) && stats().dlssPasses == 0 &&
+                  stats().temporalResolvePasses == 1,
+              "unsupported NVIDIA DLSS request falls back to TAA");
+        return;
+    }
+
+    if (!capture(frame) || !validPixels(frame))
+        return Check(false, "NVIDIA DLAA outputs color with transparent scene coverage");
+    auto native = stats();
+    Check(native.dlssPasses == 1 && native.dlssRenderWidth == frame.width &&
+              native.dlssRenderHeight == frame.height &&
+              native.temporalHistoryPasses == 0,
+          "native DLAA evaluates once at the display size with reset history");
+    Check(capture(frame) && stats().dlssPasses == 1 && stats().temporalHistoryPasses == 1,
+          "consecutive DLAA frames reuse history with per-frame pass accounting");
+
+    settings.dlssQuality = true;
+    if (!capture(frame) || !validPixels(frame))
+        return Check(false, "DLSS Quality outputs color with transparent scene coverage");
+    const auto quality = stats();
+    Check(quality.dlssPasses == 1 && quality.dlssRenderWidth < frame.width &&
+              quality.dlssRenderHeight < frame.height && quality.temporalHistoryPasses == 0,
+          "DLSS Quality rasterizes below output resolution and resets its history");
+    const auto previousWidth = frame.width;
+    Check(session.window.SetSize(320, 240) && capture(frame) && validPixels(frame) &&
+              frame.width > previousWidth && stats().dlssPasses == 1 &&
+              stats().dlssRenderWidth > quality.dlssRenderWidth &&
+              stats().temporalHistoryPasses == 0,
+          "resizing recreates the DLSS features and preserves display-sized capture");
+
+    const std::array<Vertex3D, 4> shoreVertices{{{{-3, -.4, -2}, {0, 1, 0}, {0, 0}},
+                                                 {{3, -.4, -2}, {0, 1, 0}, {1, 0}},
+                                                 {{3, -.4, -12}, {0, 1, 0}, {1, 1}},
+                                                 {{-3, -.4, -12}, {0, 1, 0}, {0, 1}}}};
+    const std::array<uint32, 6> shoreIndices{0, 1, 2, 0, 2, 3};
+    Mesh3D shore;
+    if (!shore.Upload(&session.gpu, shoreVertices, shoreIndices))
+        return Check(false, "shoreline fixture uploads");
+    const auto water = WaterSurface::MakeMaterial();
+    const auto captureCoast = [&] {
+        return CaptureFrame(session, frame, [&] {
+            if (!session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            context.BeginScene(camera, settings, 1, {}, CoastalWaterFrame{0, 0, 1});
+            context.DrawMesh(shore, Mat4::Translate({0, -.15, 0}), material);
+            context.DrawMesh(shore, Mat4::Identity(), water);
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        });
+    };
+    Check(captureCoast() && captureCoast() && context.GetStats().meshCount == 2 &&
+              stats().dlssPasses == 1 && stats().temporalHistoryPasses == 1,
+          "coastal water keeps DLSS history active with a shoreline response mask");
+    if (session.gpu.GetInfo().rayTracing) {
+        settings.rayTracing.waterReflections = true;
+        settings.waterReflection.temporalAntialiasing = true;
+        Check(captureCoast() && captureCoast() && stats().dlssPasses == 1 &&
+                  stats().waterTemporalResolvePasses == 1 && stats().waterTemporalHistoryPasses == 1,
+              "DLSS reads the coastal response from the active water reflection history");
+        settings.rayTracing.waterReflections = false;
+        settings.waterReflection.temporalAntialiasing = false;
+    }
+
+    settings.dlss = settings.dlssQuality = false;
+    Check(capture(frame) && validPixels(frame) && stats().dlssPasses == 0 &&
+              stats().dlssRenderWidth == 0 && stats().dlssRenderHeight == 0 &&
+              stats().temporalResolvePasses == 1 && stats().temporalHistoryPasses == 0,
+          "switching back to TAA has fresh history and clears DLSS statistics");
+    Check(session.gpu.GetCounters().validationErrors == 0, "DLSS resource states are valid");
+}
+
+void ScenePostProcessing() {
+    Session session(128, 128, {}, true);
+    if (!session.ok)
+        return Check(false, "session for scene post-processing");
+    const std::array<Vertex3D, 4> quad{{{{-.5, -.5, 0}, {0, 0, 1}, {0, 0}},
+                                        {{.5, -.5, 0}, {0, 0, 1}, {1, 0}},
+                                        {{.5, .5, 0}, {0, 0, 1}, {1, 1}},
+                                        {{-.5, .5, 0}, {0, 0, 1}, {0, 1}}}};
+    const std::array<uint32, 6> indices{0, 1, 2, 0, 2, 3};
+    Mesh3D plane;
+    if (!plane.Upload(&session.gpu, quad, indices))
+        return Check(false, "post-processing fixture plane uploads");
+
+    Renderer3D::Context context(&session.gpu);
+    PerspectiveCamera camera(ToRadians(60), 1, .1, 100);
+    camera.SetTarget({0, 0, -1});
+    camera.SetPosition({0, 0, 0});
+    Render3DSettings settings;
+    settings.imageBasedLighting = false;
+    settings.shadows = false;
+    settings.toneMapping = false;
+    settings.sun.intensity = 0;
+    settings.environmentColor = {1, 1, 1};
+    settings.fog.color = {};
+    settings.fog.heightFalloff = 0;
+    const auto capture = [&](GpuFrameCapture& frame, std::optional<double> glassX = {}) {
+        return CaptureFrame(session, frame, [&] {
+            if (!session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            context.BeginScene(camera, settings, 1);
+            Material3D wall;
+            wall.albedoColor = {.01f, .01f, .01f, 1};
+            context.DrawMesh(plane, Mat4::Translate({0, 0, -5}) * Mat4::Scale({12, 12, 1}), wall);
+            wall.albedoColor = {1, 1, 1, 1};
+            context.DrawMesh(plane, Mat4::Translate({2, 0, -4}) * Mat4::Scale({4, 8, 1}), wall);
+            if (glassX) {
+                Material3D glass;
+                glass.alphaMode = MaterialAlphaMode::Blend;
+                glass.albedoColor = {1, 0, 0, .8f};
+                context.DrawMesh(
+                    plane, Mat4::Translate({*glassX, 0, -2.5}) * Mat4::Scale({.6, .6, 1}), glass);
+            }
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        });
+    };
+
+    GpuFrameCapture clear, fogOnly, fogAndAA;
+    if (!capture(clear))
+        return Check(false, "scene without post-processing captures");
+    settings.colorGrading = {1.f, 1.f, .8f, .6f};
+    GpuFrameCapture graded, gradedWithBloom;
+    if (!capture(graded))
+        return Check(false, "scene with color grading captures");
+    settings.bloom = {true, .25f, 32.f, true};
+    if (!capture(gradedWithBloom))
+        return Check(false, "scene with color grading and bloom captures");
+    const auto warmCenter = At(graded, .75f, .5f);
+    const auto warmCorner = At(graded, .95f, .9f);
+    Check(warmCenter[0] > warmCenter[2] + 8 && warmCorner[0] + 20 < warmCenter[0] &&
+              At(gradedWithBloom, .75f, .5f) == warmCenter &&
+              At(gradedWithBloom, .95f, .9f) == warmCorner,
+          "color temperature and vignette agree across plain and bloom tone passes");
+    settings.bloom = {};
+    settings.colorGrading = {};
+    settings.fog.density = .08f;
+    if (!capture(fogOnly))
+        return Check(false, "scene with fog captures");
+    settings.screenSpaceAntialiasing = true;
+    if (!capture(fogAndAA))
+        return Check(false, "scene with fog and spatial AA captures");
+    const auto brightInterior = At(fogOnly, .75f, .5f);
+    Check(session.gpu.GetFrameStats().volumetricFogPasses == 1 &&
+              brightInterior[0] + 10 < At(clear, .75f, .5f)[0],
+          "fog still attenuates the scene with the common tone pass");
+    int edgeChange = 0;
+    for (int dx = -4; dx <= 4; ++dx) {
+        const float x = .5f + float(dx) / fogOnly.width;
+        edgeChange =
+            std::max(edgeChange, std::abs(At(fogOnly, x, .5f)[0] - At(fogAndAA, x, .5f)[0]));
+    }
+    Check(edgeChange >= 8 && At(fogAndAA, .75f, .5f) == brightInterior,
+          "spatial AA changes the opaque edge with fog active and preserves flat areas");
+
+    settings.fog.density = 0;
+    settings.screenSpaceAntialiasing = false;
+    settings.temporalAntialiasing = true;
+    GpuFrameCapture opaque, glass, movedGlass;
+    if (!capture(opaque))
+        return Check(false, "opaque temporal reference captures");
+    Check(session.gpu.GetFrameStats().temporalResolvePasses == 1,
+          "opaque reference starts temporal history");
+    if (!capture(glass, 1))
+        return Check(false, "glass over an opaque scene captures");
+    auto stats = session.gpu.GetFrameStats();
+    Check(stats.temporalResolvePasses == 1 && stats.temporalHistoryPasses == 1,
+          "adding glass without water preserves the preceding opaque temporal history");
+    if (!capture(movedGlass, -1))
+        return Check(false, "moved glass over an opaque scene captures");
+    stats = session.gpu.GetFrameStats();
+    const auto rightGlass = At(glass, .84f, .5f);
+    const auto leftGlass = At(movedGlass, .16f, .5f);
+    Check(stats.temporalHistoryPasses == 1 && rightGlass[0] > rightGlass[1] + 35 &&
+              leftGlass[0] > leftGlass[1] + 35 &&
+              At(movedGlass, .84f, .5f) == At(opaque, .84f, .5f),
+          "glass blends at its current position without leaving color in opaque history");
+
+    settings.fog.density = .08f;
+    settings.screenSpaceAntialiasing = true;
+    GpuFrameCapture combined, resized;
+    if (!capture(combined, -1))
+        return Check(false, "fog, spatial AA and temporal glass capture together");
+    stats = session.gpu.GetFrameStats();
+    Check(stats.volumetricFogPasses == 1 && stats.temporalHistoryPasses == 1 &&
+              At(combined, .16f, .5f)[0] + 10 < leftGlass[0],
+          "fog attenuates the composited glass while opaque temporal history continues");
+    if (!session.window.SetSize(192, 192) || !capture(resized, -1))
+        return Check(false, "combined post-processing captures after a resize");
+    stats = session.gpu.GetFrameStats();
+    Check(resized.width > combined.width && resized.height > combined.height &&
+              stats.volumetricFogPasses == 1 && stats.temporalResolvePasses == 1 &&
+              stats.temporalHistoryPasses == 0,
+          "resize recreates the post-processing targets and starts a fresh temporal history");
+}
+
+void CheckMovingHistoryBlend() {
+    constexpr uint32 size = 128;
+    const auto render = [&](GpuFrameCapture& capture, bool useHistory) {
+        Session session(size, size, {}, true);
+        if (!session.ok)
+            return false;
+        const Vec4 dark{.05f, .05f, .05f, 1}, light{.95f, .95f, .95f, 1};
+        const std::array<Vertex3D, 4> vertices{{{{-.45, -.4, 0}, {0, 0, 1}, {0, 0}, dark},
+                                                {{.45, -.4, 0}, {0, 0, 1}, {1, 0}, light},
+                                                {{.45, .4, 0}, {0, 0, 1}, {1, 1}, light},
+                                                {{-.45, .4, 0}, {0, 0, 1}, {0, 1}, dark}}};
+        const std::array<uint32, 6> indices{0, 1, 2, 0, 2, 3};
+        Mesh3D quad;
+        if (!quad.Upload(&session.gpu, vertices, indices))
+            return false;
+        Renderer3D::Context renderer(&session.gpu);
+        PerspectiveCamera camera(ToRadians(60), 1, .1, 100);
+        camera.SetPosition({0, 0, 3});
+        camera.SetTarget({0, 0, 0});
+        Render3DSettings settings;
+        settings.imageBasedLighting = false;
+        settings.shadows = false;
+        settings.toneMapping = false;
+        settings.sun.intensity = 0;
+        settings.environmentColor = {1, 1, 1};
+        for (bool moved : {false, true}) {
+            settings.temporalAntialiasing = useHistory || moved;
+            Material3D material;
+            const float brightness = moved ? 1.f : .93f;
+            material.albedoColor = {brightness, brightness, brightness, 1};
+            if (!CaptureFrame(session, capture, [&] {
+                    if (!session.gpu.Clear(0, 0, 0, 1))
+                        return false;
+                    renderer.BeginScene(camera, settings, 1);
+                    renderer.DrawMeshInstance(quad, Mat4::Translate({moved ? .14 : 0, 0, 0}),
+                                              material, 1);
+                    renderer.EndScene();
+                    return renderer.GetLastAssetError().empty();
+                }))
+                return false;
+        }
+        const auto stats = session.gpu.GetFrameStats();
+        return capture.width == size && capture.height == size &&
+               capture.rgba.size() == size_t(size) * size * 4 &&
+               stats.temporalHistoryPasses == uint32(useHistory) &&
+               stats.temporalMotionDraws == uint32(useHistory);
+    };
+
+    GpuFrameCapture reference, tracked;
+    if (!render(reference, false) || !render(tracked, true))
+        return Check(false, "moving gradient captures with and without temporal history");
+    uint32 blendedPixels = 0;
+    for (uint32 y = 60; y <= 68; ++y) {
+        for (uint32 x = 69; x <= 79; ++x) {
+            const int current = Pixel(reference, x, y)[0];
+            const int resolved = Pixel(tracked, x, y)[0];
+            if (resolved > 96 && current > resolved)
+                ++blendedPixels;
+        }
+    }
+    std::printf("  moving gradient: %u interior pixels blended toward the previous color\n",
+                blendedPixels);
+    Check(blendedPixels >= 50, "tracked moving surface reuses valid history inside its silhouette");
+}
+
+void TaaMotionVectors() {
+    const std::string path = LUX_TAA_SKIN_FIXTURE;
+    std::string error;
+    const auto model = ModelAsset::LoadFbx(path, error);
+    if (!model) {
+        std::printf("  hiker FBX: %s\n", error.c_str());
+        return Check(false, "TAA hiker fixture loads");
+    }
+    const auto walk = std::ranges::find_if(model->animations, [](const ModelAnimation& animation) {
+        return animation.name == "walk" || animation.name.ends_with("|walk");
+    });
+    if (walk == model->animations.end() || model->submeshes.empty() ||
+        !std::ranges::all_of(model->submeshes, &ModelSubmesh::skinned))
+        return Check(false, "TAA hiker fixture has a skinned walk clip");
+
+    const auto clip = static_cast<int32>(walk - model->animations.begin());
+    const std::array times{walk->duration * .18, walk->duration * .43};
+    const std::array poses{CreateRef<ModelPose>(), CreateRef<ModelPose>()};
+    for (size_t sample = 0; sample < poses.size(); ++sample) {
+        if (!model->Evaluate(times[sample], clip, *poses[sample], error)) {
+            std::printf("  hiker pose: %s\n", error.c_str());
+            return Check(false, "TAA hiker walk poses evaluate");
+        }
+    }
+    const double limit = std::numeric_limits<double>::max();
+    Vec3 low{limit, limit, limit}, high{-limit, -limit, -limit};
+    double maxDeformation = 0;
+    for (size_t mesh = 0; mesh < model->submeshes.size(); ++mesh) {
+        const auto node = model->submeshes[mesh].node;
+        const auto& matrix = poses[0]->nodeWorldTransforms[node];
+        const auto& vertices = poses[0]->submeshes[mesh];
+        for (size_t index = 0; index < vertices.size(); ++index) {
+            const auto point = matrix.TransformPoint(vertices[index].position);
+            low = {std::min(low.x, point.x), std::min(low.y, point.y), std::min(low.z, point.z)};
+            high = {std::max(high.x, point.x), std::max(high.y, point.y),
+                    std::max(high.z, point.z)};
+            const auto delta = poses[1]->submeshes[mesh][index].position - vertices[index].position;
+            maxDeformation = std::max(maxDeformation, delta.Dot(delta));
+        }
+    }
+    if (!(high.y - low.y > .01) || maxDeformation <= 1e-8)
+        return Check(false, "hiker animation moves skinned vertices independently of its model");
+
+    const double scale = 1.7 / (high.y - low.y);
+    const Vec3 origin = {(high.x + low.x) * .5, low.y, (high.z + low.z) * .5};
+    const Mat4 character = Mat4::Translate({-1.1, .16, 0}) * Mat4::RotateY(.35) *
+                           Mat4::Scale({scale, scale, scale}) * Mat4::Translate(origin * -1);
+    constexpr uint32 width = 256, height = 192;
+    constexpr char disableMotion[] = "LUX_FORGE_DIAG_DISABLE_MOTION";
+    using Captures = std::array<GpuFrameCapture, 2>;
+    const auto render = [&](Captures& captures, bool cameraOnly, bool useHistory) {
+        const int result = cameraOnly ? SDL_setenv_unsafe(disableMotion, "1", 1)
+                                      : SDL_unsetenv_unsafe(disableMotion);
+        if (result != 0)
+            return false;
+        Session session(width, height, {}, true);
+        if (!session.ok)
+            return false;
+        const std::array<Vertex3D, 4> quad{{{{-.5, -.5, 0}, {0, 0, 1}, {0, 0}},
+                                            {{.5, -.5, 0}, {0, 0, 1}, {1, 0}},
+                                            {{.5, .5, 0}, {0, 0, 1}, {1, 1}},
+                                            {{-.5, .5, 0}, {0, 0, 1}, {0, 1}}}};
+        const std::array<uint32, 6> indices{0, 1, 2, 0, 2, 3};
+        Mesh3D plane;
+        if (!plane.Upload(&session.gpu, quad, indices))
+            return false;
+        Renderer3D::Context renderer(&session.gpu);
+        PerspectiveCamera camera(ToRadians(9), double(width) / height, .1, 100);
+        camera.SetPosition({0, .91, 24});
+        camera.SetTarget({0, .91, 0});
+        Render3DSettings settings;
+        settings.imageBasedLighting = false;
+        settings.shadows = false;
+        settings.toneMapping = false;
+        settings.sun.intensity = 0;
+        settings.environmentColor = {1, 1, 1};
+        Material3D background, platform, hiker;
+        background.albedoColor = {.015f, .05f, .13f, 1};
+        platform.albedoColor = {.96f, .48f, .05f, 1};
+        hiker.albedoColor = {.80f, .12f, .035f, 1};
+        hiker.doubleSided = true;
+        for (size_t sample = 0; sample < captures.size(); ++sample) {
+            settings.temporalAntialiasing = useHistory || sample != 0;
+            if (!CaptureFrame(
+                    session, captures[sample],
+                    [&] {
+                        if (!session.gpu.Clear(0, 0, 0, 1))
+                            return false;
+                        renderer.BeginScene(camera, settings, 1);
+                        renderer.DrawMeshInstance(
+                            plane, Mat4::Translate({0, .91, -.28}) * Mat4::Scale({8, 6, 1}),
+                            background, 1);
+                        renderer.DrawMeshInstance(
+                            plane,
+                            Mat4::Translate({sample == 0 ? .64 : 1.25, 1.06, -.13}) *
+                                Mat4::Scale({.94, .32, 1}),
+                            platform, 2);
+                        bool drawn = true;
+                        for (size_t mesh = 0; mesh < model->submeshes.size(); ++mesh) {
+                            const auto node = model->submeshes[mesh].node;
+                            const auto transform = character * poses[0]->nodeWorldTransforms[node];
+                            drawn &= renderer.DrawMeshAsset(
+                                path, transform, hiker, static_cast<int32>(mesh), clip,
+                                times[sample], 3, poses[sample].get(), sample + 1, poses[sample]);
+                        }
+                        renderer.EndScene();
+                        return drawn && renderer.GetLastAssetError().empty();
+                    }) ||
+                captures[sample].rgba.empty()) {
+                std::printf("  temporal capture: %s / %s\n", renderer.GetLastAssetError().c_str(),
+                            session.gpu.GetLastError().c_str());
+                return false;
+            }
+        }
+        const auto stats = session.gpu.GetFrameStats();
+        const bool motionUsed = useHistory && !cameraOnly;
+        Check(motionUsed ? stats.temporalDeformedMotionDraws > 0 &&
+                               stats.temporalMotionDraws > stats.temporalDeformedMotionDraws
+                         : stats.temporalMotionDraws == 0 && stats.temporalDeformedMotionDraws == 0,
+              "TAA uses previous rigid transforms and skinned vertices only in the motion run");
+        return stats.temporalResolvePasses == 1 &&
+               stats.temporalHistoryPasses == uint32(useHistory);
+    };
+
+    const char* oldValue = SDL_getenv(disableMotion);
+    const auto original = oldValue ? std::optional<std::string>(oldValue) : std::nullopt;
+    Captures reference, cameraOnly, moving;
+    const bool captured = render(reference, false, false) && render(cameraOnly, true, true) &&
+                          render(moving, false, true);
+    if (captured)
+        CheckMovingHistoryBlend();
+    if (original)
+        SDL_setenv_unsafe(disableMotion, original->c_str(), 1);
+    else
+        SDL_unsetenv_unsafe(disableMotion);
+    if (!captured ||
+        !std::ranges::all_of(reference,
+                             [&](const GpuFrameCapture& frame) {
+                                 return frame.width == width && frame.height == height;
+                             }) ||
+        cameraOnly[1].width != width || cameraOnly[1].height != height ||
+        moving[1].width != width || moving[1].height != height)
+        return Check(false, "TAA camera-only, motion-vector and current-only captures succeed");
+
+    const auto difference = [](const uint8* a, const uint8* b) {
+        return std::abs(int(a[0]) - b[0]) + std::abs(int(a[1]) - b[1]) + std::abs(int(a[2]) - b[2]);
+    };
+    const auto checkGhost = [&](const char* label, uint32 startX, uint32 endX,
+                                const char* assertion) {
+        uint64 baselineError = 0, trackedError = 0, changedPixels = 0;
+        for (uint32 y = 0; y < height; ++y) {
+            for (uint32 x = startX; x < endX; ++x) {
+                const auto* current = Pixel(reference[1], x, y);
+                if (difference(Pixel(reference[0], x, y), current) < 32)
+                    continue;
+                ++changedPixels;
+                baselineError += difference(Pixel(cameraOnly[1], x, y), current);
+                trackedError += difference(Pixel(moving[1], x, y), current);
+            }
+        }
+        std::printf("  %s: changed pixels=%llu, RGB error camera-only=%llu, motion=%llu\n", label,
+                    static_cast<unsigned long long>(changedPixels),
+                    static_cast<unsigned long long>(baselineError),
+                    static_cast<unsigned long long>(trackedError));
+        Check(changedPixels > 50 && baselineError > 100 && trackedError * 5 < baselineError * 4,
+              assertion);
+    };
+    checkGhost("moving platform", width / 2, width, "motion vectors reduce platform ghosting");
+    checkGhost("skinned hiker", 0, width / 2,
+               "per-vertex motion reduces skinned character ghosting");
 }
 
 void FroxelFog() {
@@ -3375,12 +4302,15 @@ void FroxelFog() {
     wall.albedoColor = {.8f, .8f, .8f, 1};
     wall.alphaMode = MaterialAlphaMode::Opaque;
     const auto render = [&](const Render3DSettings& options, double depth, bool water, bool blocker,
-                            std::array<int, 4>& center) {
+                            std::array<int, 4>& center, std::span<const PointLight> points = {},
+                            GpuFrameCapture* capture = nullptr, const LocalFogVolume* volume = nullptr) {
         GpuFrameCapture frame;
         if (!CaptureFrame(session, frame, [&] {
                 if (!session.gpu.Clear(0, 0, 0, 1))
                     return false;
-                context.BeginScene(camera, options, 1);
+                context.BeginScene(camera, options, 1, points);
+                if (volume && !context.DrawFogVolume(*volume))
+                    return false;
                 context.DrawMesh(plane, Mat4::Translate({0, 0, -depth}) * Mat4::Scale({24, 24, 1}),
                                  wall);
                 if (water) {
@@ -3399,6 +4329,8 @@ void FroxelFog() {
             return false;
         }
         center = At(frame, .5f, .5f);
+        if (capture)
+            *capture = std::move(frame);
         return true;
     };
 
@@ -3432,6 +4364,65 @@ void FroxelFog() {
     const auto counters = session.gpu.GetFrameStats();
     Check(counters.volumetricFogPasses == 1 && counters.computeDispatches == 1,
           "the scene dispatches one froxel integration pass");
+
+    auto localFog = fog;
+    const LocalFogVolume cloud{{0, 0, -6}, {2, 2, 1.5}, .6f, {0, 0, 0}};
+    const LocalFogVolume beside{{8, 0, -6}, {1, 1, 1}, .6f};
+    std::array<int, 4> insideCloud{}, beforeCloud{}, clearSight{};
+    Check(render(settings, 12, false, false, insideCloud, {}, nullptr, &cloud) &&
+              session.gpu.GetFrameStats().volumetricFogPasses == 1 &&
+              render(settings, 3, false, false, beforeCloud, {}, nullptr, &cloud) &&
+              render(settings, 12, false, false, clearSight, {}, nullptr, &beside) &&
+              std::abs(insideCloud[0] - attenuated(baseline[0], 1.2 / density)) <= 4 &&
+              std::abs(beforeCloud[0] - baseline[0]) <= 1 && clearSight == baseline,
+          "a local fog chord has analytic extinction and leaves foreground and missed rays clear");
+    std::printf("  local mist: clear=%d near=%d through=%d expected=%d miss=%d\n",
+                baseline[0], beforeCloud[0], insideCloud[0], attenuated(baseline[0], 1.2 / density),
+                clearSight[0]);
+    auto blueCloud = cloud;
+    blueCloud.scatteringAlbedo = {0, 0, 1};
+    std::array<int, 4> scattered{};
+    Check(render(settings, 12, false, false, scattered, {}, nullptr, &blueCloud) &&
+              std::abs(scattered[0] - insideCloud[0]) <= 1 && scattered[2] > insideCloud[2] + 20,
+          "local fog uses its own single-scattering albedo at the same optical depth");
+    auto heightFog = fog;
+    heightFog.fog.heightFalloff = 1.25f;
+    camera.SetPosition({0, 8, 0});
+    camera.SetTarget({0, 7, -1});
+    std::array<int, 4> acrossBase{};
+    const double effectiveLength = std::sqrt(2.) * (4 + (1 - std::exp(-10.)) / 1.25);
+    Check(render(heightFog, 12, false, false, acrossBase) &&
+              std::abs(acrossBase[0] - attenuated(baseline[0], effectiveLength)) <= 4,
+          "exponential height extinction integrates across the base plane");
+    camera.SetTarget({0, 0, -1});
+    camera.SetPosition({0, 0, 0});
+    localFog.environmentColor = {};
+    localFog.fog.color = {1, 1, 1};
+    localFog.fog.anisotropy = 0;
+    std::array<PointLight, 1> local{{{{-.75, 0, -4}, {1, .14, .02}, 14, 1.4f}}};
+    std::array<int, 4> center;
+    GpuFrameCapture warmFog, disabledFog, clearAir, outsideVolume;
+    auto clear = localFog;
+    clear.fog.density = 0;
+    if (!render(localFog, 12, false, false, center, local, &warmFog) ||
+        !render(clear, 12, false, false, center, local, &clearAir))
+        return Check(false, "point lighting with and without froxels captures");
+    local[0].intensity = 0;
+    if (!render(localFog, 12, false, false, center, local, &disabledFog))
+        return Check(false, "disabled froxel point light captures");
+    local[0].position.z = -32;
+    local[0].intensity = 14;
+    if (!render(localFog, 12, false, false, center, local, &outsideVolume))
+        return Check(false, "point light outside the fog volume captures");
+    const auto warm = At(warmFog, .35f, .5f), outside = At(warmFog, .75f, .5f);
+    std::printf("  froxel point light rgb=%d/%d/%d, outside range=%d/%d/%d\n", warm[0], warm[1],
+                warm[2], outside[0], outside[1], outside[2]);
+    Check(warm[0] > 20 && warm[0] > warm[1] + 12 && warm[1] > warm[2],
+          "nearby warm point light scatters through the fog");
+    Check(outside == At(disabledFog, .75f, .5f) &&
+              At(disabledFog, .35f, .5f) == At(clearAir, .35f, .5f) &&
+              At(disabledFog, .35f, .5f) == At(outsideVolume, .35f, .5f),
+          "point scattering obeys light radius, light enablement and fog range");
 
     auto sun = fog;
     sun.fog.color = {1, 1, 1};
@@ -3469,6 +4460,7 @@ void OceanFft() {
     spectrumSettings.spectrumAmplitude = .025;
     spectrumSettings.choppiness = 1.6;
     spectrumSettings.foamThreshold = .97;
+    spectrumSettings.foamHalfLifeSeconds = 1.35;
     spectrumSettings.swells[0] = {2, -1, .18, .65};
     OceanSpectrum spectrum;
     Mesh3D gpuMesh, cpuMesh;
@@ -3636,11 +4628,13 @@ void RayTracedLighting() {
     settings.environmentColor = {.12, .12, .12};
     settings.sun.direction = {-2, 0, -1};
     settings.sun.intensity = 3;
-    const auto capture = [&](GpuFrameCapture& frame, auto&& draw) {
+    std::span<const PointLight> points;
+    const auto capture = [&](GpuFrameCapture& frame, auto&& draw,
+                             std::optional<CoastalWaterFrame> coastal = std::nullopt) {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, settings, 1, points, coastal);
             draw();
             context.EndScene();
             return context.GetLastAssetError().empty();
@@ -3680,14 +4674,35 @@ void RayTracedLighting() {
           "builds a BLAS and TLAS and submits the ray-traced scene pass");
     Check(light[0] > shade[0] + 25, "an off-screen caster blocks sunlight through the TLAS");
 
+    settings.sun.intensity = 0;
+    settings.rayTracing = {};
+    PointLight lamp{{4, 0, 2}, {1, 1, 1}, 4.f, 9.f};
+    points = std::span(&lamp, 1);
+    GpuFrameCapture unshadowedLamp, shadowedLamp, lampInFront;
+    if (!capture(unshadowedLamp, shadowScene))
+        return Check(false, "unshadowed point light captures");
+    const auto rasterLampStats = session.gpu.GetFrameStats();
+    lamp.castsShadow = true;
+    if (!capture(shadowedLamp, shadowScene))
+        return Check(false, "ray-traced point light captures");
+    const auto rayLampStats = session.gpu.GetFrameStats();
+    lamp.position = {1, 0, .5};
+    if (!capture(lampInFront, shadowScene))
+        return Check(false, "point light in front of its occluder captures");
+    const auto litLamp = At(unshadowedLamp, .5f, .5f)[0];
+    const auto blockedLamp = At(shadowedLamp, .5f, .5f)[0];
+    const auto nearLamp = At(lampInFront, .5f, .5f)[0];
+    Check(rasterLampStats.rayTracedPasses == 0 && rayLampStats.rayTracedPasses == 1 &&
+              litLamp > blockedLamp + 25 && nearLamp > blockedLamp + 25,
+          "opt-in point shadow reaches off-screen casters and stops at the light");
+    points = {};
+
     Mesh3D firstMirror, secondMirror, tiltedWater;
     if (!quad(firstMirror, horizontal, {.555570233, 0, .831469612}) ||
         !quad(secondMirror, vertical, {1, 0, 0}) ||
         !quad(tiltedWater, horizontal, {.906307787, 0, .422618262}))
         return Check(false, "reflection and refraction fixture geometry uploads");
 
-    settings.sun.intensity = 0;
-    settings.rayTracing = {};
     settings.rayTracing.reflections = true;
     settings.rayTracing.maxBounces = 1;
     Material3D mirror;
@@ -3749,8 +4764,407 @@ void RayTracedLighting() {
                 rasterColor[2], tracedColor[0], tracedColor[1], tracedColor[2]);
     Check(std::abs(rasterColor[0] - rasterColor[1]) < 10 && tracedColor[0] > tracedColor[1] + 25,
           "ray-traced water refraction sees geometry absent from opaque scene color");
+
+    const auto captureCoastalRefraction = [&](GpuFrameCapture& frame, double green) {
+        return capture(frame, [&] {
+            refractionScene();
+            Material3D marker;
+            marker.albedoColor = {0, 0, 0, 1};
+            marker.emissive = {0, green, 0};
+            context.DrawMesh(screenPlane,
+                             Mat4::Translate({0, 0, -.8}) * Mat4::Scale({.7, .7, 1}), marker);
+        }, CoastalWaterFrame{});
+    };
+    GpuFrameCapture coastalDark, coastalGreen, coastalRaster;
+    if (!captureCoastalRefraction(coastalDark, 0) || !captureCoastalRefraction(coastalGreen, .8))
+        return Check(false, "coastal refraction captures with a submerged screen marker");
+    settings.rayTracing.refractions = false;
+    if (!captureCoastalRefraction(coastalRaster, .8))
+        return Check(false, "coastal screen-space refraction captures the same marker");
+    const auto darkMarker = At(coastalDark, .5f, .5f);
+    const auto brightMarker = At(coastalGreen, .5f, .5f);
+    const auto rasterMarker = At(coastalRaster, .5f, .5f);
+    std::printf("  unrelated coastal marker green RT dark=%d bright=%d raster=%d\n", darkMarker[1],
+                brightMarker[1], rasterMarker[1]);
+    Check(brightMarker[0] > brightMarker[1] + 10 &&
+              std::abs(brightMarker[1] - darkMarker[1]) <= 3 &&
+              rasterMarker[1] > brightMarker[1] + 20,
+          "coastal ray refraction preserves the hit color beside unrelated screen geometry");
     Check(session.gpu.GetCounters().validationErrors == 0,
           "ray queries and acceleration structure barriers validate");
+}
+
+void RayInstancePool() {
+    constexpr char poolSwitch[] = "LUX_FORGE_DIAG_DISABLE_RAY_INSTANCE_POOL";
+    const char* original = SDL_getenv(poolSwitch);
+    const std::optional<std::string> previous = original ? std::optional<std::string>(original)
+                                                         : std::nullopt;
+    const auto verify = [](uint32 framesInFlight, bool pooled) {
+        GpuDeviceConfig config;
+        config.vsync = false;
+        config.framesInFlight = framesInFlight;
+        Session session(128, 128, config);
+        if (!session.ok)
+            return Check(false, "session for ray instance buffer lifetime");
+        if (!session.gpu.GetInfo().rayTracing) {
+            std::printf("  ray instance buffer check skipped without ray query support\n");
+            return;
+        }
+
+        constexpr std::array<Vertex3D, 4> vertices{{
+            {{-.5, -.5, 0}, {0, 0, 1}, {0, 0}},
+            {{.5, -.5, 0}, {0, 0, 1}, {1, 0}},
+            {{.5, .5, 0}, {0, 0, 1}, {1, 1}},
+            {{-.5, .5, 0}, {0, 0, 1}, {0, 1}},
+        }};
+        constexpr std::array<uint32, 6> indices{0, 1, 2, 0, 2, 3};
+        Mesh3D plane;
+        if (!plane.Upload(&session.gpu, vertices, indices))
+            return Check(false, "ray instance buffer geometry uploads");
+        Renderer3D::Context context(&session.gpu);
+        PerspectiveCamera camera(ToRadians(35), 1, .1, 50);
+        camera.SetPosition({0, 0, 3});
+        camera.SetTarget({0, 0, 0});
+        Render3DSettings settings;
+        settings.imageBasedLighting = settings.shadows = settings.toneMapping = false;
+        settings.sun.intensity = 0;
+        settings.environmentColor = {};
+        settings.rayTracing.reflections = true;
+        settings.rayTracing.maxBounces = 1;
+        Material3D mirror, light;
+        mirror.alphaMode = light.alphaMode = MaterialAlphaMode::Opaque;
+        mirror.albedoColor = {1, 1, 1, 1};
+        mirror.roughness = .045f;
+        mirror.metallic = 1;
+        light.albedoColor = {0, 0, 0, 1};
+
+        const auto draw = [&](unsigned emitterCopies) {
+            if (!session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            for (int side : {-1, 1}) {
+                context.BeginScene(camera, settings, 1);
+                context.DrawMesh(plane, Mat4::Translate({.43 * side, 0, 0}) *
+                                            Mat4::Scale({.5, .5, .5}),
+                                 mirror);
+                light.emissive = side < 0 ? Vec3{4, 0, 0} : Vec3{0, 4, 0};
+                const unsigned copies = side < 0 ? 1 : emitterCopies;
+                for (unsigned i = 0; i < copies; ++i)
+                    context.DrawMesh(plane, Mat4::Translate({0, 0, 4 + .02 * i}) *
+                                                Mat4::Scale({4, 4, 4}),
+                                     light);
+                context.EndScene();
+                if (!context.GetLastAssetError().empty())
+                    return false;
+            }
+            return true;
+        };
+        const auto submit = [&](unsigned emitterCopies) {
+            return Begin(session.window, session.gpu) && draw(emitterCopies) &&
+                   session.gpu.EndFrame();
+        };
+        const auto statisticsMatch = [&](uint32 allocations, uint32 reuses) {
+            const auto stats = session.gpu.GetFrameStats();
+            return stats.rayTracedPasses == 2 &&
+                   stats.rayInstanceBufferAllocations == allocations &&
+                   stats.rayInstanceBufferReuses == reuses;
+        };
+
+        bool hot = true;
+        for (uint32 i = 0; i <= framesInFlight; ++i) {
+            if (!submit(1))
+                return Check(false, "two ray scenes submit during instance buffer warmup");
+            const bool reuse = pooled && i == framesInFlight;
+            hot &= statisticsMatch(reuse ? 0 : 2, reuse ? 2 : 0);
+        }
+        Check(hot, "ray instance pools allocate once per pass and completed frame slot");
+        GpuFrameCapture frame;
+        if (!CaptureFrame(session, frame, [&] { return draw(1); }))
+            return Check(false, "same-frame ray metadata capture");
+        const auto left = At(frame, .27f, .5f), right = At(frame, .73f, .5f);
+        Check(left[0] > 180 && left[1] < 20 && right[0] < 20 && right[1] > 180 &&
+                  statisticsMatch(pooled ? 0 : 2, pooled ? 2 : 0),
+              "same-frame ray passes keep distinct reflection materials with or without pooling");
+        if (!pooled)
+            return;
+
+        if (!Begin(session.window, session.gpu) || !session.gpu.Clear(0, 0, 0, 1) ||
+            !session.gpu.EndFrame())
+            return Check(false, "submit a frame without using either instance pass slot");
+        const auto idle = session.gpu.GetFrameStats();
+        Check(idle.rayInstanceBufferAllocations == 0 && idle.rayInstanceBufferReuses == 0,
+              "a frame without a ray scene does not claim an instance buffer");
+        if (!session.window.SetSize(144, 144) || !submit(1))
+            return Check(false, "ray passes submit after a resize and empty frame");
+        Check(statisticsMatch(0, 2), "resize and an intervening empty frame preserve the pool");
+
+        bool growth = true;
+        for (uint32 i = 0; i <= framesInFlight; ++i) {
+            if (!submit(5))
+                return Check(false, "ray pass grows its metadata capacity");
+            growth &= statisticsMatch(i < framesInFlight ? 1 : 0,
+                                      i < framesInFlight ? 1 : 2);
+        }
+        Check(growth, "only the growing pass reallocates each safe frame slot");
+        Check(session.gpu.WaitIdle() && session.gpu.GetCounters().validationErrors == 0,
+              "ray instance buffers complete without validation errors");
+    };
+
+    if (SDL_setenv_unsafe(poolSwitch, "0", 1) == 0) {
+        verify(1, true);
+        verify(3, true);
+    } else {
+        Check(false, "enable ray instance buffer pool for the regression");
+    }
+    if (SDL_setenv_unsafe(poolSwitch, "1", 1) == 0)
+        verify(3, false);
+    else
+        Check(false, "disable ray instance buffer pool for the comparison");
+    if (previous)
+        SDL_setenv_unsafe(poolSwitch, previous->c_str(), 1);
+    else
+        SDL_unsetenv_unsafe(poolSwitch);
+}
+
+void RayEmissive() {
+    GpuDeviceConfig config;
+    config.vsync = false;
+    Session session(128, 128, config, true);
+    if (!session.ok)
+        return Check(false, "session for reflected emission");
+
+    constexpr std::array<uint32, 6> indices{0, 1, 2, 0, 2, 3};
+    constexpr Vec3 direction{.555570233, 0, .831469612};
+    constexpr std::array<Vertex3D, 4> receiverVertices{{
+        {{-.5, -.5, 0}, direction, {0, 0}},
+        {{.5, -.5, 0}, direction, {1, 0}},
+        {{.5, .5, 0}, direction, {1, 1}},
+        {{-.5, .5, 0}, direction, {0, 1}},
+    }};
+    constexpr std::array<Vertex3D, 4> emitterVertices{{
+        {{0, -.55, -.55}, {-1, 0, 0}, {0, 0}},
+        {{0, -.55, .55}, {-1, 0, 0}, {1, 0}},
+        {{0, .55, .55}, {-1, 0, 0}, {1, 1}},
+        {{0, .55, -.55}, {-1, 0, 0}, {0, 1}},
+    }};
+    Mesh3D receiver, emitter;
+    if (!receiver.Upload(&session.gpu, receiverVertices, indices) ||
+        !emitter.Upload(&session.gpu, emitterVertices, indices))
+        return Check(false, "reflected emission geometry uploads");
+
+    Renderer3D::Context context(&session.gpu);
+    PerspectiveCamera camera(ToRadians(35), 1, .1, 50);
+    camera.SetPosition({0, 0, 3});
+    camera.SetTarget({0, 0, 0});
+    Render3DSettings settings;
+    settings.imageBasedLighting = settings.shadows = settings.toneMapping = false;
+    settings.sun.intensity = 0;
+    settings.environmentColor = {};
+    settings.rayTracing.maxBounces = 1;
+
+    Material3D mirror, water, black;
+    mirror.alphaMode = water.alphaMode = black.alphaMode = MaterialAlphaMode::Opaque;
+    mirror.albedoColor = {1, 1, 1, 1};
+    mirror.metallic = 1;
+    mirror.roughness = .045f;
+    water.albedoColor = black.albedoColor = {0, 0, 0, 1};
+    water.roughness = .06f;
+    water.water = WaterMaterial3D{{}, 2};
+
+    constexpr Vec3 brightRed{4, 0, 0};
+    const auto capture = [&](GpuFrameCapture& frame, const Material3D& surface, Vec3 emission = {},
+                             GpuTexture* emissionMap = nullptr, bool blocked = false,
+                             std::optional<CoastalWaterFrame> coastal = std::nullopt) {
+        return CaptureFrame(session, frame, [&] {
+            if (!session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            context.BeginScene(camera, settings, 1, {}, coastal);
+            context.DrawMesh(receiver, Mat4::Scale({2, 2, 2}), surface);
+            auto light = black;
+            light.emissive = emission;
+            MaterialTextures3D textures;
+            textures.emissive = emissionMap;
+            context.DrawMeshWithTextures(emitter, Mat4::Translate({2.4, 0, .994}), light, textures);
+            if (blocked)
+                context.DrawMesh(emitter, Mat4::Translate({1.45, 0, .600}), black);
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        });
+    };
+
+    GpuFrameCapture raster, reflected, nonEmitter, blocked, mirrorResult, shortRay, mapped,
+        equivalent;
+    if (!capture(raster, water, brightRed))
+        return Check(false, "raster reflection without ray queries captures");
+    settings.rayTracing.waterReflections = true;
+    if (!capture(reflected, water, brightRed))
+        return Check(false, "water reflection of off-screen emitter captures");
+    const auto rasterPixel = At(raster, .5f, .5f);
+    const auto reflectedPixel = At(reflected, .5f, .5f);
+    const auto stats = session.gpu.GetFrameStats();
+    const auto waterTemporalStatsMatch = [&](uint32 resolves, uint32 history) {
+        const auto frameStats = session.gpu.GetFrameStats();
+        return frameStats.waterTemporalResolvePasses == resolves &&
+               frameStats.waterTemporalHistoryPasses == history &&
+               frameStats.temporalResolvePasses == 0;
+    };
+    if (!session.gpu.GetInfo().rayTracing) {
+        Check(rasterPixel == reflectedPixel && stats.rayTracedPasses == 0,
+              "emissive reflection retains raster fallback without ray queries");
+        settings.waterReflection.temporalAntialiasing = true;
+        GpuFrameCapture temporalFallback;
+        Check(capture(temporalFallback, water, brightRed) && waterTemporalStatsMatch(0, 0) &&
+                  temporalFallback.rgba == raster.rgba,
+              "the water history option keeps the raster fallback without ray queries");
+        return;
+    }
+    Check(stats.rayTracedPasses == 1 && reflectedPixel[0] > rasterPixel[0] + 45 &&
+              reflectedPixel[0] > reflectedPixel[1] + 45,
+          "water reflection displays off-screen emission with all lighting off");
+
+    GpuFrameCapture inherited, independent;
+    settings.rayTracing.waterReflections = false;
+    settings.rayTracing.reflections = true;
+    if (!capture(inherited, water, brightRed))
+        return Check(false, "inherited water ray reflection captures");
+    settings.rayTracing.inheritWaterReflections = false;
+    if (!capture(independent, water, brightRed))
+        return Check(false, "independent opaque ray reflection captures");
+    Check(At(inherited, .5f, .5f) == reflectedPixel && At(independent, .5f, .5f) == rasterPixel,
+          "water inherits opaque ray reflections by default and can be disabled independently");
+    settings.rayTracing.reflections = false;
+    settings.rayTracing.waterReflections = true;
+    settings.rayTracing.inheritWaterReflections = true;
+
+    if (!capture(nonEmitter, water) || !capture(blocked, water, brightRed, nullptr, true))
+        return Check(false, "ray reflection captures without and behind an emitter");
+    const auto dark = At(nonEmitter, .5f, .5f);
+    const auto occluded = At(blocked, .5f, .5f);
+    Check(dark == rasterPixel && occluded == rasterPixel,
+          "a non-emitter or nearer opaque surface contributes no reflected emission");
+    settings.rayTracing.maxDistance = 1.4f;
+    if (!capture(shortRay, water, brightRed))
+        return Check(false, "short emissive reflection ray captures");
+    Check(At(shortRay, .5f, .5f) == rasterPixel,
+          "emitter outside ray distance contributes no reflected emission");
+    settings.rayTracing.maxDistance = 100;
+
+    GpuTexture map;
+    constexpr std::array<uint8, 16> texels{128, 128, 128, 255, 128, 128, 128, 255,
+                                           128, 128, 128, 255, 128, 128, 128, 255};
+    if (!map.Initialize(&session.gpu, 2, 2, texels.data(), TextureFilter::Linear,
+                        TextureColorSpace::Srgb) ||
+        !capture(mapped, water, brightRed, &map) ||
+        !capture(equivalent, water, {4 * .2158605, 0, 0}))
+        return Check(false, "sRGB emissive texture ray fixture captures");
+    const auto mappedPixel = At(mapped, .5f, .5f);
+    const auto equivalentPixel = At(equivalent, .5f, .5f);
+    Check(mappedPixel[0] > rasterPixel[0] + 15 && mappedPixel[0] + 20 < reflectedPixel[0] &&
+              std::abs(mappedPixel[0] - equivalentPixel[0]) <= 2,
+          "reflected emissive texture contributes its linear representative color");
+
+    settings.rayTracing.waterReflections = false;
+    settings.rayTracing.reflections = true;
+    if (!capture(mirrorResult, mirror, brightRed))
+        return Check(false, "opaque ray reflection of off-screen emitter captures");
+    const auto mirrorPixel = At(mirrorResult, .5f, .5f);
+    Check(mirrorPixel[0] > mirrorPixel[1] + 45,
+          "off-screen emission is also present in opaque ray reflections");
+
+    GpuTexture splitMap;
+    constexpr uint32 splitSize = 8;
+    std::array<uint8, splitSize * splitSize * 4> splitTexels{};
+    for (uint32 y = 0; y < splitSize; ++y) {
+        for (uint32 x = 0; x < splitSize; ++x) {
+            const auto texel = (y * splitSize + x) * 4;
+            splitTexels[texel + (y < splitSize / 2 ? 0 : 1)] = 255;
+            splitTexels[texel + 3] = 255;
+        }
+    }
+    GpuFrameCapture splitMirror, splitWater;
+    constexpr Vec3 whiteEmission{4, 4, 4};
+    if (!splitMap.Initialize(&session.gpu, splitSize, splitSize, splitTexels.data(),
+                             TextureFilter::Nearest, TextureColorSpace::Srgb) ||
+        !capture(splitMirror, mirror, whiteEmission, &splitMap))
+        return Check(false, "opaque reflection captures a split off-screen emission map");
+    settings.rayTracing.reflections = false;
+    settings.rayTracing.waterReflections = true;
+    if (!capture(splitWater, water, whiteEmission, &splitMap))
+        return Check(false, "water reflection captures a split off-screen emission map");
+    const char* disableRayTextures = SDL_getenv("LUX_FORGE_DIAG_DISABLE_RAY_MATERIAL_TEXTURES");
+    const bool representativeOnly =
+        session.gpu.GetInfo().deviceType != "The Forge / Direct3D 12" ||
+        (disableRayTextures && std::string_view(disableRayTextures) == "1");
+    const auto checkSplit = [&](const GpuFrameCapture& frame, const char* label) {
+        const auto upper = At(frame, .50f, .40f), lower = At(frame, .50f, .60f);
+        const int upperContrast = int(upper[0]) - int(upper[1]);
+        const int lowerContrast = int(lower[0]) - int(lower[1]);
+        std::printf("  reflection texture %s upper=(%u,%u) lower=(%u,%u)\n", label,
+                    unsigned(upper[0]), unsigned(upper[1]), unsigned(lower[0]), unsigned(lower[1]));
+        Check(representativeOnly ? std::abs(upperContrast) <= 3 && std::abs(lowerContrast) <= 3 &&
+                                       upper[0] > 20 && lower[0] > 20
+                                 : std::min(upperContrast, lowerContrast) < -20 &&
+                                       std::max(upperContrast, lowerContrast) > 20,
+              label);
+    };
+    checkSplit(splitMirror, "opaque ray hits preserve both halves of an off-screen emission map");
+    checkSplit(splitWater, "water ray hits preserve both halves of an off-screen emission map");
+    std::printf("  emission center raster=%d reflected=%d non-emitter=%d occluded=%d textured=%d "
+                "opaque=%d\n",
+                rasterPixel[0], reflectedPixel[0], dark[0], occluded[0], mappedPixel[0],
+                mirrorPixel[0]);
+
+    settings.rayTracing.reflections = false;
+    settings.rayTracing.waterReflections = true;
+    settings.waterReflection.temporalAntialiasing = true;
+    auto temporalWater = water;
+    temporalWater.specularAntialiasing = true;
+    GpuFrameCapture temporalFrame;
+    const auto expectWaterTemporal = [&](uint32 resolves, uint32 history, const char* what) {
+        Check(capture(temporalFrame, temporalWater, brightRed) &&
+                  waterTemporalStatsMatch(resolves, history),
+              what);
+    };
+    expectWaterTemporal(1, 0, "water reflection resolve starts without scene TAA");
+    expectWaterTemporal(1, 1, "consecutive water reflections reuse their own history");
+    settings.waterReflection.temporalAntialiasing = false;
+    expectWaterTemporal(0, 0, "disabling the water filter skips its resolve");
+    settings.waterReflection.temporalAntialiasing = true;
+    expectWaterTemporal(1, 0, "re-enabling the water filter starts with fresh history");
+    expectWaterTemporal(1, 1, "water reflection history resumes after re-enabling");
+    settings.rayTracing.waterReflections = false;
+    expectWaterTemporal(0, 0, "water history stays disabled without water ray reflections");
+    settings.rayTracing.waterReflections = true;
+    expectWaterTemporal(1, 0, "restoring water ray reflections discards the old history");
+    expectWaterTemporal(1, 1, "water history is available again before resizing");
+    const auto widthBeforeResize = temporalFrame.width;
+    const auto heightBeforeResize = temporalFrame.height;
+    if (!session.window.SetSize(144, 144))
+        return Check(false, "resize the water history fixture");
+    expectWaterTemporal(1, 0, "resizing discards the water reflection history");
+    Check(temporalFrame.width > widthBeforeResize && temporalFrame.height > heightBeforeResize,
+          "the water resolve renders at the resized dimensions");
+    const CoastalWaterFrame coast{0, 0, 1};
+    constexpr Vec3 dimRed{.35, 0, 0}, mediumRed{.9, 0, 0};
+    GpuFrameCapture coastalDim, coastalFresh, coastalPrevious, coastalHistory;
+    settings.waterReflection.temporalAntialiasing = false;
+    if (!capture(coastalDim, temporalWater, dimRed, nullptr, false, coast) ||
+        !capture(coastalFresh, temporalWater, mediumRed, nullptr, false, coast))
+        return Check(false, "coastal reflections capture unfiltered reference emission");
+    settings.waterReflection.temporalAntialiasing = true;
+    Check(capture(coastalPrevious, temporalWater, dimRed, nullptr, false, coast) &&
+              waterTemporalStatsMatch(1, 0),
+          "coastal reflection history starts after enabling the water filter");
+    if (!capture(coastalHistory, temporalWater, mediumRed, nullptr, false, coast))
+        return Check(false, "consecutive coastal water reflections capture");
+    const int dim = At(coastalDim, .5f, .5f)[0];
+    const int fresh = At(coastalFresh, .5f, .5f)[0];
+    const int filtered = At(coastalHistory, .5f, .5f)[0];
+    std::printf("  coastal reflection red dim=%d fresh=%d accumulated=%d\n", dim, fresh, filtered);
+    Check(waterTemporalStatsMatch(1, 1) && fresh > dim + 10 &&
+              filtered > dim && filtered < fresh - 1,
+          "coastal reflection resolves off-screen emission using its own history without scene TAA");
+    Check(session.gpu.GetCounters().validationErrors == 0,
+          "the water history resource transitions produce no validation errors");
 }
 
 void VirtualShadowMap() {
@@ -4092,10 +5506,19 @@ int main(int argc, char** argv) {
     run("water_composite", WaterComposite);
     run("ocean_fft", OceanFft);
     run("ray_traced_lighting", RayTracedLighting);
+    run("ray_instance_pool", RayInstancePool);
+    run("ray_emissive", RayEmissive);
     run("restir_lighting", RestirLighting);
     run("froxel_fog", FroxelFog);
+    run("scene_post_processing", ScenePostProcessing);
+    run("emissive_bloom", EmissiveBloom);
+    run("taa_motion_vectors", TaaMotionVectors);
+    run("nvidia_dlss", NvidiaDlss);
     run("virtual_shadow_map", VirtualShadowMap);
-    run("materials", MaterialModes);
+    run("materials", [] {
+        MaterialModes();
+        SpecularAntialiasing();
+    });
     run("material_textures", MaterialTextures);
     run("radiance_cascades", RadianceCascades);
     run("large_mips", LargeMipTexture);

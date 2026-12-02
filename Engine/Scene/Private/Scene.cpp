@@ -37,8 +37,17 @@
 #endif
 
 namespace LuxEngine {
-Scene::Scene() = default;
+namespace {
+std::atomic<uint32> s_RenderInstanceScope{1};
+}
+
+Scene::Scene()
+    : renderInstanceScope_(s_RenderInstanceScope.fetch_add(1, std::memory_order_relaxed)) {}
 Scene::~Scene() = default;
+
+uint64 Scene::GetRenderInstanceId(uint32 id) const {
+    return (static_cast<uint64>(renderInstanceScope_) << 32) | id;
+}
 
 Entity Scene::CreateEntity(const std::string& name) {
     if (nextEntityId_ == std::numeric_limits<uint32>::max())
@@ -607,13 +616,14 @@ void Scene::OnRender3D() {
         if (Finite(meshComp.material.albedoColor) && Finite(meshComp.material.metallic) &&
             Finite(meshComp.material.roughness)) {
             auto material = meshComp.material;
-            for (auto* path :
-                 {&material.baseColorTexture, &material.normalTexture, &material.metallicTexture,
-                  &material.roughnessTexture, &material.occlusionTexture})
+            for (auto* path : {&material.baseColorTexture, &material.normalTexture,
+                               &material.metallicTexture, &material.roughnessTexture,
+                               &material.occlusionTexture, &material.emissiveTexture})
                 if (!path->empty())
                     *path = ResolveAssetPath(*path);
+            const auto instance = GetRenderInstanceId(entity.GetId());
             if (meshComp.meshPath.empty())
-                Renderer3D::DrawMesh(world, material);
+                Renderer3D::DrawMeshAsset({}, world, material, -1, -1, 0.0, instance);
             else {
                 const auto path = ResolveAssetPath(meshComp.meshPath);
                 if (ModelAsset::IsGltfPath(path)) {
@@ -622,13 +632,13 @@ void Scene::OnRender3D() {
                     if (inserted)
                         model = ModelAsset::Load(path, error);
                     Renderer3D::DrawGltfAsset(path, world, material, meshComp.modelSubmesh, model,
-                                              error);
+                                              error, instance);
                     continue;
                 }
                 const auto* animation = entity.TryGetComponent<ModelAnimationComponent>();
                 Renderer3D::DrawMeshAsset(path, world, material, meshComp.modelSubmesh,
                                           animation ? animation->clip : -1,
-                                          animation ? animation->time : 0.0, entity.GetId(),
+                                          animation ? animation->time : 0.0, instance,
                                           animation ? animation->mixedPose.get() : nullptr,
                                           animation ? animation->poseRevision : 0,
                                           animation ? animation->mixedPose : nullptr);
@@ -1152,7 +1162,8 @@ bool Scene::ValidateForSerialization() {
         if (const auto* mesh = TryGetComponent<MeshRendererComponent>(id)) {
             for (const auto* path :
                  {&mesh->material.normalTexture, &mesh->material.metallicTexture,
-                  &mesh->material.roughnessTexture, &mesh->material.occlusionTexture})
+                  &mesh->material.roughnessTexture, &mesh->material.occlusionTexture,
+                  &mesh->material.emissiveTexture})
                 if (path->size() > 4096 || path->find('\0') != std::string::npos ||
                     !IsValidUtf8(*path))
                     return false;
@@ -1171,6 +1182,10 @@ bool Scene::ValidateForSerialization() {
                 mesh->material.baseColorTexture.size() > 4096 ||
                 mesh->material.baseColorTexture.find('\0') != std::string::npos ||
                 !IsValidUtf8(mesh->material.baseColorTexture))
+                return false;
+            const auto& emissive = mesh->material.emissive;
+            if (!Finite(emissive) || std::min({emissive.x, emissive.y, emissive.z}) < 0 ||
+                std::max({emissive.x, emissive.y, emissive.z}) > MaxEmissiveRadiance)
                 return false;
         }
         if (const auto* animation = TryGetComponent<ModelAnimationComponent>(id)) {
@@ -1605,6 +1620,7 @@ void Scene::AdoptLoadedScene(Scene& parsed) {
     referenceIdentities_.swap(parsed.referenceIdentities_);
     entitiesByReferenceIdentity_.swap(parsed.entitiesByReferenceIdentity_);
     nextEntityId_ = parsed.nextEntityId_;
+    renderInstanceScope_ = parsed.renderInstanceScope_;
     std::swap(settings_, parsed.settings_);
     ResetPhysicsTiming();
     physics2D_.reset();

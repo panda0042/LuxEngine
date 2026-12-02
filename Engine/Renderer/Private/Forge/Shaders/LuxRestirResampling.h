@@ -4,6 +4,7 @@
 #include "LuxBrdf.h"
 #include "LuxRestirCommon.h"
 #include "LuxRayVisibility.h"
+#include "LuxRayMaterialTypes.h"
 
 #define LUX_RESTIR_CANDIDATE_FLOATS4 8u
 
@@ -82,11 +83,11 @@ RestirSurface RestirTrace(float3 origin, float3 direction, float limit) {
     }
     RayQueryEndForEachCandidate(hit) if (RayQueryIsHitTriangle(hit)) {
         surface.instance = RayQueryInstanceID(hit);
-        const uint materialIndex = 5u * surface.instance;
+        const uint materialIndex = LUX_RAY_INSTANCE_STRIDE * surface.instance;
         const float4 material = gRayInstances[materialIndex];
         const float4 optics = gRayInstances[materialIndex + 1u];
         const uint primitive = asuint(optics.z) + RayQueryPrimitiveIndex(hit);
-        const float3 local = gRayTriangles[primitive].xyz;
+        const float3 local = gRayTriangles[LUX_RAY_TRIANGLE_STRIDE * primitive].xyz;
         const float3 geometric = float3(dot(gRayInstances[materialIndex + 2u].xyz, local),
                                         dot(gRayInstances[materialIndex + 3u].xyz, local),
                                         dot(gRayInstances[materialIndex + 4u].xyz, local));

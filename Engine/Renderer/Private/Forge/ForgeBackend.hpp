@@ -51,7 +51,8 @@ public:
 
     bool CreateBuffer(BufferType type, uint32 sizeBytes, uint64& handle) override;
     bool CreateOceanBuffer(uint32 resolution, std::span<const float> modes, float patchLength,
-                           float foamThreshold, float foamSoftness, uint64& handle) override;
+                           float foamThreshold, float foamSoftness, float foamHalfLifeSeconds,
+                           uint64& handle) override;
     bool UpdateOceanBuffer(uint64 handle, float timeSeconds) override;
     bool UpdateBuffer(uint64 handle, const void* data, uint32 sizeBytes,
                       uint32 offsetBytes) override;

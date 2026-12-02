@@ -103,7 +103,7 @@ void RebaseSceneReferences(LuxEngine::Scene& scene, const fs::path& owner,
             for (auto* resource :
                  {&mesh->meshPath, &mesh->material.baseColorTexture, &mesh->material.normalTexture,
                   &mesh->material.metallicTexture, &mesh->material.roughnessTexture,
-                  &mesh->material.occlusionTexture})
+                  &mesh->material.occlusionTexture, &mesh->material.emissiveTexture})
                 rebase(*resource);
 
         auto* reference = entity.TryGetComponent<LuxEngine::SceneReferenceComponent>();

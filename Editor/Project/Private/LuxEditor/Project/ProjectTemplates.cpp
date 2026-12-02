@@ -110,7 +110,7 @@ constexpr auto RequiredImageCheck =
     endif()
     get_filename_component(directory "${owner}" DIRECTORY)
     string(CONCAT pattern
-        [=["(texture|sprite_sheet|base_color_texture|normal_texture|metallic_texture|roughness_texture|occlusion_texture|environment|baseline|suspended)"]=]
+        [=["(texture|sprite_sheet|base_color_texture|normal_texture|metallic_texture|roughness_texture|occlusion_texture|emissive_texture|environment|baseline|suspended)"]=]
         "[ \r\n\t]*:[ \r\n\t]*" [=[("(\\.|[^"\\])*")]=])
     while(document MATCHES "${pattern}")
         set(match "${CMAKE_MATCH_0}")

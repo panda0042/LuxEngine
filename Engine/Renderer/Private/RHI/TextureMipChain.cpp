@@ -28,7 +28,8 @@ uint8 Byte(float value) {
 
 bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8> pixels,
                               TextureColorSpace colorSpace, bool normalMap,
-                              std::vector<TextureMipLevel>& output, float alphaMaskCutoff) {
+                              std::vector<TextureMipLevel>& output, float alphaMaskCutoff,
+                              bool preserveNormalVariance) {
     const auto layout = GetTextureLayout(width, height, true);
     if (!layout.mipCount || (!pixels.empty() && pixels.size() != size_t(width) * height * 4) ||
         (colorSpace != TextureColorSpace::Linear && colorSpace != TextureColorSpace::Srgb) ||
@@ -40,8 +41,10 @@ bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8
         levels.reserve(layout.mipCount - 1);
         constexpr std::array<uint8, 4> blank{};
         const bool alphaWeighted = colorSpace == TextureColorSpace::Srgb || alphaMaskCutoff > 0;
+        const bool preserveMean = normalMap && preserveNormalVariance;
         while (width > 1 || height > 1) {
             const bool fromMask = levels.empty() && alphaMaskCutoff > 0;
+            const bool unitNormals = levels.empty() && preserveMean;
             TextureMipLevel target{std::max(1u, width / 2), std::max(1u, height / 2), {}};
             target.pixels.resize(static_cast<size_t>(target.width) * target.height * 4);
             for (uint32 y = 0; y < target.height; ++y) {
@@ -65,15 +68,26 @@ bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8
                             const float sourceAlpha = pixel[3] / 255.f;
                             const float alpha =
                                 fromMask ? float(sourceAlpha >= alphaMaskCutoff) : sourceAlpha;
-                            for (unsigned channel = 0; channel < 3; ++channel) {
-                                float value = pixel[channel] / 255.f;
-                                if (normalMap)
-                                    value = value * 2.f - 1.f;
-                                else if (colorSpace == TextureColorSpace::Srgb)
-                                    value = SrgbToLinear[pixel[channel]] * alpha;
-                                else if (alphaWeighted)
-                                    value *= alpha;
-                                sum[channel] += value * area;
+                            if (unitNormals) {
+                                const float nx = pixel[0] / 127.5f - 1.f;
+                                const float ny = pixel[1] / 127.5f - 1.f;
+                                const float nz = pixel[2] / 127.5f - 1.f;
+                                const float length = std::sqrt(nx * nx + ny * ny + nz * nz);
+                                const float scale = area / length;
+                                sum[0] += nx * scale;
+                                sum[1] += ny * scale;
+                                sum[2] += nz * scale;
+                            } else {
+                                for (unsigned channel = 0; channel < 3; ++channel) {
+                                    float value = pixel[channel] / 255.f;
+                                    if (normalMap)
+                                        value = value * 2.f - 1.f;
+                                    else if (colorSpace == TextureColorSpace::Srgb)
+                                        value = SrgbToLinear[pixel[channel]] * alpha;
+                                    else if (alphaWeighted)
+                                        value *= alpha;
+                                    sum[channel] += value * area;
+                                }
                             }
                             sum[3] += alpha * area;
                             alphaWeight += alpha * area;
@@ -82,13 +96,18 @@ bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8
                     }
                     auto* pixel = &target.pixels[(static_cast<size_t>(y) * target.width + x) * 4];
                     const float length =
-                        normalMap ? std::sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2])
-                                  : 0.f;
+                        normalMap && !preserveMean
+                            ? std::sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2])
+                            : 0.f;
                     for (unsigned channel = 0; channel < 3; ++channel) {
                         float value = sum[channel] / weight;
-                        if (normalMap)
-                            value = length > 1e-8f ? sum[channel] / length * .5f + .5f
-                                                   : (channel == 2 ? 1.f : .5f);
+                        if (normalMap) {
+                            if (preserveMean)
+                                value = value * .5f + .5f;
+                            else
+                                value = length > 1e-8f ? sum[channel] / length * .5f + .5f
+                                                       : (channel == 2 ? 1.f : .5f);
+                        }
                         else if (alphaWeighted) {
                             value = alphaWeight > 1e-8f ? sum[channel] / alphaWeight : 0.f;
                             if (colorSpace == TextureColorSpace::Srgb)
@@ -114,9 +133,17 @@ bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8
 bool BuildTextureMipChain(uint32 width, uint32 height, std::span<const uint8> pixels,
                           TextureColorSpace colorSpace, bool normalMap,
                           std::vector<TextureMipLevel>& output, float alphaMaskCutoff) {
+    return BuildTextureMipChain(width, height, pixels, colorSpace, TextureSampling{.normalMap = normalMap},
+                                output, alphaMaskCutoff);
+}
+
+bool BuildTextureMipChain(uint32 width, uint32 height, std::span<const uint8> pixels,
+                          TextureColorSpace colorSpace, TextureSampling sampling,
+                          std::vector<TextureMipLevel>& output, float alphaMaskCutoff) {
     std::vector<TextureMipLevel> levels;
-    if (pixels.empty() || !Rhi::BuildTextureMipTail(width, height, pixels, colorSpace, normalMap,
-                                                    levels, alphaMaskCutoff))
+    if (pixels.empty() ||
+        !Rhi::BuildTextureMipTail(width, height, pixels, colorSpace, sampling.normalMap, levels,
+                                  alphaMaskCutoff, sampling.preserveNormalVariance))
         return false;
     try {
         levels.insert(levels.begin(), {width, height, {pixels.begin(), pixels.end()}});

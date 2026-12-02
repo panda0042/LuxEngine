@@ -33,6 +33,9 @@ Renderer3D의 모든 3D 조명은 금속성·거칠기 PBR을 사용한다. 씬�
 | `metallicTexture` | 선형 R | `metallic` 상수와 곱한다. |
 | `roughnessTexture` | 선형 R | `roughness` 상수와 곱하고 셰이더의 유효 거칠기 범위로 제한한다. |
 | `occlusionTexture` | 선형 R | 환경광에 적용한다. `occlusionStrength` 0은 효과 없음, 1은 맵 값 전체 적용이다. 직접광에는 곱하지 않는다. |
+| `emissiveTexture` | sRGB RGB | 선형 RGB로 변환하여 `emissive`와 곱하고 HDR 표면 색에 더한다. 발광 맵이 없으면 `emissive`를 그대로 더한다. |
+
+`emissive`는 채널마다 0~65504 범위인 선형 RGB이며 1을 넘는 발광 값을 허용한다. 방향광·점광·환경광이 모두 꺼져 있어도 표면에 보인다. 주변 화면의 빛 번짐은 블룸 설정에서 켤 수 있다. Details에서 발광 RGB를 편집하면 모델 원본의 발광 계수를 덮어쓰며, 명시적인 0도 씬 저장 시 유지한다.
 
 값이 없는 슬롯은 기존 상수 기반 렌더링을 유지한다. 슬롯은 각각 독립 이미지이며 glTF ORM처럼 여러 값을 묶은 텍스처의 채널을 자동으로 해석하지 않는다. PNG, JPEG, BMP, TGA 등 기존 기본색 이미지 로더가 허용하는 파일을 사용한다.
 
@@ -57,7 +60,13 @@ material.occlusionStrength = 1.f;
 
 상수가 맵과 곱해지므로 금속성 맵을 그대로 사용하려면 `metallic = 1`로 설정한다. `metallic = 0`이면 맵이 있어도 비금속이다.
 
+불투명 바위나 절벽에 `Material3D::triplanarScale`을 양수로 지정하면 메시 좌표의 세 축에서 재질 맵을 샘플링하고 표면 법선 방향에 따라 혼합한다. 값은 메시 좌표 단위당 텍스처 반복 횟수다. `1.f / 3.2f`는 메시 좌표 3.2단위마다 같은 텍스처를 반복한다. 기본값 0은 메시 UV를 사용한다.
+
 ## 밉맵과 샘플링
+
+젖은 돌과 목재처럼 반사가 뚜렷한 재질에는 Details의 **반사 반짝임 억제** 또는 `Material3D::specularAntialiasing`을 사용할 수 있다. Forge의 일반 PBR 경로에서 픽셀 주변의 셰이딩 노멀 변화를 측정해 유효 거칠기를 제한적으로 늘린다. 평탄한 표면의 광택과 기존 씬의 기본값은 유지한다. 씬에는 활성화한 경우 `specular_antialiasing`으로 저장한다.
+
+`specularAntialiasing`을 켠 일반 PBR 재질은 파일 기반 노멀 밉에 평균 벡터의 길이를 보존한다. 셰이더는 그 길이에서 픽셀보다 작은 표면 요철의 분산을 추정해 거칠기를 보정한다. 직접 업로드한 노멀 텍스처에는 `TextureSampling::normalMap`, `mipmaps`, `preserveNormalVariance`를 활성화한다. 평균 벡터의 길이는 RGB에 남으며 알파 채널의 용도는 유지된다.
 
 3D 재질의 `textureSampling` 기본값은 밉맵 사용, `TextureAddressMode::Repeat`, 이방성 필터링 사용이다. Details에서 밉맵·Clamp/Repeat·이방성을 바꿀 수 있다. 이방성 설정은 최대 8배를 사용하며 Vulkan 장치가 이를 지원하지 않으면 일반 선형 필터링으로 동작한다. Clamp와 Repeat에 각각 일반 삼선형 및 이방성 샘플러를 사용한다. 명시적으로 전달한 Nearest 텍스처는 점 샘플링을 유지한다.
 
@@ -76,7 +85,7 @@ sampling.anisotropic = true;
 material.textureSampling = sampling;
 ```
 
-밉 생성은 CPU에서 수행한다. sRGB 색상은 선형 공간으로 변환해 알파를 고려하여 평균한 뒤 sRGB로 되돌린다. 금속성·거칠기·AO는 선형 데이터로 평균한다. 노멀 맵은 벡터를 평균하고 정규화한다. 홀수 크기와 1×N·N×1도 마지막 텍셀이 사라지지 않도록 영역 가중치로 처리한다. 노멀 맵을 sRGB로 지정하는 입력은 거부한다.
+밉 생성은 CPU에서 수행한다. sRGB 색상은 선형 공간으로 변환해 알파를 고려하여 평균한 뒤 sRGB로 되돌린다. 금속성·거칠기·AO는 선형 데이터로 평균한다. 기본 노멀 맵은 벡터를 평균하고 정규화하며, `preserveNormalVariance`를 선택한 노멀 맵은 정규화한 원본 벡터의 평균을 각 밉에 저장한다. 홀수 크기와 1×N·N×1도 마지막 텍셀이 사라지지 않도록 영역 가중치로 처리한다. 노멀 맵을 sRGB로 지정하는 입력은 거부한다.
 
 `BuildTextureMipChain`은 최대 8192×8192 입력과 256 MiB 이하의 전체 밉 데이터를 허용한다. 잘못된 입력이나 실패는 기존 출력 체인을 보존한다. 밉이 없는 GPU 텍스처는 기존 16384 축 크기 상한을 유지한다. 파일 이미지 로더의 기존 크기·파일 크기 제한도 적용된다.
 

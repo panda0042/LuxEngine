@@ -84,8 +84,11 @@ void Test() {
     mesh.material.metallicTexture = "Assets/metal.png";
     mesh.material.roughnessTexture = "Assets/rough.png";
     mesh.material.occlusionTexture = "Assets/ao.png";
+    mesh.material.emissive = {3, .5, 0};
+    mesh.material.emissiveTexture = "Assets/발광.png";
     mesh.material.normalScale = 2;
     mesh.material.occlusionStrength = .75f;
+    mesh.material.specularAntialiasing = true;
     mesh.material.alphaMode = MaterialAlphaMode::Blend;
     mesh.material.alphaCutoff = .4f;
     mesh.material.doubleSided = false;
@@ -115,15 +118,18 @@ void Test() {
     settings.render3D.environmentPath = "Assets/환경.hdr";
     settings.render3D.screenSpaceAntialiasing = true;
     settings.render3D.temporalAntialiasing = true;
+    settings.render3D.bloom = {true, .625f, 2.5f, true};
+    settings.render3D.colorGrading = {1.125f, 1.25f, -.25f, .125f};
     settings.render3D.rayTracing.shadows = true;
     settings.render3D.rayTracing.waterReflections = true;
+    settings.render3D.rayTracing.inheritWaterReflections = false;
     settings.render3D.rayTracing.restirIndirect = true;
     settings.render3D.rayTracing.maxBounces = 3;
     settings.render3D.fog.density = .0625f;
     settings.render3D.fog.baseHeight = 1000000000.25;
     settings.render3D.fog.rayTracedShadows = true;
     settings.render3D.virtualShadows = true;
-    settings.render3D.waterReflection = {"Assets/lakeside.hdr", -112, 4, 256};
+    settings.render3D.waterReflection = {"Assets/lakeside.hdr", -112, 4, 256, true};
     settings.render3D.radianceCascades = {.5f, 4};
     Check(scene.SetSettings(settings), "render settings setup");
     std::string text;
@@ -143,6 +149,8 @@ void Test() {
     legacyJson["settings"]["render3d"]["shadow_resolution"] = 4096;
     legacyJson["settings"]["render3d"].erase("screen_space_antialiasing");
     legacyJson["settings"]["render3d"].erase("temporal_antialiasing");
+    legacyJson["settings"]["render3d"].erase("bloom");
+    legacyJson["settings"]["render3d"].erase("color_grading");
     legacyJson["settings"]["render3d"].erase("ray_tracing");
     legacyJson["settings"]["render3d"].erase("volumetric_fog");
     legacyJson["settings"]["render3d"].erase("virtual_shadows");
@@ -155,7 +163,10 @@ void Test() {
               migratedRender.shadowResolution == 4096 &&
               migratedRender.environmentPath == settings.render3D.environmentPath &&
               !migratedRender.rayTracing.Enabled() && migratedRender.fog.density == 0 &&
-              !migratedRender.screenSpaceAntialiasing && !migratedRender.temporalAntialiasing,
+              !migratedRender.screenSpaceAntialiasing && !migratedRender.temporalAntialiasing &&
+              !migratedRender.bloom.enabled && migratedRender.bloom.intensity == .25f &&
+              migratedRender.bloom.threshold == 1.f && !migratedRender.bloom.multiscale &&
+              migratedRender.colorGrading == ColorGradingSettings{},
           "old scenes render as PBR and preserve their authored controls");
     std::string migratedText;
     Check(migrated.SerializeToString(migratedText) &&
@@ -164,18 +175,49 @@ void Test() {
 
     auto previousRayJson = json;
     previousRayJson["settings"]["render3d"]["ray_tracing"].erase("water_reflections");
+    previousRayJson["settings"]["render3d"]["ray_tracing"].erase("inherit_water_reflections");
     Scene previousRayScene;
     Check(previousRayScene.DeserializeFromString(previousRayJson.dump()) &&
               previousRayScene.GetSettings().render3D.rayTracing.shadows &&
-              !previousRayScene.GetSettings().render3D.rayTracing.waterReflections,
-          "legacy ray tracing blocks load with water reflections disabled");
+              !previousRayScene.GetSettings().render3D.rayTracing.waterReflections &&
+              previousRayScene.GetSettings().render3D.rayTracing.inheritWaterReflections,
+          "legacy ray tracing blocks inherit opaque reflections for water");
+
+    auto previousBloomJson = json;
+    previousBloomJson["settings"]["render3d"]["bloom"].erase("multiscale");
+    Scene previousBloomScene;
+    Check(previousBloomScene.DeserializeFromString(previousBloomJson.dump()) &&
+              previousBloomScene.GetSettings().render3D.bloom.enabled &&
+              !previousBloomScene.GetSettings().render3D.bloom.multiscale,
+          "legacy bloom settings retain single scale");
+
+    auto previousWaterJson = json;
+    previousWaterJson["settings"]["render3d"]["water_reflection"].erase("temporal_antialiasing");
+    Scene previousWaterScene;
+    Check(previousWaterScene.DeserializeFromString(previousWaterJson.dump()) &&
+              !previousWaterScene.GetSettings().render3D.waterReflection.temporalAntialiasing &&
+              previousWaterScene.GetSettings().render3D.temporalAntialiasing,
+          "legacy water reflections retain their history-off default independently of scene TAA");
 
     Scene restored;
     Check(restored.DeserializeFromString(text), "all component types load");
     const auto& render = restored.GetSettings().render3D;
     Check(render.screenSpaceAntialiasing && render.temporalAntialiasing &&
-              render.rayTracing.waterReflections,
+              render.rayTracing.waterReflections && !render.rayTracing.inheritWaterReflections &&
+              render.waterReflection.temporalAntialiasing,
           "antialiasing and water reflection options survive a save and reload");
+    Check(render.bloom.enabled && render.bloom.intensity == .625f && render.bloom.threshold == 2.5f &&
+              render.bloom.multiscale,
+          "bloom options survive a save and reload");
+    Check(render.colorGrading == settings.render3D.colorGrading,
+          "color grading survives a save and reload");
+    const auto& loadedMaterial =
+        restored.GetComponent<MeshRendererComponent>(root.GetId()).material;
+    Check(loadedMaterial.emissive.x == 3 && loadedMaterial.emissive.y == .5 &&
+              loadedMaterial.emissive.z == 0 && loadedMaterial.overrideEmissive &&
+              loadedMaterial.emissiveTexture == "Assets/발광.png",
+          "HDR emissive color and UTF-8 texture path survive a scene roundtrip");
+    Check(loadedMaterial.specularAntialiasing, "Specular antialiasing survives a scene roundtrip");
     Check(render.rayTracing.shadows && render.rayTracing.maxBounces == 3 &&
               render.fog.density == .0625f && render.fog.baseHeight == 1000000000.25 &&
               render.fog.rayTracedShadows && render.virtualShadows &&
@@ -191,11 +233,15 @@ void Test() {
     auto previousCameraJson = json;
     previousCameraJson["entities"][0]["components"]["camera"].erase("near_clip");
     previousCameraJson["entities"][0]["components"]["camera"].erase("far_clip");
+    previousCameraJson["entities"][0]["components"]["mesh"].erase("specular_antialiasing");
     Scene previousCameraScene;
     Check(previousCameraScene.DeserializeFromString(previousCameraJson.dump()) &&
               previousCameraScene.GetComponent<CameraComponent>(root.GetId()).nearClip == .1f &&
               previousCameraScene.GetComponent<CameraComponent>(root.GetId()).farClip == 1000.f,
           "scenes saved before camera clip settings retain the original projection defaults");
+    Check(!previousCameraScene.GetComponent<MeshRendererComponent>(root.GetId())
+               .material.specularAntialiasing,
+          "legacy materials preserve the disabled specular antialiasing default");
     Check(restored.GetComponent<InstanceSourceComponent>(child.GetId()).sourceEntity == 9,
           "scene instance identity survives");
     Entity retained(root.GetId(), &restored);
@@ -210,6 +256,9 @@ void Test() {
         fn(bad);
         reject(bad.dump());
     };
+    mutate([](auto& j) { j["settings"]["render3d"]["bloom"]["intensity"] = 5; });
+    mutate([](auto& j) { j["settings"]["render3d"]["bloom"]["threshold"] = -1; });
+    mutate([](auto& j) { j["settings"]["render3d"]["bloom"]["multiscale"] = 1; });
 
     auto legacySpriteJson = json;
     legacySpriteJson["entities"][0]["components"]["sprite"] = {{"color", {.1, .2, .3, .4}}};
@@ -251,7 +300,12 @@ void Test() {
 
     for (const auto* key : {"alpha_mode", "alpha_cutoff", "normal_scale", "occlusion_strength"})
         mutate([key](auto& j) { j["entities"][0]["components"]["mesh"][key] = -1; });
+    for (const auto invalid : {-1, 65505})
+        mutate([invalid](auto& j) {
+            j["entities"][0]["components"]["mesh"]["emissive"][0] = invalid;
+        });
     mutate([](auto& j) { j["entities"][0]["components"]["mesh"]["alpha_mode"] = 3; });
+    mutate([](auto& j) { j["entities"][0]["components"]["mesh"]["specular_antialiasing"] = 1; });
     for (const auto near : {0.0, -1.0, 2500.0, 3000.0})
         mutate([near](auto& j) { j["entities"][0]["components"]["camera"]["near_clip"] = near; });
     mutate([](auto& j) { j["entities"][0]["components"]["camera"]["far_clip"] = .1; });

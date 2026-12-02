@@ -75,6 +75,37 @@
             "tone_mapping": {
               "type": "boolean"
             },
+            "bloom": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "intensity": { "type": "number", "minimum": 0, "maximum": 4 },
+                "threshold": { "type": "number", "minimum": 0, "maximum": 65504 },
+                "multiscale": { "type": "boolean" }
+              },
+              "required": ["enabled", "intensity", "threshold"]
+            },
+            "color_grading": {
+              "type": "object",
+              "properties": {
+                "saturation": { "type": "number", "minimum": 0, "maximum": 2 },
+                "contrast": { "type": "number", "minimum": 0.5, "maximum": 2 },
+                "temperature": { "type": "number", "minimum": -1, "maximum": 1 },
+                "vignette": { "type": "number", "minimum": 0, "maximum": 1 }
+              },
+              "required": ["saturation", "contrast", "temperature", "vignette"]
+            },
+            "water_reflection": {
+              "type": "object",
+              "properties": {
+                "environment": { "type": "string" },
+                "rotation": { "type": "number" },
+                "intensity": { "type": "number" },
+                "face_size": { "type": "integer", "enum": [128, 256, 512] },
+                "temporal_antialiasing": { "type": "boolean" }
+              },
+              "required": ["environment", "rotation", "intensity"]
+            },
             "shadows": {
               "type": "boolean"
             },
@@ -384,6 +415,19 @@
         "occlusion_texture": {
           "type": "string"
         },
+        "emissive_texture": {
+          "type": "string"
+        },
+        "emissive": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 65504
+          }
+        },
         "alpha_mode": {
           "type": "integer",
           "minimum": 0,
@@ -397,6 +441,9 @@
         "double_sided": {
           "type": "boolean"
         },
+        "specular_antialiasing": {
+          "type": "boolean"
+        },
         "normal_scale": {
           "type": "number",
           "minimum": 0,
@@ -406,6 +453,9 @@
           "type": "number",
           "minimum": 0,
           "maximum": 1
+        },
+        "specular_antialiasing": {
+          "type": "boolean"
         },
         "sampling": {
           "type": "object",

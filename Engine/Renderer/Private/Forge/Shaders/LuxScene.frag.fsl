@@ -8,9 +8,11 @@ STRUCT(MeshOutput)
     DATA(float3, world, TEXCOORD1);
     DATA(float3, normal, TEXCOORD2);
     DATA(float4, options, TEXCOORD3);
+    DATA(float3, objectPosition, TEXCOORD5);
 };
 
 #include "LuxBrdf.h"
+#include "LuxTriplanar.h"
 
 #ifdef LUX_RAY_QUERY
 #include "LuxRayLighting.h"
@@ -79,11 +81,34 @@ float4 SampleCoastalPlane(float2 uv)
     return SampleGradTex2D(gNormalTexture, gMaterialAnisotropicRepeat, uv, ddx(uv), ddy(uv));
 }
 
-float3 CoastalDetailNormal(MeshOutput In, float3 waveNormal, out(float) foamDetail)
+float3 CoastalDetailNormal(MeshOutput In, float3 waveNormal, out(float) foamDetail,
+                           out(float) normalVariance)
 {
+    const float time = (gScene.waterReflection.w - 1.0f) / 256.0f;
+    normalVariance = 0.0f;
+    if (gScene.coastalShore.x > 0.0f) {
+        const float2 p = (In.world.xz + gScene.coastalShore.yz) / 64.0f;
+        const float4 primary = SampleCoastalPlane(p + float2(0.5f, 0.5f) + time * float2(3, -1));
+        const float2 fineUv = float2(dot(p, float2(6, 4)), dot(p, float2(-4, 6))) +
+                              float2(0.17f, 0.31f) + time * float2(9, -7);
+        const float4 fine = SampleCoastalPlane(fineUv);
+        const float3 a = primary.xyz * 2.0f - 1.0f, b = fine.xyz * 2.0f - 1.0f;
+        const float2 fineSlope = float2(6.0f * b.x - 4.0f * b.y, 4.0f * b.x + 6.0f * b.y) * 0.13867505f;
+        const float breakup = max(1.0f - In.color.a, gDraw.coastalBreaker.z > 0.0f
+            ? 0.75f * In.options.x + 0.48f * In.options.y : 0.0f);
+        const float white = smoothstep(0.2f, 0.78f, breakup);
+        const float fineWeight = lerp(0.34f, 0.09f, white);
+        const float strength = gDraw.materialOptions.x * lerp(1.1f, 0.57f, white);
+        const float2 slope = a.xy + fineWeight * fineSlope;
+        const float3 gradient = float3(slope.x, 0.0f, slope.y);
+        normalVariance = strength * strength * (max(0.0f, 0.985f - dot(a, a)) +
+                          fineWeight * fineWeight * max(0.0f, 0.985f - dot(b, b)));
+        foamDetail = fine.a;
+        return SafeDirection(waveNormal + strength * (gradient - waveNormal * dot(gradient, waveNormal)),
+                             waveNormal);
+    }
     const float3 tileOrigin = mul(gDraw.model, float4(0, 0, 0, 1)).xyz;
     const float3 position = (In.world - tileOrigin) / 64.0f;
-    const float time = (gScene.waterReflection.w - 1.0f) / 256.0f;
     float3 weights = waveNormal * waveNormal;
     weights *= weights;
     weights /= max(weights.x + weights.y + weights.z, 1e-5f);
@@ -106,7 +131,9 @@ float3 CoastalDetailNormal(MeshOutput In, float3 waveNormal, out(float) foamDeta
     const float projection = smoothstep(0.50f, 0.72f, max(weights.x, max(weights.y, weights.z)));
     const float2 ripple = (bubbles.xy * 2.0f - 1.0f) * projection;
     foamDetail = lerp(0.22f, bubbles.a, projection);
-    const float whiteWater = smoothstep(0.20f, 0.78f, 1.0f - In.color.a);
+    const float beachFoam = gScene.coastalShore.x > 0.0f && gDraw.coastalBreaker.z > 0.0f
+        ? 0.75f * In.options.x + 0.48f * In.options.y : 0.0f;
+    const float whiteWater = smoothstep(0.20f, 0.78f, max(1.0f - In.color.a, beachFoam));
     const float3 fineGradient = projectX ? float3(0, ripple.x, ripple.y) :
                               (projectY ? float3(ripple.x, 0, ripple.y) :
                                           float3(ripple.x, ripple.y, 0));
@@ -129,7 +156,253 @@ float CoastalCaustic(float2 uv, float phase)
     return smoothstep(0.25f, 0.92f, first) * smoothstep(-0.15f, 0.86f, second);
 }
 
+float ShallowCausticGain(float2 bottom, float depth, float2 footprint, float phase)
+{
+    const float scale = 6.2831853f / 64.0f;
+    const float2 k0 = float2(33, 17) * scale, k1 = float2(-19, 42) * scale;
+    const float2 k2 = float2(9, -23) * scale;
+    const float warp = sin(dot(bottom, float2(7, -5) * scale) + phase);
+    const float a = 0.63f * cos(dot(bottom, k0) + 1.3f * warp + phase) *
+                    (1.0f - smoothstep(0.8f, 3.0f, dot(abs(k0), footprint)));
+    const float b = 0.47f * cos(dot(bottom, k1) - 1.7f * warp - phase) *
+                    (1.0f - smoothstep(0.8f, 3.0f, dot(abs(k1), footprint)));
+    const float c = 0.31f * cos(dot(bottom, k2) + warp + 2.0f * phase) *
+                    (1.0f - smoothstep(0.8f, 3.0f, dot(abs(k2), footprint)));
+    const float2 u = normalize(k0), v = normalize(k1), w = normalize(k2);
+    const float xx = a*u.x*u.x + b*v.x*v.x + c*w.x*w.x;
+    const float zz = a*u.y*u.y + b*v.y*v.y + c*w.y*w.y;
+    const float xz = a*u.x*u.y + b*v.x*v.y + c*w.x*w.y;
+    const float d = min(depth, 2.7f) * 0.56f;
+    const float area = (1.0f - d*xx) * (1.0f - d*zz) - d*d*xz*xz;
+    return clamp(rcp(max(0.35f, abs(area))), 0.65f, 1.85f);
+}
+
+float FilteredFoamNoise(float2 grid, float footprint)
+{
+    const float filtered = smoothstep(0.36f, 1.15f, footprint);
+    if (filtered >= 1.0f)
+        return 0.5f;
+    const int2 origin = int2(floor(grid));
+    const uint2 cell = uint2(origin & int2(63, 63));
+    const uint4 x = (cell.x + uint4(0u, 1u, 0u, 1u)) & 63u;
+    const uint4 y = (cell.y + uint4(0u, 0u, 1u, 1u)) & 63u;
+    uint4 hash = x * 0x9e3779b9u ^ y * 0x85ebca6bu;
+    hash = (hash ^ (hash >> 16u)) * 0x7feb352du;
+    hash = (hash ^ (hash >> 15u)) * 0x846ca68bu;
+    hash ^= hash >> 16u;
+    const float4 values = float4(hash & 4095u) * (1.0f / 4095.0f);
+    const float2 f = frac(grid);
+    const float2 t = f * f * (3.0f - 2.0f * f);
+    return lerp(lerp(lerp(values.x, values.y, t.x), lerp(values.z, values.w, t.x), t.y),
+                0.5f, filtered);
+}
+
+float4 CoastalFoamLayers(float2 world, float2 footprint, float depth, float depthFootprint,
+                        float visibleBottom, float3 foamSource, float bubbles, float time)
+{
+    const float scale = 6.2831853f / 256.0f;
+    const float2 position = world * scale;
+    const float phase = time * scale;
+    const float cap = foamSource.x;
+    const float apron = foamSource.y;
+    const float whitecap = smoothstep(0.36f, 0.83f, foamSource.z);
+    const float capFlow = smoothstep(0.14f, 0.50f, cap);
+    const float warpA = sin(dot(position, float2(23, 55)) + 29.0f * phase);
+    const float warpB = sin(dot(position, float2(-43, 73)) - 21.0f * phase);
+    const float backwashFlow = visibleBottom * (1.0f - smoothstep(0.10f, 0.48f, depth));
+    const float2 folded = world + float2(0.53f * warpB, 0.42f * warpA);
+    const float foamPacket = FilteredFoamNoise(
+        folded * float2(1.75f, 1.25f) + float2(8.0f, -0.5f) * time,
+        dot(footprint, float2(1.75f, 1.25f)));
+    const float2 stirred = folded + float2(0.56f, 0.32f) * (foamPacket - 0.5f);
+    const float ribbonDensity = FilteredFoamNoise(
+        float2(dot(stirred, float2(1.15f, 1.65f)), dot(stirred, float2(-0.55f, 5.5f))) +
+        float2(1.25f, -0.5f) * time - float2(1.1f, 0.37f) * backwashFlow * sin(17.0f * phase),
+        dot(footprint, float2(1.7f, 7.2f)));
+    const float tears = FilteredFoamNoise(
+        float2(dot(stirred, float2(3.5f, -2.25f)), dot(stirred, float2(1.25f, 9.0f))) +
+        float2(1.25f, -1.0f) * time + float2(19.0f, 11.0f),
+        dot(footprint, float2(4.75f, 11.25f)));
+    const float bubblesMix = smoothstep(0.10f, 0.45f, bubbles);
+    const float freshAir = smoothstep(0.31f, 0.66f, 0.70f * foamPacket + 0.30f * tears);
+    const float tornRibbon = smoothstep(0.44f, 0.70f, 0.73f * ribbonDensity + 0.27f * tears);
+    const float crestCore = smoothstep(0.24f, 0.58f, cap + 0.16f * (foamPacket - 0.5f));
+    const float apronBand = smoothstep(0.12f, 0.49f, apron + 0.13f * (ribbonDensity - 0.5f));
+    const float filmStrands = tornRibbon * smoothstep(0.24f, 0.68f, 0.65f * foamPacket +
+                                                                 0.35f * tears);
+    const float crestDensity = crestCore * freshAir * lerp(0.72f, 1.05f, bubblesMix);
+    const float apronDensity = apronBand * filmStrands * lerp(0.48f, 1.0f, tears);
+    const float oceanDensity = whitecap * freshAir * (1.0f - 0.7f * capFlow);
+    const float whitewater = 1.0f - exp2(-2.78f * crestDensity - 1.68f * apronDensity -
+                                        0.67f * oceanDensity);
+
+    const float swashPhase = position.x * 37.0f + position.y * 12.0f +
+                             74.0f * phase + 0.85f * warpA + 0.45f * warpB;
+    const float advance = 0.5f + 0.5f * sin(swashPhase);
+    const float fingers = 0.5f + 0.5f * sin(position.y * 31.0f - position.x * 17.0f +
+                                            19.0f * phase + 1.3f * warpB);
+    const float center = 0.045f + 0.10f * advance + 0.055f * fingers;
+    const float ragged = 0.08f * (ribbonDensity - 0.5f) + 0.05f * (tears - 0.5f);
+    const float ribbon = 1.0f - smoothstep(0.012f + 0.010f * advance,
+                                           0.044f + 0.55f * depthFootprint,
+                                           abs(depth - center + ragged));
+    const float backwash = filmStrands * lerp(0.23f, 1.0f, advance) * backwashFlow;
+    const float film = (1.0f - smoothstep(0.045f, 0.24f + depthFootprint, depth)) *
+                       (0.015f + 0.12f * filmStrands + 0.13f * backwash);
+    const float swash = visibleBottom * saturate(ribbon * (0.14f + 0.12f * fingers +
+                                                         0.46f * tornRibbon + 0.14f * bubblesMix) *
+                                                smoothstep(0.21f, 0.66f, ribbonDensity) +
+                                                film + 0.14f * backwash);
+    return float4(whitewater + swash * (1.0f - whitewater), crestDensity, swash,
+                  0.49f * foamPacket + 0.51f * tears);
+}
+
+float3 SampleWaterEnvironment(float3 direction, float roughness, bool coast)
+{
+    if (coast)
+        direction.y = 0.017f + 0.5f * (direction.y + sqrt(direction.y * direction.y + 0.0016f));
+    if (gScene.waterReflection.x > 0.5f) {
+        const float c = cos(gScene.waterReflection.y);
+        const float s = sin(gScene.waterReflection.y);
+        const float3 rotated = float3(c * direction.x + s * direction.z, direction.y,
+                                      c * direction.z - s * direction.x);
+        return SampleLvlTexCube(gWaterSpecularEnv, gSamplerTrilinearClamp, rotated,
+                               roughness * 7.0f).rgb * gScene.waterReflection.z;
+    }
+    if (gScene.options.y > 0.5f)
+        return SampleLvlTexCube(gSpecularEnv, gSamplerTrilinearClamp,
+                               RotateEnvironment(direction), roughness * 7.0f).rgb *
+               gScene.environment.w;
+    return gScene.environment.rgb * gScene.environment.w;
+}
+
 #ifdef LUX_RAY_QUERY
+float3 WaterRayCorrection(float3 position, float3 normal, float3 direction,
+                          float roughness, uint bounces, float3 background)
+{
+    const float3 origin = BiasRayOrigin(position, normal, direction);
+    const LuxRayHit hit = TraceClosestSurface(origin, direction);
+    if (gScene.waterReflection.x > 0.5f && hit.distance < 0.0f)
+        return float3(0.0f, 0.0f, 0.0f);
+    return TraceRayPath(origin, direction, roughness, bounces, hit).rgb - background;
+}
+
+#ifdef LUX_WATER_TEMPORAL
+float2 EncodeWaterNormal(float3 normal)
+{
+    normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
+    const float2 signXY = float2(normal.x >= 0.0f ? 1.0f : -1.0f,
+                                 normal.y >= 0.0f ? 1.0f : -1.0f);
+    return normal.z >= 0.0f ? normal.xy : (1.0f - abs(normal.yx)) * signXY;
+}
+
+float3 DecodeWaterNormal(float2 encoded)
+{
+    float3 normal = float3(encoded, 1.0f - abs(encoded.x) - abs(encoded.y));
+    const float fold = saturate(-normal.z);
+    normal.xy += float2(encoded.x >= 0.0f ? -fold : fold,
+                        encoded.y >= 0.0f ? -fold : fold);
+    return normalize(normal);
+}
+
+float3 WaterReflectionHistory(float3 position, float3 normal, float3 viewRay, float eyeDepth,
+                              float2 screenPosition, float hitDistance, float3 current,
+                              out(float4) guide)
+{
+    const bool hit = hitDistance >= 0.0f;
+    const float3 virtualPoint = position + viewRay * max(hitDistance, 0.0f);
+    const float virtualDepth = eyeDepth + max(hitDistance, 0.0f) * dot(viewRay, gScene.forward.xyz);
+    guide = float4(EncodeWaterNormal(normal), min(eyeDepth, 65504.0f),
+                   hit ? min(virtualDepth, 65504.0f) : -min(eyeDepth, 65504.0f));
+    if (gScene.waterTemporal.x <= 0.5f)
+        return current;
+
+    const float4 previousClip = mul(gScene.previousWaterViewProjection, float4(virtualPoint, 1));
+    if (previousClip.w <= 0.0f)
+        return current;
+    float receiverDepth = previousClip.w;
+    if (hit) {
+        const float3 previousRay = virtualPoint - gScene.waterPreviousCamera.xyz;
+        const float planeDenominator = dot(previousRay, normal);
+        if (abs(planeDenominator) <= 1e-5f)
+            return current;
+        const float receiverFraction = dot(position - gScene.waterPreviousCamera.xyz, normal) /
+                                       planeDenominator;
+        if (receiverFraction <= 0.0f || receiverFraction > 1.001f)
+            return current;
+        receiverDepth *= receiverFraction;
+    }
+    const float2 previousPixel = (previousClip.xy / previousClip.w * float2(0.5f, -0.5f) + 0.5f) *
+                                 gScene.frameSize.xy - 0.5f;
+    const int2 last = int2(gScene.frameSize.xy) - 1;
+    if (previousPixel.x < 0.0f || previousPixel.y < 0.0f ||
+        previousPixel.x > float(last.x) || previousPixel.y > float(last.y))
+        return current;
+
+    const int2 first = int2(floor(previousPixel));
+    const float2 fraction = previousPixel - float2(first);
+    const float receiverTolerance = max(0.055f, receiverDepth * 0.015f);
+    const float virtualTolerance = max(0.20f, previousClip.w * 0.028f);
+    float3 history = float3(0.0f, 0.0f, 0.0f);
+    float confidence = 0.0f;
+    UNROLL for (int y = 0; y < 2; ++y)
+    {
+        UNROLL for (int x = 0; x < 2; ++x)
+        {
+            const int2 pixel = min(first + int2(x, y), last);
+            const float4 previousGuide = LoadTex2D(gWaterPreviousGuide, NO_SAMPLER, pixel, 0);
+            if (previousGuide.z <= 0.0f || (previousGuide.w > 0.0f) != hit)
+                continue;
+            const float surfaceDifference = abs(previousGuide.z - receiverDepth);
+            const float hitDifference = abs(abs(previousGuide.w) - previousClip.w);
+            if (surfaceDifference >= receiverTolerance || hitDifference >= virtualTolerance)
+                continue;
+            const float normalAgreement = dot(normal, DecodeWaterNormal(previousGuide.xy));
+            if (normalAgreement <= 0.985f)
+                continue;
+            const float4 previous = LoadTex2D(gWaterPreviousReflection, NO_SAMPLER, pixel, 0);
+            if (previous.a <= 0.0f)
+                continue;
+            const float bilinear = (x == 0 ? 1.0f - fraction.x : fraction.x) *
+                                   (y == 0 ? 1.0f - fraction.y : fraction.y);
+            const float weight = bilinear * smoothstep(0.985f, 0.9995f, normalAgreement) *
+                                 (1.0f - smoothstep(0.40f, 1.0f, surfaceDifference / receiverTolerance)) *
+                                 (1.0f - smoothstep(0.40f, 1.0f, hitDifference / virtualTolerance));
+            history += previous.rgb * weight;
+            confidence += weight;
+        }
+    }
+    if (confidence < 0.06f)
+        return current;
+
+    history /= confidence;
+    const float colorChange = length(history - current) /
+                               max(0.12f, max(length(history), length(current)));
+    const float reactivity = smoothstep(0.15f, 0.85f, colorChange);
+    const float motion = length(previousPixel + 0.5f - screenPosition);
+    const float historyWeight = confidence * lerp(0.77f, 0.14f, reactivity) *
+                                lerp(1.0f, 0.36f, smoothstep(32.0f, 170.0f, motion));
+    const float3 allowance = 0.05f + abs(current) * 0.72f;
+    return lerp(current, clamp(history, current - allowance, current + allowance), historyWeight);
+}
+
+float3 TemporalWaterCorrection(float3 position, float3 normal, float3 viewRay, float3 direction,
+                               float3 originNormal, float roughness, uint bounces, float3 background,
+                               float eyeDepth,
+                               float2 screenPosition, out(float4) history, out(float4) guide)
+{
+    const float3 origin = BiasRayOrigin(position, originNormal, direction);
+    const LuxRayHit hit = TraceClosestSurface(origin, direction);
+    float3 correction = float3(0.0f, 0.0f, 0.0f);
+    if (gScene.waterReflection.x <= 0.5f || hit.distance >= 0.0f)
+        correction = TraceRayPath(origin, direction, roughness, bounces, hit).rgb - background;
+    correction = WaterReflectionHistory(position, normal, viewRay, eyeDepth, screenPosition,
+                                         hit.distance, clamp(correction, -65504.0f, 65504.0f), guide);
+    history = float4(correction, 1.0f);
+    return correction;
+}
+#endif
+
 float ReprojectWaterHit(float3 position, float3 normal, out(float3) color)
 {
     color = float3(0, 0, 0);
@@ -139,29 +412,68 @@ float ReprojectWaterHit(float3 position, float3 normal, out(float3) color)
     const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
     if (uv.x < 0.0f || uv.y < 0.0f || uv.x >= 1.0f || uv.y >= 1.0f)
         return 0.0f;
-    const float depth = OpaqueDepthAt(uv);
-    const float3 view = SafeDirection(position - gLights.camera.xyz, gScene.forward.xyz);
-    const float pixelScale = max(length(gScene.right.xyz) * gScene.frameSize.z,
-                                 length(gScene.up.xyz) * gScene.frameSize.w);
-    const float tolerance = min(0.08f, 0.006f + pixelScale * clip.w /
-                                              max(abs(dot(view, normal)), 0.2f));
-    const float difference = abs(WaterDepth(depth) - clip.w);
-    if (depth >= 1.0f || difference > tolerance)
+    const float3 centerRay = (position - gLights.camera.xyz) / clip.w;
+    const float planeCosine = dot(centerRay, normal);
+    if (abs(planeCosine) < 0.12f)
         return 0.0f;
+
+    const float2 projectedPixel = uv * gScene.frameSize.xy - 0.5f;
+    const int2 first = int2(floor(projectedPixel));
+    const float2 fraction = projectedPixel - float2(first);
+    const int2 limit = int2(gScene.frameSize.xy);
+    const float2 depthSlope = float2(dot(gScene.right.xyz, normal), -dot(gScene.up.xyz, normal)) *
+                              (2.0f * gScene.frameSize.zw);
+    const float tolerance = min(0.035f, 0.004f + 0.0006f * clip.w);
+    float accepted = 0.0f;
+    UNROLL for (int y = 0; y < 2; ++y) {
+        UNROLL for (int x = 0; x < 2; ++x) {
+            const int2 pixel = first + int2(x, y);
+            if (pixel.x < 0 || pixel.y < 0 || pixel.x >= limit.x || pixel.y >= limit.y)
+                continue;
+            const float denominator = planeCosine + dot(float2(pixel) - projectedPixel, depthSlope);
+            if (denominator * planeCosine <= 0.0f || abs(denominator) < 0.12f)
+                continue;
+            const float expectedDepth = clip.w * planeCosine / denominator;
+            const float depth = LoadTex2D(gOpaqueDepth, NO_SAMPLER, pixel, 0).r;
+            const float error = abs(WaterDepth(depth) - expectedDepth);
+            if (depth >= 1.0f || error >= tolerance)
+                continue;
+            const float bilinear = (x == 0 ? 1.0f - fraction.x : fraction.x) *
+                                   (y == 0 ? 1.0f - fraction.y : fraction.y);
+            const float weight = bilinear * (1.0f - smoothstep(0.35f * tolerance, tolerance, error));
+            color += LoadTex2D(gHdrImage, NO_SAMPLER, pixel, 0).rgb * weight;
+            accepted += weight;
+        }
+    }
+    color /= max(accepted, 1e-5f);
     const float edge = min(min(uv.x, 1.0f - uv.x), min(uv.y, 1.0f - uv.y));
-    float accepted;
-    color = WaterSceneColor(uv, clip.w - tolerance, clip.w, tolerance, accepted).rgb;
     return smoothstep(0.0f, 0.065f, edge) * accepted;
 }
 #endif
 
-float3 WaterSurface(MeshOutput In, float3 normal, float3 waveNormal, float3 tint, float roughness,
-                    float foamDetail, bool frontFacing)
+float3 TransmittedWaterColor(float3 behind, float3 inscatter, float3 absorption, float pathLength,
+                              float opacity, float causticLight)
 {
+    const float3 transmittance = lerp(float3(1, 1, 1), exp(-absorption * pathLength), opacity);
+    return behind * causticLight * transmittance + inscatter * (1.0f - transmittance);
+}
+
+float3 WaterSurface(MeshOutput In, float3 normal, float3 waveNormal, float3 tint, float roughness,
+                    float foamDetail, bool frontFacing, bool filterReflection
+#ifdef LUX_WATER_TEMPORAL
+                    , out(float4) reflectionHistory, out(float4) reflectionGuide
+#endif
+                    )
+{
+#ifdef LUX_WATER_TEMPORAL
+    reflectionHistory = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    reflectionGuide = float4(0.0f, 0.0f, 0.0f, 0.0f);
+#endif
     const float3 v = SafeDirection(gLights.camera.xyz - In.world, normal);
     const float3 n = dot(normal, v) >= 0.0f ? normal : -normal;
     const bool coastalWater = gScene.waterReflection.w >= 1.0f;
     const bool coast = coastalWater && frontFacing;
+    const float shoreRunup = coast ? gScene.coastalShore.x : 0.0f;
     const float3 environment = gScene.environment.rgb * gScene.environment.w;
     const float4 deepWater = float4(tint * environment, 1.0f);
     const float2 uv = In.position.xy * gScene.frameSize.zw;
@@ -176,145 +488,218 @@ float3 WaterSurface(MeshOutput In, float3 normal, float3 waveNormal, float3 tint
     const float3 transmissionNormal = coast ? SafeDirection(lerp(faceWave, n, 0.28f), n) : n;
     const float3 refraction = refract(-v, transmissionNormal, eta);
     const bool totalInternalReflection = dot(refraction, refraction) <= 1e-10f;
-    const float3 bend = totalInternalReflection ? float3(0.0f, 0.0f, 0.0f) : refraction + v;
-    const float2 screenBend = float2(dot(bend, normalize(gScene.right.xyz)),
-                                   -dot(bend, normalize(gScene.up.xyz)));
-    float2 sampleUV = saturate(uv + screenBend * min(0.05f, thickness * 0.025f));
     const float verticalDepth = thickness * max(v.y, 0.055f);
-    float projectedDepth = 0.0f;
-    if (coast && !totalInternalReflection) {
-        const float travel = min(verticalDepth / max(-refraction.y, 0.16f), 32.0f);
-        const float4 hitClip = mul(gDraw.viewProjection, float4(In.world + refraction * travel, 1));
-        if (hitClip.w > 0.0f) {
-            const float2 projected = hitClip.xy / hitClip.w * float2(0.5f, -0.5f) + 0.5f;
-            const float2 border = min(projected, 1.0f - projected);
-            const float confidence = smoothstep(0.0f, 0.06f, min(border.x, border.y));
-            sampleUV = lerp(uv, saturate(projected), confidence);
-            projectedDepth = hitClip.w;
-        }
+    const float2 worldXZ = In.world.xz + gScene.coastalShore.yz;
+    float2 coastFootprint = float2(0.0f, 0.0f);
+    float shoreFootprint = 0.0f;
+    if (gScene.coastalShore.x > 0.0f) {
+        coastFootprint = abs(ddx(worldXZ)) + abs(ddy(worldXZ));
+        shoreFootprint = clamp(0.65f * (abs(ddx(verticalDepth)) + abs(ddy(verticalDepth))),
+                               0.008f, 0.105f);
     }
-    float sampleDepth = OpaqueDepthAt(sampleUV);
-    // Reject displaced samples from geometry in front of this water point.
-    float sceneSampleDepth = WaterDepth(sampleDepth);
-    if (sceneSampleDepth < pointDepth)
-    {
-        sampleUV = uv;
-        sampleDepth = sceneDepth;
-        sceneSampleDepth = WaterDepth(sceneDepth);
-    }
-    const float pathScale = coast
-        ? rcp(max(dot(refraction, gScene.forward.xyz), 0.17f)) : rayScale;
-    float refractedDepth = clamp((sceneSampleDepth - pointDepth) * pathScale, 0.0f, 32.0f);
-    float4 opaque;
-    const int2 originPixel = int2(In.position.xy);
-    const bool emptyOrigin = coast && sceneDepth >= 1.0f;
-    const float2 shift = abs((sampleUV - uv) * gScene.frameSize.xy);
-    if (coast && sampleDepth >= 1.0f) {
-        opaque = deepWater;
-    } else if (max(shift.x, shift.y) <= 0.001f) {
-        opaque = emptyOrigin ? deepWater : LoadTex2D(gHdrImage, NO_SAMPLER, originPixel, 0);
-    } else {
-        float accepted;
-        const float tolerance = max(0.035f, sceneSampleDepth * 0.018f);
-        opaque = WaterSceneColor(sampleUV, pointDepth, sceneSampleDepth, tolerance, accepted);
-        if (accepted <= 1e-5f) {
-            opaque = emptyOrigin ? deepWater : LoadTex2D(gHdrImage, NO_SAMPLER, originPixel, 0);
-            refractedDepth = thickness;
-        }
-    }
-    if (projectedDepth > 0.0f) {
-        const float travelDepth = max(projectedDepth - pointDepth, 0.0f);
-        const float tolerance = max(0.16f, 0.25f * travelDepth + 0.017f * pointDepth);
-        const float error = abs(sceneSampleDepth - projectedDepth);
-        const float confidence = 1.0f - smoothstep(tolerance, 2.6f * tolerance, error);
-        if (confidence < 0.999f) {
-            const float4 original = emptyOrigin ? deepWater :
-                LoadTex2D(gHdrImage, NO_SAMPLER, originPixel, 0);
-            opaque = lerp(original, opaque, confidence);
-            refractedDepth = lerp(thickness, refractedDepth, confidence);
-        }
-    }
-    const float3 reflection = reflect(-v, n);
-    float3 envDirection = reflection;
-    if (coast)
-        envDirection.y = 0.017f + 0.5f * (reflection.y + sqrt(reflection.y * reflection.y + 0.0016f));
-    const bool customReflection = gScene.waterReflection.x > 0.5f;
-    float3 reflected = environment;
-    if (customReflection) {
-        const float c = cos(gScene.waterReflection.y);
-        const float s = sin(gScene.waterReflection.y);
-        const float3 rotated = float3(c * envDirection.x + s * envDirection.z, envDirection.y,
-                                      c * envDirection.z - s * envDirection.x);
-        reflected = SampleLvlTexCube(gWaterSpecularEnv, gSamplerTrilinearClamp, rotated,
-                                     roughness * 7.0f).rgb * gScene.waterReflection.z;
-    } else if (gScene.options.y > 0.5f) {
-        reflected = SampleLvlTexCube(gSpecularEnv, gSamplerTrilinearClamp,
-                                     RotateEnvironment(envDirection), roughness * 7.0f).rgb *
-                    gScene.environment.w;
-    }
-    float3 behind = opaque.rgb + (1.0f - opaque.a) * environment;
+    const bool coastalReflectionAA = shoreRunup > 0.0f && filterReflection;
+    const float3 detailedReflection = reflect(-v, n);
+    const float3 reflection = coastalReflectionAA && dot(detailedReflection, faceWave) <= 0.0f
+        ? reflect(-v, faceWave) : detailedReflection;
+    float3 reflected = SampleWaterEnvironment(reflection, roughness, coast);
+    float3 tracedBehind = float3(0, 0, 0);
+    float tracedDepth = 0.0f;
+    float tracedWeight = 0.0f;
     float f0 = (ior - 1.0f) / (ior + 1.0f);
     f0 *= f0;
     const float fresnel = totalInternalReflection
         ? 1.0f : WaterFresnel(saturate(dot(transmissionNormal, v)),
                               saturate(-dot(transmissionNormal, refraction)), eta);
 #ifdef LUX_RAY_QUERY
+#ifndef LUX_WATER_TEMPORAL
+    const float3 reflectionDx = ddx(reflection), reflectionDy = ddy(reflection);
+#endif
     const uint bounces = uint(gScene.rayOptions.z);
     const float rayWeight = 1.0f - smoothstep(0.72f, 1.0f, pointDepth / gScene.rayOptions.y);
     const float reflectionWeight = rayWeight * (1.0f - smoothstep(0.24f, 0.55f, roughness));
-    if (RayEffect(2u | 128u) && reflectionWeight > 0.0f)
+    if (RayEffect(128u) && reflectionWeight > 0.0f)
     {
-        const float3 origin = BiasRayOrigin(In.world, n, reflection);
-        const LuxRayHit hit = TraceClosestSurface(origin, reflection);
-        if (!customReflection || hit.distance >= 0.0f) {
-            const float4 traced = TraceRayPath(origin, reflection, roughness, bounces, hit);
-            reflected = lerp(reflected, traced.rgb, reflectionWeight);
+        float3 correction;
+#ifdef LUX_WATER_TEMPORAL
+        if (frontFacing && (!coastalWater || shoreRunup > 0.0f)) {
+            correction = TemporalWaterCorrection(In.world, n, -v, reflection, coast ? faceWave : n,
+                                                  roughness, bounces,
+                                                  reflected, pointDepth, In.position.xy,
+                                                  reflectionHistory, reflectionGuide);
+        } else {
+            correction = WaterRayCorrection(In.world, n, reflection, roughness, bounces, reflected);
         }
+#else
+        const float grazing = saturate(dot(n, reflection));
+        const float spread = smoothstep(0.19f, 0.32f, roughness) *
+                             smoothstep(0.012f, 0.06f, grazing) *
+                             smoothstep(0.12f, 0.45f, reflectionWeight);
+        const float sideWeight = 0.5f * spread;
+        const float visibleWeight = sideWeight * reflectionWeight * fresnel;
+        const float filterWeight = sideWeight * smoothstep(0.032f, 0.095f, visibleWeight);
+        const bool sampleCoastalFootprint = coastalReflectionAA && pointDepth < 24.0f &&
+                                            reflectionWeight * fresnel > 0.025f;
+        if (sampleCoastalFootprint ||
+            (filterReflection && frontFacing && !coastalWater && filterWeight > 0.001f)) {
+            const float3 axis = abs(reflection.y) < 0.95f ? float3(0, 1, 0) : float3(1, 0, 0);
+            const float3 tangent = normalize(cross(axis, reflection));
+            const float3 bitangent = cross(reflection, tangent);
+            float radius = min(min(0.09f * roughness * roughness, 0.025f), 0.6f * grazing) *
+                           sqrt(filterWeight);
+            if (sampleCoastalFootprint) {
+                const float pixelRadius = 0.40f * sqrt(max(dot(reflectionDx, reflectionDx),
+                                                           dot(reflectionDy, reflectionDy)));
+                const float lobeRadius = 0.55f * roughness * roughness;
+                const float aboveSurface = min(grazing, saturate(dot(faceWave, reflection)));
+                radius = min(min(max(pixelRadius, lobeRadius), 0.018f), 0.60f * aboveSurface) *
+                         (1.0f - smoothstep(15.0f, 24.0f, pointDepth));
+            }
+            const float3 offset = (0.8f * tangent + 0.6f * bitangent) * radius;
+            const float3 first = normalize(reflection + offset);
+            const float3 second = normalize(reflection - offset);
+            const float3 originNormal = coast ? faceWave : n;
+            const float3 a = WaterRayCorrection(In.world, originNormal, first, roughness, bounces,
+                                                 SampleWaterEnvironment(first, roughness, coast));
+            const float3 b = WaterRayCorrection(In.world, originNormal, second, roughness, bounces,
+                                                 SampleWaterEnvironment(second, roughness, coast));
+            correction = 0.5f * (a + b);
+        } else {
+            correction = WaterRayCorrection(In.world, coastalReflectionAA ? faceWave : n,
+                                             reflection, roughness, bounces, reflected);
+        }
+#endif
+        reflected = max(reflected + correction * reflectionWeight, float3(0, 0, 0));
     }
     if (RayEffect(4u) && rayWeight > 0.0f && fresnel < 0.99f)
     {
-        const float3 origin = BiasRayOrigin(In.world, n, refraction);
-        const LuxRayHit hit = TraceClosestSurface(origin, refraction);
-        if (hit.distance >= 0.0f)
+        const float3 origin = BiasRayOrigin(In.world, coast ? faceWave : n, refraction);
+        const LuxRayIntersection intersection = QuerySurfaceIntersection(origin, refraction);
+        if (intersection.distance >= 0.0f)
         {
+            const float3 hitPosition = origin + refraction * intersection.distance;
             float3 transmittedColor = float3(0, 0, 0);
-            const float confidence = hit.transmission > 0.0f ? 0.0f :
-                ReprojectWaterHit(origin + refraction * hit.distance, hit.normal, transmittedColor);
-            if (confidence < 0.999f)
+            float confidence = 0.0f;
+            if (gRayInstances[intersection.instance + 1u].w <= 0.0f) {
+                const float3 face = RayFaceNormal(intersection.instance,
+                    gRayTriangles[intersection.attributes].xyz, -refraction);
+                confidence = ReprojectWaterHit(hitPosition, face, transmittedColor);
+            }
+            if (confidence < 0.999f) {
+                const LuxRayHit hit = DecodeSurfaceIntersection(intersection, origin, refraction);
                 transmittedColor = lerp(TraceRayPath(origin, refraction, roughness, bounces, hit).rgb,
                                         transmittedColor, confidence);
-            const float hitWeight = rayWeight * (coast ? lerp(0.56f, 1.0f, confidence) : 1.0f);
-            behind = lerp(behind, transmittedColor, hitWeight);
-            refractedDepth = lerp(refractedDepth, min(hit.distance, 32.0f), hitWeight);
+            }
+            tracedBehind = transmittedColor;
+            tracedDepth = clamp(dot(hitPosition - In.world, refraction), 0.0f, 32.0f);
+            tracedWeight = rayWeight;
         }
     }
 #endif
-    const float waterOpacity = saturate(gDraw.albedo.a);
-    const float3 transmittance = lerp(float3(1, 1, 1),
-        exp(-gDraw.water.xyz * (frontFacing ? refractedDepth : 0.0f)), waterOpacity);
+    const int2 originPixel = int2(In.position.xy);
+    float refractedDepth = 0.0f;
+    float3 behind = float3(0.0f, 0.0f, 0.0f);
+    if (tracedWeight < 1.0f) {
+        const float3 bend = totalInternalReflection ? float3(0.0f, 0.0f, 0.0f) : refraction + v;
+        const float2 screenBend = float2(dot(bend, normalize(gScene.right.xyz)),
+                                       -dot(bend, normalize(gScene.up.xyz)));
+        float2 sampleUV = saturate(uv + screenBend * min(0.05f, thickness * 0.025f));
+        float projectedDepth = 0.0f;
+        if (coast && !totalInternalReflection) {
+            const float travel = min(verticalDepth / max(-refraction.y, 0.16f), 32.0f);
+            const float4 hitClip = mul(gDraw.viewProjection, float4(In.world + refraction * travel, 1));
+            if (hitClip.w > 0.0f) {
+                const float2 projected = hitClip.xy / hitClip.w * float2(0.5f, -0.5f) + 0.5f;
+                const float2 border = min(projected, 1.0f - projected);
+                const float confidence = smoothstep(0.0f, 0.06f, min(border.x, border.y));
+                sampleUV = lerp(uv, saturate(projected), confidence);
+                projectedDepth = hitClip.w;
+            }
+        }
+        float sampleDepth = OpaqueDepthAt(sampleUV);
+        // Reject displaced samples from geometry in front of this water point.
+        float sceneSampleDepth = WaterDepth(sampleDepth);
+        if (sceneSampleDepth < pointDepth)
+        {
+            sampleUV = uv;
+            sampleDepth = sceneDepth;
+            sceneSampleDepth = WaterDepth(sceneDepth);
+        }
+        const float pathScale = coast
+            ? rcp(max(dot(refraction, gScene.forward.xyz), 0.17f)) : rayScale;
+        refractedDepth = clamp((sceneSampleDepth - pointDepth) * pathScale, 0.0f, 32.0f);
+        float4 opaque;
+        const bool emptyOrigin = coast && sceneDepth >= 1.0f;
+        const float2 shift = abs((sampleUV - uv) * gScene.frameSize.xy);
+        if (coast && sampleDepth >= 1.0f) {
+            opaque = deepWater;
+        } else if (max(shift.x, shift.y) <= 0.001f) {
+            opaque = emptyOrigin ? deepWater : LoadTex2D(gHdrImage, NO_SAMPLER, originPixel, 0);
+        } else {
+            float accepted;
+            const float tolerance = max(0.035f, sceneSampleDepth * 0.018f);
+            opaque = WaterSceneColor(sampleUV, pointDepth, sceneSampleDepth, tolerance, accepted);
+            if (accepted <= 1e-5f) {
+                opaque = emptyOrigin ? deepWater : LoadTex2D(gHdrImage, NO_SAMPLER, originPixel, 0);
+                refractedDepth = thickness;
+            }
+        }
+        if (projectedDepth > 0.0f) {
+            const float travelDepth = max(projectedDepth - pointDepth, 0.0f);
+            const float tolerance = max(0.16f, 0.25f * travelDepth + 0.017f * pointDepth);
+            const float error = abs(sceneSampleDepth - projectedDepth);
+            const float confidence = 1.0f - smoothstep(tolerance, 2.6f * tolerance, error);
+            if (confidence < 0.999f) {
+                const float4 original = emptyOrigin ? deepWater :
+                    LoadTex2D(gHdrImage, NO_SAMPLER, originPixel, 0);
+                opaque = lerp(original, opaque, confidence);
+                refractedDepth = lerp(thickness, refractedDepth, confidence);
+            }
+        }
+        behind = opaque.rgb + (1.0f - opaque.a) * environment;
+    }
+    if (shoreRunup > 0.0f && sceneDepth < 0.999999f && !totalInternalReflection) {
+        const float shallow = 1.0f - smoothstep(0.22f, 1.6f, verticalDepth);
+        const float shallowPath = verticalDepth / max(-refraction.y, 0.14f);
+        refractedDepth = lerp(refractedDepth, min(refractedDepth, shallowPath), shoreRunup * shallow);
+    }
+    const float waterOpacity = lerp(saturate(gDraw.albedo.a), 1.0f, shoreRunup);
+    const float lightingDepth = lerp(refractedDepth, tracedDepth, tracedWeight);
     const float3 sun = gLights.colorIntensity.rgb * max(gLights.colorIntensity.w, 0.0f);
     const float sunVisibility = SurfaceDirectionalShadow(In.world, n);
     const float backlight = pow(saturate(dot(v, gLights.direction.xyz)), 3.0f);
     // Approximate forward scatter in the shallow layer and around crests.
     const float crest = saturate(1.0f - In.color.a);
-    const float scattering = backlight * (exp(-0.5f * refractedDepth) + crest) * 0.12f;
+    const float2 breakerFoam = shoreRunup > 0.0f && gDraw.coastalBreaker.z > 0.0f
+        ? saturate(In.options.xy) : float2(0.0f, 0.0f);
+    const float scattering = backlight * (exp(-0.5f * lightingDepth) + crest) * 0.12f;
     float3 inscatter = tint * (environment + sun * scattering * sunVisibility);
     float shore = sceneDepth < 0.999999f ? 1.0f - smoothstep(0.02f, 0.18f, thickness) : 0.0f;
     float foam = saturate((shore * 0.75f + crest) * lerp(0.35f, 1.0f, foamDetail));
     float turbulence = foam;
+    float beachScatter = 0.0f;
+    float beachFoamTint = 1.0f;
+    float causticLight = 1.0f;
     if (coastalWater)
     {
         const float visibleBottom = coast && sceneDepth < 0.999999f ? 1.0f : 0.0f;
-        const float refractedVerticalDepth = refractedDepth * max(-refraction.y, 0.0f);
+        const float refractedVerticalDepth = lightingDepth * max(-refraction.y, 0.0f);
         const float shallows = visibleBottom * (1.0f - smoothstep(0.35f, 2.7f, verticalDepth));
-        const float phase = (gScene.waterReflection.w - 1.0f) * (6.2831853f * 41.0f / 256.0f);
+        const float time = gScene.waterReflection.w - 1.0f;
+        const float phase = time * (6.2831853f * 41.0f / 256.0f);
         if (pointDepth < 44.0f && shallows > 0.0f && !totalInternalReflection)
         {
-            const float2 bottom = In.uv + refraction.xz * (refractedDepth / 64.0f);
-            const float caustic = CoastalCaustic(bottom, phase);
             const float focus = shallows * exp(-0.7f * refractedVerticalDepth) * sunVisibility *
                                 (1.0f - smoothstep(12.0f, 44.0f, pointDepth));
-            behind *= 1.0f + 0.22f * focus * caustic;
+            if (shoreRunup > 0.0f) {
+                const float3 sunRay = refract(gLights.direction.xyz, float3(0, 1, 0), rcp(ior));
+                const float2 entry = worldXZ + refraction.xz * lightingDepth -
+                                     sunRay.xz * (refractedVerticalDepth / max(-sunRay.y, 0.15f));
+                causticLight += 0.44f * shoreRunup * focus * (ShallowCausticGain(
+                    entry, refractedVerticalDepth, coastFootprint, phase) - 1.0f);
+            } else {
+                const float2 bottom = In.uv + refraction.xz * (lightingDepth / 64.0f);
+                causticLight += 0.22f * focus * CoastalCaustic(bottom, phase);
+            }
         }
         const float waveFace = gDraw.coastalBreaker.z > 0.0f
             ? smoothstep(0.30f, 1.10f, In.options.w) : 0.0f;
@@ -322,10 +707,20 @@ float3 WaterSurface(MeshOutput In, float3 normal, float3 waveNormal, float3 tint
         inscatter *= 1.0f + 0.28f * shallows + 0.23f * crest * sunVisibility +
                      waveFace * 0.20f * sunVisibility;
         inscatter += sun * tint * lip * (0.035f + 0.28f * backlight) * sunVisibility;
+        if (shoreRunup > 0.0f && gDraw.coastalBreaker.z > 0.0f) {
+            const float lifted = smoothstep(0.18f, 0.69f, In.options.w / gDraw.coastalBreaker.z);
+            const float faceTilt = 1.0f - saturate(faceWave.y);
+            const float rim = lifted * smoothstep(0.035f, 0.36f, faceTilt);
+            const float clearBody = 1.0f - smoothstep(0.10f, 0.60f, breakerFoam.x);
+            const float3 thinWater = exp(-gDraw.water.xyz * lerp(0.96f, 0.34f, lifted));
+            inscatter += sun * tint * thinWater * (shoreRunup * rim * clearBody *
+                         (0.045f + 0.46f * backlight) * sunVisibility);
+        }
         shore = visibleBottom * (1.0f - smoothstep(0.06f, 0.55f, verticalDepth));
         const float breaking = smoothstep(0.08f, 0.88f, crest);
         const float surfaceSlope = smoothstep(0.31f, 0.82f, abs(faceWave.y));
-        const float coverage = saturate(breaking * lerp(0.73f, 1.0f, surfaceSlope) + 0.72f * shore);
+        const float crestCoverage = breaking * lerp(0.73f, 1.0f, surfaceSlope);
+        const float coverage = saturate(crestCoverage + 0.72f * shore);
         const float freshFoam = smoothstep(0.36f, 0.98f, crest) *
                                 (0.68f + 0.32f * lip);
         const float film = lerp(foamDetail, 0.22f, smoothstep(18.0f, 60.0f, pointDepth));
@@ -334,20 +729,92 @@ float3 WaterSurface(MeshOutput In, float3 normal, float3 waveNormal, float3 tint
                                 lerp(0.45f, 1.0f, surfaceSlope);
         foam = 1.0f - exp2(-coverage * (aeration + membranes));
         turbulence = saturate(max(foam, 0.69f * breaking + 0.24f * shore));
+        if (shoreRunup > 0.0f && (crest > 0.36f || max(breakerFoam.x, breakerFoam.y) > 0.055f ||
+                                 (visibleBottom > 0.0f && verticalDepth < 0.60f))) {
+            const float4 layers = CoastalFoamLayers(worldXZ, coastFootprint, verticalDepth,
+                                                    shoreFootprint, visibleBottom,
+                                                    float3(breakerFoam, crest),
+                                                    foamDetail, time);
+            foam = lerp(foam, layers.x, shoreRunup);
+            turbulence = lerp(turbulence, saturate(0.60f * layers.x + 0.24f * layers.y +
+                                                   0.10f * layers.z), shoreRunup);
+            beachScatter = shoreRunup * (0.044f + 0.27f * layers.y + 0.05f * layers.z);
+            beachFoamTint = lerp(1.0f, 0.87f + 0.23f * layers.w, shoreRunup);
+        } else if (shoreRunup > 0.0f) {
+            foam *= 1.0f - shoreRunup;
+            turbulence *= 1.0f - shoreRunup;
+        }
     }
-    const float3 transmitted = behind * transmittance + inscatter * (1.0f - transmittance);
+    const float3 absorption = frontFacing ? gDraw.water.xyz : float3(0, 0, 0);
+    float3 transmitted;
+    if (tracedWeight >= 1.0f) {
+        transmitted = TransmittedWaterColor(tracedBehind, inscatter, absorption, tracedDepth,
+                                            waterOpacity, causticLight);
+    } else {
+        transmitted = TransmittedWaterColor(behind, inscatter, absorption, refractedDepth,
+                                            waterOpacity, causticLight);
+        if (tracedWeight > 0.0f)
+            transmitted = lerp(transmitted, TransmittedWaterColor(tracedBehind, inscatter, absorption,
+                               tracedDepth, waterOpacity, causticLight), tracedWeight);
+    }
     const float glintRoughness = coastalWater
         ? max(roughness, lerp(0.089f, 0.45f, turbulence)) : roughness;
-    const float glintStrength = coastalWater ? (1.0f - turbulence) * (1.0f - turbulence) : 1.0f;
-    const float3 glint = BrdfWithDielectricF0(float3(0, 0, 0), 0.0f, glintRoughness, n, v,
-                                              -gLights.direction.xyz, f0) * sun * sunVisibility;
+    const float glintStrength = coastalWater
+        ? lerp((1.0f - turbulence) * (1.0f - turbulence), 1.0f - 0.39f * turbulence, shoreRunup)
+        : 1.0f;
+    float sunRoughness = glintRoughness;
+    float3 sunNormal = n;
+    if (coastalWater && gScene.coastalShore.x > 0.0f && filterReflection) {
+        sunNormal = SafeDirection(lerp(n, faceWave, 0.30f), n);
+        const float3 halfVector = SafeDirection(v - gLights.direction.xyz, sunNormal);
+        const float3 slopeDx = ddx(sunNormal - halfVector), slopeDy = ddy(sunNormal - halfVector);
+        const float pixelVariance = min(0.005f, 0.15f * (dot(slopeDx, slopeDx) + dot(slopeDy, slopeDy)));
+        const float capillaryVariance = min(0.0015f, 0.20f * dot(n - faceWave, n - faceWave));
+        const float alpha = glintRoughness * glintRoughness;
+        const float solarHalfAngleSquared = 0.0000054f;
+        sunRoughness = sqrt(sqrt(max(alpha * alpha, pixelVariance) + capillaryVariance +
+                                  solarHalfAngleSquared));
+    }
+    float3 glint = BrdfWithDielectricF0(float3(0, 0, 0), 0.0f, sunRoughness, sunNormal, v,
+                                      -gLights.direction.xyz, f0) * sun * sunVisibility;
+    const float localRoughness = max(glintRoughness, 0.085f);
+    const uint pointCount = min(gLights.count.x, 16u);
+    for (uint i = 0; i < pointCount; ++i) {
+        const float4 source = gLights.pointPositionRadius[i];
+        const float4 radiance = gLights.pointColorIntensity[i];
+        const float3 delta = source.xyz - In.world;
+        const float distance = length(delta);
+        if (radiance.w <= 0.0f || distance <= 1e-4f || distance >= source.w)
+            continue;
+        const float3 towardLight = delta / distance;
+        if (dot(n, towardLight) <= 0.0f)
+            continue;
+        const float fade = 1.0f - distance / source.w;
+        glint += BrdfWithDielectricF0(float3(0, 0, 0), 0.0f, localRoughness, n, v,
+                                    towardLight, f0) * radiance.rgb * radiance.w * fade * fade;
+    }
     const float3 foamNormal = coastalWater ? faceWave : n;
-    const float3 foamLight = (environment + sun * sunVisibility *
-                             saturate(dot(foamNormal, -gLights.direction.xyz)) *
-                             (coastalWater ? 0.32f : 0.25f)) *
-                             float3(0.88f, 0.94f, 1.0f);
-    const float3 surface = lerp(lerp(transmitted, reflected, fresnel) + glint * glintStrength,
-                               foamLight, foam);
+    const float foamSun = saturate(dot(foamNormal, -gLights.direction.xyz)) *
+                          (coastalWater ? 0.32f : 0.25f) + beachScatter;
+    const float3 foamLight = (environment + sun * sunVisibility * foamSun) *
+                             float3(0.88f, 0.94f, 1.0f) * beachFoamTint;
+    float3 surface = lerp(lerp(transmitted, reflected, fresnel) + glint * glintStrength,
+                         foamLight, foam);
+    if (shoreRunup > 0.0f && sceneDepth < 0.999999f) {
+        const float film = 1.0f - smoothstep(0.002f, 0.026f + 0.32f * shoreFootprint,
+                                            verticalDepth);
+        if (film > 0.0f) {
+            const float4 exposed = LoadTex2D(gHdrImage, NO_SAMPLER, originPixel, 0);
+            const float3 ground = exposed.rgb + (1.0f - exposed.a) * environment;
+            surface = lerp(surface, ground, shoreRunup * film * (1.0f - 0.65f * foam));
+        }
+    }
+#ifdef LUX_WATER_TEMPORAL
+    if (shoreRunup > 0.0f && reflectionHistory.a > 0.0f) {
+        const float movingWhitewater = 0.12f * breakerFoam.x + 0.24f * turbulence + 0.72f * foam;
+        reflectionHistory.a += shoreRunup * saturate(movingWhitewater);
+    }
+#endif
     if (frontFacing)
         return surface;
     const float cameraWaterPath = length(gLights.camera.xyz - In.world);
@@ -356,15 +823,27 @@ float3 WaterSurface(MeshOutput In, float3 normal, float3 waveNormal, float3 tint
     return surface * cameraTransmittance + inscatter * (1.0f - cameraTransmittance);
 }
 
-// Port of Shaders/Modern.frag.hlsl (Basic.frag.hlsl with lit = true and MODERN_3D): writes linear
-// HDR colour; LuxTone.frag.fsl applies exposure, tone mapping and sRGB encoding.
-ROOT_SIGNATURE(DefaultRootSignature)
-float4 PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
+float4 ShadeScene(MeshOutput In, bool frontFacing
+#ifdef LUX_WATER_TEMPORAL
+                  , out(float4) reflectionHistory, out(float4) reflectionGuide
+#endif
+                  )
 {
-    INIT_MAIN;
+#ifdef LUX_WATER_TEMPORAL
+    reflectionHistory = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    reflectionGuide = float4(0.0f, 0.0f, 0.0f, 0.0f);
+#endif
     const uint maps = uint(round(gDraw.options.w));
+    const bool triplanar = gDraw.projectionOptions.x > 0.0f;
+    TriplanarProjection projection;
+    float4 texel;
+    if (triplanar) {
+        projection = MakeTriplanar(In.objectPosition, In.normal);
+        texel = SampleTriplanar(gTexture, projection);
+    } else {
+        texel = SampleMaterial(gTexture, In.uv);
+    }
     const float weight = (maps & 16u) != 0u ? saturate(In.color.a) : 0.0f;
-    float4 texel = SampleMaterial(gTexture, In.uv);
     if ((maps & 16u) != 0u)
         texel.rgb = lerp(texel.rgb, SampleMaterial(gTerrainColor, In.uv).rgb, weight);
     float4 color = In.color * texel;
@@ -373,10 +852,18 @@ float4 PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
         discard;
     if (gDraw.options.y < 1.5f)
         color.a = 1.0f;
+    float3 emissive = gDraw.emissive.rgb;
+    if (gDraw.emissive.w > 0.5f) {
+        if (triplanar)
+            emissive *= SampleTriplanar(gEmissiveTexture, projection).rgb;
+        else
+            emissive *= SampleMaterial(gEmissiveTexture, In.uv).rgb;
+    }
     if ((maps & 128u) != 0u)
     {
-        color.rgb = pow(max(color.rgb, 0.0f), float3(2.2f, 2.2f, 2.2f));
-        RETURN(color);
+        color.rgb = clamp(pow(max(color.rgb, 0.0f), float3(2.2f, 2.2f, 2.2f)) + emissive,
+                          0.0f, 65504.0f);
+        return color;
     }
     const bool authoredNormal = dot(In.normal, In.normal) > 1e-10f;
     const float3 faceNormal = authoredNormal ? In.normal : cross(ddy(In.world), ddx(In.world));
@@ -384,9 +871,12 @@ float4 PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
     float3 normal = lenSq > 1e-10f ? faceNormal * rsqrt(lenSq) : float3(0.0f, 1.0f, 0.0f);
     const float3 waveNormal = normal;
     float foamDetail = 1.0f;
+    float mappedNormalVariance = 0.0f;
     const bool coastalWater = gDraw.water.w > 1.0f && gScene.waterReflection.w >= 1.0f;
     if (coastalWater && (maps & 1u) != 0u)
-        normal = CoastalDetailNormal(In, waveNormal, foamDetail);
+        normal = CoastalDetailNormal(In, waveNormal, foamDetail, mappedNormalVariance);
+    else if (triplanar && (maps & 1u) != 0u)
+        normal = TriplanarNormal(projection, normal, (maps & 512u) != 0u, mappedNormalVariance);
     else if ((maps & (1u | 32u)) != 0u)
     {
         const float2 uvx = ddx(In.uv), uvy = ddy(In.uv);
@@ -408,12 +898,19 @@ float4 PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
                     : float4(0.5f, 0.5f, 1.0f, 1.0f);
                 float3 mapped = normalSample.xyz * 2.0f - 1.0f;
                 foamDetail = normalSample.a;
+                if ((maps & 512u) != 0u)
+                    mappedNormalVariance = max(0.0f, 0.985f - dot(mapped, mapped));
                 if ((maps & 16u) != 0u) {
                     const float3 layerNormal = (maps & 32u) != 0u
                         ? SampleMaterial(gTerrainNormal, In.uv).xyz * 2.0f - 1.0f
                         : float3(0, 0, 1);
+                    const float layerVariance = (maps & 1024u) != 0u
+                        ? max(0.0f, 0.985f - dot(layerNormal, layerNormal)) : 0.0f;
+                    mappedNormalVariance = lerp(mappedNormalVariance, layerVariance, weight);
                     mapped = lerp(mapped, layerNormal, weight);
                 }
+                if ((maps & (512u | 1024u)) != 0u && dot(mapped, mapped) < 0.0025f)
+                    mapped = float3(0, 0, 1);
                 mapped.xy *= gDraw.materialOptions.x;
                 normal = SafeDirection(tangent * mapped.x + bitangent * mapped.y + normal * mapped.z, normal);
             }
@@ -423,27 +920,60 @@ float4 PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
     // retain the mesh's outward orientation and must be reversed for a double-sided back face.
     if (authoredNormal && gDraw.materialOptions.w > 0.5f && !frontFacing)
         normal = -normal;
-    const uint pointCount = min(gLights.count.x, 16u);
     if (gDraw.water.w > 1.0f)
     {
         const float3 normalDx = ddx(normal), normalDy = ddy(normal);
-        const float variance = min(0.125f * (dot(normalDx, normalDx) + dot(normalDy, normalDy)),
-                                   coastalWater ? 0.005f : 0.0016f);
+        const float minifiedVariance = (maps & 512u) != 0u ? 0.12f * mappedNormalVariance : 0.0f;
+        const float variance = min(max(minifiedVariance, 0.125f * (dot(normalDx, normalDx) +
+                                   dot(normalDy, normalDy))), coastalWater ? 0.005f : 0.0016f);
         const float roughness = clamp(In.options.z, 0.045f, 1.0f);
         const float alpha = roughness * roughness;
         const float filteredRoughness = sqrt(sqrt(saturate(alpha * alpha + variance)));
         const float3 surface = WaterSurface(In, normal, waveNormal, color.rgb, filteredRoughness,
-                                             foamDetail, frontFacing);
-        RETURN(float4(clamp(surface, 0.0f, 65504.0f), 1.0f));
+                                             foamDetail, frontFacing, (maps & 256u) != 0u
+#ifdef LUX_WATER_TEMPORAL
+                                             , reflectionHistory, reflectionGuide
+#endif
+                                             );
+        return float4(clamp(surface + emissive, 0.0f, 65504.0f), 1.0f);
     }
+#ifdef LUX_WATER_TEMPORAL
+    return color;
+#else
+    const uint pointCount = min(gLights.count.x, 16u);
     const float3 v = SafeDirection(gLights.camera.xyz - In.world, normal);
-    const float metal = saturate(In.options.y * ((maps & 2u) != 0u ? SampleMaterial(gMetallicTexture, In.uv).r : 1.0f));
-    float roughnessMap = (maps & 4u) != 0u ? SampleMaterial(gRoughnessTexture, In.uv).r : 1.0f;
+    float metallicMap = 1.0f, roughnessMap = 1.0f, occlusionMap = 1.0f;
+    if (triplanar) {
+        if ((maps & 2u) != 0u)
+            metallicMap = SampleTriplanar(gMetallicTexture, projection).r;
+        if ((maps & 4u) != 0u)
+            roughnessMap = SampleTriplanar(gRoughnessTexture, projection).r;
+        if ((maps & 8u) != 0u)
+            occlusionMap = SampleTriplanar(gOcclusionTexture, projection).r;
+    } else {
+        if ((maps & 2u) != 0u)
+            metallicMap = SampleMaterial(gMetallicTexture, In.uv).r;
+        if ((maps & 4u) != 0u)
+            roughnessMap = SampleMaterial(gRoughnessTexture, In.uv).r;
+        if ((maps & 8u) != 0u)
+            occlusionMap = SampleMaterial(gOcclusionTexture, In.uv).r;
+    }
+    const float metal = saturate(In.options.y * metallicMap);
     if ((maps & 16u) != 0u) {
         const float layerRoughness = (maps & 64u) != 0u ? SampleMaterial(gTerrainRoughness, In.uv).r : 1.0f;
         roughnessMap = lerp(roughnessMap, layerRoughness, weight);
     }
-    const float rough = clamp(In.options.z * roughnessMap, 0.045f, 1.0f);
+    float rough = clamp(In.options.z * roughnessMap, 0.045f, 1.0f);
+    if ((maps & 256u) != 0u) {
+        const float3 normalDx = ddx(normal), normalDy = ddy(normal);
+        const float geometricVariance = min(0.125f * (dot(normalDx, normalDx) + dot(normalDy, normalDy)),
+                                            0.015f);
+        const float normalScale = gDraw.materialOptions.x;
+        const float textureVariance = min(0.10f, mappedNormalVariance * normalScale * normalScale);
+        const float variance = max(geometricVariance, textureVariance);
+        const float alpha = rough * rough;
+        rough = sqrt(sqrt(saturate(alpha * alpha + variance)));
+    }
     float3 result = Brdf(color.rgb, metal, rough, normal, v, -gLights.direction.xyz) *
                     gLights.colorIntensity.rgb * max(gLights.colorIntensity.w, 0.0f);
     result *= SurfaceDirectionalShadow(In.world, normal);
@@ -475,17 +1005,54 @@ float4 PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
             const float3 delta = source.xyz - In.world;
             const float distance = length(delta);
             const float falloff = saturate(1.0f - distance / max(source.w, 1e-5f));
-            result += Brdf(color.rgb, metal, rough, normal, v, SafeDirection(delta, normal)) * sourceColor.rgb *
+            if (falloff <= 0.0f || sourceColor.w <= 0.0f)
+                continue;
+            const float3 lightDirection = SafeDirection(delta, normal);
+#ifdef LUX_RAY_QUERY
+            if ((gLights.count.y & (1u << i)) != 0u && dot(normal, lightDirection) > 0.0f) {
+                if (!RayPointVisible(In.world, normal, source.xyz))
+                    continue;
+            }
+#endif
+            result += Brdf(color.rgb, metal, rough, normal, v, lightDirection) * sourceColor.rgb *
                       max(sourceColor.w, 0.0f) * falloff * falloff;
         }
-    const float occlusion = (maps & 8u) != 0u ? lerp(1.0f, SampleMaterial(gOcclusionTexture, In.uv).r, gDraw.materialOptions.y) : 1.0f;
+    const float occlusion = lerp(1.0f, occlusionMap, gDraw.materialOptions.y);
 #ifdef LUX_RAY_QUERY
     if (RayEffect(2u | 8u | LUX_RESTIR_GI | 64u))
         result += RayEnvironmentLighting(color.rgb, metal, rough, normal, v, In.world, In.position.xy, restirGI) * occlusion;
     else
 #endif
         result += EnvironmentLighting(color.rgb, metal, rough, normal, v) * occlusion;
-    color.rgb = result;
-    color.rgb = clamp(color.rgb, 0.0f, 65504.0f);
+    color.rgb = clamp(result + emissive, 0.0f, 65504.0f);
+    return color;
+#endif
+}
+
+// Port of Shaders/Modern.frag.hlsl (Basic.frag.hlsl with lit = true and MODERN_3D): writes linear
+// HDR colour; LuxTone.frag.fsl applies exposure, tone mapping and sRGB encoding.
+#ifdef LUX_WATER_TEMPORAL
+STRUCT(WaterTemporalOutput)
+{
+    DATA(float4, color, SV_Target0);
+    DATA(float4, reflectionHistory, SV_Target1);
+    DATA(float4, reflectionGuide, SV_Target2);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+WaterTemporalOutput PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
+{
+    INIT_MAIN;
+    WaterTemporalOutput Out;
+    Out.color = ShadeScene(In, frontFacing, Out.reflectionHistory, Out.reflectionGuide);
+    RETURN(Out);
+}
+#else
+ROOT_SIGNATURE(DefaultRootSignature)
+float4 PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
+{
+    INIT_MAIN;
+    const float4 color = ShadeScene(In, frontFacing);
     RETURN(color);
 }
+#endif

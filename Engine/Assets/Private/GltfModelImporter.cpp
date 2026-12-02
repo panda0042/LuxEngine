@@ -257,9 +257,12 @@ void ValidateDocument(const cgltf_data& document) {
         document.asset.version && std::string_view(document.asset.version) == "2.0" &&
             (!document.asset.min_version || std::string_view(document.asset.min_version) == "2.0"),
         "glTF 2.0 파일만 지원합니다.");
-    if (document.extensions_required_count)
-        throw std::runtime_error(std::string("지원하지 않는 glTF 필수 확장: ") +
-                                 document.extensions_required[0]);
+    for (size_t i = 0; i < document.extensions_required_count; ++i) {
+        const std::string_view extension = document.extensions_required[i];
+        if (extension != "KHR_materials_emissive_strength")
+            throw std::runtime_error(std::string("지원하지 않는 glTF 필수 확장: ") +
+                                     std::string(extension));
+    }
     Require(document.animations_count == 0 && document.skins_count == 0,
             "정적 glTF 가져오기는 애니메이션과 스킨을 지원하지 않습니다.");
     Require(document.nodes_count <= MaxNodes && document.materials_count <= MaxResources &&
@@ -467,6 +470,13 @@ struct Importer {
             }
             material.emissive = {Unit(source.emissive_factor[0]), Unit(source.emissive_factor[1]),
                                  Unit(source.emissive_factor[2])};
+            if (source.has_emissive_strength) {
+                const double strength = Finite(source.emissive_strength.emissive_strength);
+                Require(strength >= 0, "glTF 발광 강도는 0 이상이어야 합니다.");
+                for (double* channel :
+                     {&material.emissive.x, &material.emissive.y, &material.emissive.z})
+                    *channel = std::min(*channel * strength, MaxEmissiveRadiance);
+            }
             material.normalTexture = Texture(source.normal_texture);
             if (material.normalTexture >= 0)
                 material.normalScale = static_cast<float>(Finite(source.normal_texture.scale));

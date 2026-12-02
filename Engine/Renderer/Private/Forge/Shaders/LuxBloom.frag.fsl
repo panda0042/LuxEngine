@@ -1,0 +1,64 @@
+#include "LuxBloom.srt.h"
+
+STRUCT(FullscreenOutput)
+{
+    DATA(float4, position, SV_Position);
+    DATA(float2, uv, TEXCOORD0);
+};
+
+#ifdef LUX_BLOOM_EXTRACT
+float3 ExtractBright(int2 pixel) {
+    const int2 upper = int2(gBloom.frameSize.xy) - 1;
+    const float4 hdr = LoadTex2D(gBloomInput, NO_SAMPLER, min(pixel, upper), 0);
+    if (hdr.a <= 0.0f)
+        return float3(0.0f, 0.0f, 0.0f);
+    const float3 color = max(hdr.rgb, 0.0f);
+    const float bright = max(color.r, max(color.g, color.b));
+    const float threshold = gBloom.options.x;
+    const float knee = max(threshold * 0.5f, 1e-4f);
+    const float soft = clamp(bright - threshold + knee, 0.0f, 2.0f * knee);
+    const float strength = max(bright - threshold, soft * soft / (4.0f * knee));
+    return color * (strength / max(bright, 1e-4f));
+}
+#endif
+
+ROOT_SIGNATURE(DefaultRootSignature)
+float4 PS_MAIN(FullscreenOutput In)
+{
+    INIT_MAIN;
+#ifdef LUX_BLOOM_EXTRACT
+    const int2 pixel = int2(In.position.xy) * 2;
+    const float3 color = (ExtractBright(pixel) + ExtractBright(pixel + int2(1, 0)) +
+                          ExtractBright(pixel + int2(0, 1)) + ExtractBright(pixel + int2(1, 1))) * 0.25f;
+#elif defined(LUX_BLOOM_DOWNSAMPLE)
+    const float2 uv = In.position.xy * gBloom.reducedSize.zw;
+    const float2 offset = gBloom.inputSize.zw;
+    const float3 color = SampleTex2D(gBloomInput, gSamplerBilinearClamp, uv).rgb * 0.5f +
+        (SampleTex2D(gBloomInput, gSamplerBilinearClamp, uv + float2(-offset.x, -offset.y)).rgb +
+         SampleTex2D(gBloomInput, gSamplerBilinearClamp, uv + float2( offset.x, -offset.y)).rgb +
+         SampleTex2D(gBloomInput, gSamplerBilinearClamp, uv + float2(-offset.x,  offset.y)).rgb +
+         SampleTex2D(gBloomInput, gSamplerBilinearClamp, uv + float2( offset.x,  offset.y)).rgb) * 0.125f;
+#elif defined(LUX_BLOOM_COMBINE)
+    const float2 uv = In.position.xy * gBloom.reducedSize.zw;
+    const float3 color =
+        SampleTex2D(gBloomInput, gSamplerBilinearClamp, uv).rgb * 0.50f +
+        SampleTex2D(gBloomImage, gSamplerBilinearClamp, uv).rgb * 0.25f +
+        SampleTex2D(gBloomCoarse, gSamplerBilinearClamp, uv).rgb * 0.15f +
+        SampleTex2D(gBloomCoarsest, gSamplerBilinearClamp, uv).rgb * 0.10f;
+#else
+    const float2 uv = In.position.xy * gBloom.reducedSize.zw;
+#ifdef LUX_BLOOM_HORIZONTAL
+    const float2 direction = float2(gBloom.reducedSize.z, 0.0f);
+#else
+    const float2 direction = float2(0.0f, gBloom.reducedSize.w);
+#endif
+    const float2 nearOffset = direction * 1.384615f;
+    const float2 farOffset = direction * 3.230769f;
+    const float3 color = SampleTex2D(gBloomInput, gSamplerBilinearClamp, uv).rgb * 0.227027f +
+        (SampleTex2D(gBloomInput, gSamplerBilinearClamp, uv - nearOffset).rgb +
+         SampleTex2D(gBloomInput, gSamplerBilinearClamp, uv + nearOffset).rgb) * 0.316216f +
+        (SampleTex2D(gBloomInput, gSamplerBilinearClamp, uv - farOffset).rgb +
+         SampleTex2D(gBloomInput, gSamplerBilinearClamp, uv + farOffset).rgb) * 0.070270f;
+#endif
+    RETURN(float4(color, 0.0f));
+}

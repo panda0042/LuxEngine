@@ -1,0 +1,145 @@
+{
+  "name": "TropicalCoast",
+  "license": "CC0-1.0",
+  "assets": [
+    {
+      "id": "boulder_01",
+      "source": "https://polyhaven.com/a/boulder_01",
+      "artist": "Rico Cilliers"
+    },
+    {
+      "id": "rock_07",
+      "source": "https://polyhaven.com/a/rock_07",
+      "artist": "Jenelle van Heerden"
+    },
+    {
+      "id": "damp_beach_sand",
+      "source": "https://polyhaven.com/a/damp_beach_sand",
+      "artist": "Dimitrios Savva"
+    }
+  ],
+  "files": [
+    {
+      "path": "Boulder01/boulder_01_2k.gltf",
+      "bytes": 2773,
+      "sha256": "52d118b56748a18509e4ec0075d07b254d72a0401793f22363c0bb3a682e7361",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/boulder_01/boulder_01_2k.gltf",
+        "md5": "3ef4b3c88c898e12b096eeb40f1edbb9"
+      }
+    },
+    {
+      "path": "Boulder01/textures/boulder_01_nor_gl_2k.jpg",
+      "bytes": 4649207,
+      "sha256": "5174b318712ac7725cbcb55d422607f9c66d7f8d035c5412ab897b5939e2db6b",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/boulder_01/boulder_01_nor_gl_2k.jpg",
+        "md5": "73ee1783fca7605fd454f0af3e5b85fa"
+      }
+    },
+    {
+      "path": "Boulder01/textures/boulder_01_diff_2k.jpg",
+      "bytes": 3672483,
+      "sha256": "90bbaa17c1fe0254d2b0b6e5148264fa834953a72724d566f14af029eebe3ca3",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/boulder_01/boulder_01_diff_2k.jpg",
+        "md5": "63571077317c9a2d1db95894e0268a07"
+      }
+    },
+    {
+      "path": "Boulder01/boulder_01.bin",
+      "bytes": 2938808,
+      "sha256": "7f5b06503d62bd95bfe9c6b8a354a5cc8ff04a4d271a8cf87a3e3125db4232d7",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/boulder_01/boulder_01.bin",
+        "md5": "27a19fa031d8b4c3a09261f19c444dc5"
+      }
+    },
+    {
+      "path": "Boulder01/textures/boulder_01_arm_2k.jpg",
+      "bytes": 2273068,
+      "sha256": "ab52859dde519b4822111aa60916b6d21f8a6966c67b6cec44d1cd0775b8a86a",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/boulder_01/boulder_01_arm_2k.jpg",
+        "md5": "94c796dfd73f72b11e557cb2c05ff51e"
+      }
+    },
+    {
+      "path": "Rock07/rock_07_2k.gltf",
+      "bytes": 2979,
+      "sha256": "b0ff2386f1225784707df0a07b8bfb0e35e220a42b89a2be5e9e6ac035aa2a85",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/rock_07/rock_07_2k.gltf",
+        "md5": "903924785f3c43703b77ffd692897814"
+      }
+    },
+    {
+      "path": "Rock07/rock_07.bin",
+      "bytes": 468936,
+      "sha256": "e4a532a6d6cf4a08c288f501b790f32cba0528136a29959ce774c3cd39369e7e",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/rock_07/rock_07.bin",
+        "md5": "817b2cfd1626cb06f18a825f87f58ec3"
+      }
+    },
+    {
+      "path": "Rock07/textures/rock_07_arm_2k.jpg",
+      "bytes": 829879,
+      "sha256": "d083f995ad460c53f436b335493e66d08d911df67a3106293a62521f49131fa6",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rock_07/rock_07_arm_2k.jpg",
+        "md5": "b61dd56e72420bd1e08cc8f63c5e7e0e"
+      }
+    },
+    {
+      "path": "Rock07/textures/rock_07_diff_2k.jpg",
+      "bytes": 2227207,
+      "sha256": "f83d8439faccbda1c74a37421ef9bada9719eff790db000d87ba34c21bce6f72",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rock_07/rock_07_diff_2k.jpg",
+        "md5": "21dec6e230e78a4a3758a93f1963e6a1"
+      }
+    },
+    {
+      "path": "Rock07/textures/rock_07_nor_gl_2k.jpg",
+      "bytes": 2781907,
+      "sha256": "9d5c4dc97891ceb04861ae1194caad64b99b0b486e59572d84537e4e0df4183f",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rock_07/rock_07_nor_gl_2k.jpg",
+        "md5": "a0842c476bfbb004d6e1a1f479f4512c"
+      }
+    },
+    {
+      "path": "BeachSand/albedo.jpg",
+      "bytes": 3249410,
+      "sha256": "d87190deb69254dea4722cb5a017b98f3e022185a9d67ddb53d1576e5416ddf8",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/damp_beach_sand/damp_beach_sand_diff_2k.jpg",
+        "md5": "87e71069e2d6210ef300464550e81efe"
+      }
+    },
+    {
+      "path": "BeachSand/normal.jpg",
+      "bytes": 3345218,
+      "sha256": "ca664b7737f4c75093300407df6f2b0f476f577ac3bce2c7f013760e50269efa",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/damp_beach_sand/damp_beach_sand_nor_gl_2k.jpg",
+        "md5": "f33f2bb7017bbda819088f000f5d3aad"
+      }
+    },
+    {
+      "path": "BeachSand/roughness.jpg",
+      "bytes": 2643271,
+      "sha256": "9b96ef8971f7899dcaaa371b058eb6a855d2018ce4c73c03d309d2e457564d69",
+      "original": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/damp_beach_sand/damp_beach_sand_rough_2k.jpg",
+        "md5": "2a24e7babac1c1b61adadf76ebd92803"
+      }
+    },
+    {
+      "path": "License.txt",
+      "bytes": 258,
+      "sha256": "6352bbbbcc430b50392a6afd4b28b7d83b0977b43ef96a09da0fb3598fc286f6"
+    }
+  ]
+}

@@ -11,7 +11,7 @@ struct VirtualShadowPlan {
 };
 
 uint32_t FogShadowPageMask(const LuxForgeScene& scene) {
-    if (!(scene.fogColorDensity[3] > 0.f && scene.fogOptions[0] > 0.f))
+    if ((scene.fogColorDensity[3] <= 0.f && scene.fogVolumeCount == 0) || scene.fogOptions[0] <= 0.f)
         return 0;
 
     // The view frustum up to the fog distance encloses every froxel represented

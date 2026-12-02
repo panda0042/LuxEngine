@@ -1,0 +1,90 @@
+STRUCT(LuxTemporalData)
+{
+    DATA(float4x4, previousViewProjection, None);
+    DATA(float4, right, None);
+    DATA(float4, up, None);
+    DATA(float4, forward, None);
+    DATA(float4, viewport, None);
+    DATA(float4, history, None);
+};
+#include "LuxTemporal.srt.h"
+
+STRUCT(FullscreenOutput)
+{
+    DATA(float4, position, SV_Position);
+    DATA(float2, uv, TEXCOORD0);
+};
+
+float EyeDepth(float depth) {
+    return -gTemporal.up.w / max(-gTemporal.right.w - depth, 1e-7f);
+}
+
+float2 DlssVelocity(FullscreenOutput In, int2 pixel, float depth, bool water, float3 ray) {
+    if (gTemporal.history.x < 0.5f)
+        return float2(0.0f, 0.0f);
+    const float2 viewport = gTemporal.viewport.xy;
+    const float2 jitterUv = gTemporal.viewport.zw * float2(0.5f, -0.5f);
+    const float2 currentUv = In.position.xy / viewport;
+    const float2 unjittered = currentUv - jitterUv;
+    if (gTemporal.history.z > 0.5f && !water) {
+        const float4 vector = LoadTex2D(gTemporalMotion, NO_SAMPLER, pixel, 0);
+        if (vector.w > 0.0f)
+            return (vector.xy + jitterUv) * viewport;
+    }
+    const float distance = depth < 1.0f ? EyeDepth(depth) : 1.0f;
+    const float4 previous = mul(gTemporal.previousViewProjection,
+                               float4(distance * ray, depth < 1.0f ? 1.0f : 0.0f));
+    if (previous.w <= 0.0f)
+        return float2(0.0f, 0.0f);
+    const float2 previousUv = previous.xy / previous.w * float2(0.5f, -0.5f) + 0.5f;
+    return (previousUv - unjittered) * viewport;
+}
+
+#ifdef LUX_DLSS_SHORE_RESPONSE
+STRUCT(DlssMotionOutput)
+{
+    DATA(float2, velocity, SV_Target0);
+    DATA(float, currentColorBias, SV_Target1);
+};
+#endif
+
+ROOT_SIGNATURE(DefaultRootSignature)
+#ifdef LUX_DLSS_SHORE_RESPONSE
+DlssMotionOutput PS_MAIN(FullscreenOutput In)
+#else
+float2 PS_MAIN(FullscreenOutput In)
+#endif
+{
+    INIT_MAIN;
+    const int2 pixel = int2(In.position.xy);
+    const float depth = LoadTex2D(gCurrentDepth, NO_SAMPLER, pixel, 0).r;
+    const float opaqueDepth = gTemporal.history.y > 0.5f
+        ? LoadTex2D(gTemporalOpaqueDepth, NO_SAMPLER, pixel, 0).r : depth;
+    const bool water = depth < opaqueDepth;
+    const float2 ndc = In.uv * 2.0f - 1.0f - gTemporal.viewport.zw;
+    const float3 ray = gTemporal.forward.xyz + ndc.x * gTemporal.right.xyz +
+                       ndc.y * gTemporal.up.xyz;
+    const float2 velocity = DlssVelocity(In, pixel, depth, water, ray);
+#ifdef LUX_DLSS_SHORE_RESPONSE
+    DlssMotionOutput Out;
+    Out.velocity = velocity;
+    Out.currentColorBias = 0.0f;
+    if (water) {
+        const float eyeDepth = EyeDepth(depth);
+        float shallowResponse = 0.0f;
+        if (opaqueDepth < 1.0f) {
+            const float waterDepth = (EyeDepth(opaqueDepth) - eyeDepth) * max(-ray.y, 0.055f);
+            const float shallows = 1.0f - smoothstep(0.06f, 0.93f, waterDepth);
+            shallowResponse = 0.10f + 0.43f * shallows;
+        }
+        const float foamResponse = gTemporal.history.w > 0.5f
+            ? saturate(LoadTex2D(gDedicatedWaterHistory, NO_SAMPLER, pixel, 0).a - 1.0f)
+            : 0.0f;
+        Out.currentColorBias = max(shallowResponse, foamResponse) *
+                               (1.0f - smoothstep(28.0f, 76.0f, eyeDepth));
+    }
+    RETURN(Out);
+#else
+    RETURN(velocity);
+#endif
+}

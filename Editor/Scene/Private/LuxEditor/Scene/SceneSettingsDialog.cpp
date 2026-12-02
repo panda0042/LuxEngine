@@ -118,6 +118,20 @@ ShowSceneSettingsDialog(LuxUI::Widget* parent, const LuxEngine::SceneSettings& s
             LuxUI::MessageBox::warning(&dialog, LUX_UI_TEXT("환경 이미지 오류"),
                                        LuxUI::String::fromUtf8(error));
     });
+    auto* post = group(LUX_UI_TEXT("후처리"));
+    auto* bloom = new LuxUI::CheckBox(LUX_UI_TEXT("블룸 사용"), &dialog);
+    bloom->setObjectName(LUX_UI_TEXT("bloomEnabled"));
+    bloom->setChecked(r.bloom.enabled);
+    post->addRow(bloom);
+    auto* bloomMultiscale = new LuxUI::CheckBox(LUX_UI_TEXT("다단계 블룸"), &dialog);
+    bloomMultiscale->setObjectName(LUX_UI_TEXT("bloomMultiscale"));
+    bloomMultiscale->setChecked(r.bloom.multiscale);
+    post->addRow(bloomMultiscale);
+    auto* bloomIntensity = number(post, LUX_UI_TEXT("블룸 강도"), r.bloom.intensity, 0, 4);
+    bloomIntensity->setObjectName(LUX_UI_TEXT("bloomIntensity"));
+    auto* bloomThreshold =
+        number(post, LUX_UI_TEXT("블룸 밝기 임계값"), r.bloom.threshold, 0, 65504);
+    bloomThreshold->setObjectName(LUX_UI_TEXT("bloomThreshold"));
     auto* shadowGroup = group(LUX_UI_TEXT("방향광 그림자"));
     auto* shadows = new LuxUI::CheckBox(LUX_UI_TEXT("그림자 사용"), &dialog);
     shadows->setObjectName(LUX_UI_TEXT("directionalShadows"));
@@ -188,6 +202,8 @@ ShowSceneSettingsDialog(LuxUI::Widget* parent, const LuxEngine::SceneSettings& s
     render.imageBasedLighting = ibl->isChecked();
     render.showSkybox = skybox->isChecked();
     render.toneMapping = tone->isChecked();
+    render.bloom = {bloom->isChecked(), value(bloomIntensity, r.bloom.intensity),
+                    value(bloomThreshold, r.bloom.threshold), bloomMultiscale->isChecked()};
     render.shadows = shadows->isChecked();
     render.shadowResolution = static_cast<LuxEngine::uint32>(resolution->currentData().toUInt());
     render.shadowRange = value(range, r.shadowRange);

@@ -1,3 +1,4 @@
+#include <LuxEngine/Assets/ModelAsset.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
 #include <algorithm>
@@ -48,16 +49,19 @@ Json ToJson(Render3DMode value) {
 }
 
 Json ToJson(const RayTracingSettings& rays) {
-    return {{"shadows", rays.shadows},
-            {"reflections", rays.reflections},
-            {"refractions", rays.refractions},
-            {"indirect_diffuse", rays.indirectDiffuse},
-            {"max_bounces", rays.maxBounces},
-            {"max_distance", rays.maxDistance},
-            {"indirect_strength", rays.indirectStrength},
-            {"restir_direct", rays.restirDirect},
-            {"restir_indirect", rays.restirIndirect},
-            {"water_reflections", rays.waterReflections}};
+    Json json = {{"shadows", rays.shadows},
+                 {"reflections", rays.reflections},
+                 {"refractions", rays.refractions},
+                 {"indirect_diffuse", rays.indirectDiffuse},
+                 {"max_bounces", rays.maxBounces},
+                 {"max_distance", rays.maxDistance},
+                 {"indirect_strength", rays.indirectStrength},
+                 {"restir_direct", rays.restirDirect},
+                 {"restir_indirect", rays.restirIndirect},
+                 {"water_reflections", rays.waterReflections}};
+    if (!rays.inheritWaterReflections)
+        json["inherit_water_reflections"] = false;
+    return json;
 }
 
 Json ToJson(const VolumetricFogSettings& fog) {
@@ -162,6 +166,8 @@ void ReadJsonValue(const Json& json, RayTracingSettings& rays) {
         ReadJsonValue(json.at("restir_indirect"), rays.restirIndirect);
     if (json.contains("water_reflections"))
         ReadJsonValue(json.at("water_reflections"), rays.waterReflections);
+    if (json.contains("inherit_water_reflections"))
+        ReadJsonValue(json.at("inherit_water_reflections"), rays.inheritWaterReflections);
 }
 
 void ReadJsonValue(const Json& json, VolumetricFogSettings& fog) {
@@ -324,6 +330,21 @@ bool Scene::SerializeToString(std::string& output) {
                 ToJson(settings_.render3D.screenSpaceAntialiasing);
         if (settings_.render3D.temporalAntialiasing)
             render["temporal_antialiasing"] = true;
+        const auto& bloom = settings_.render3D.bloom;
+        if (bloom.enabled || bloom.intensity != BloomSettings{}.intensity ||
+            bloom.threshold != BloomSettings{}.threshold || bloom.multiscale) {
+            render["bloom"] = {{"enabled", bloom.enabled},
+                               {"intensity", bloom.intensity},
+                               {"threshold", bloom.threshold}};
+            if (bloom.multiscale)
+                render["bloom"]["multiscale"] = true;
+        }
+        const auto& grading = settings_.render3D.colorGrading;
+        if (grading != ColorGradingSettings{})
+            render["color_grading"] = {{"saturation", grading.saturation},
+                                       {"contrast", grading.contrast},
+                                       {"temperature", grading.temperature},
+                                       {"vignette", grading.vignette}};
         render["shadows"] = ToJson(settings_.render3D.shadows);
         render["shadow_resolution"] = ToJson(settings_.render3D.shadowResolution);
         render["shadow_range"] = ToJson(settings_.render3D.shadowRange);
@@ -339,11 +360,14 @@ bool Scene::SerializeToString(std::string& output) {
             render["virtual_shadows"] = true;
         const auto& water = settings_.render3D.waterReflection;
         if (!water.environmentPath.empty() || water.rotation != 0 || water.intensity != 1 ||
-            water.faceSize != WaterReflectionSettings{}.faceSize)
+            water.faceSize != WaterReflectionSettings{}.faceSize || water.temporalAntialiasing) {
             render["water_reflection"] = {{"environment", water.environmentPath},
                                           {"rotation", water.rotation},
                                           {"intensity", water.intensity},
                                           {"face_size", water.faceSize}};
+            if (water.temporalAntialiasing)
+                render["water_reflection"]["temporal_antialiasing"] = true;
+        }
         const auto& cascades = settings_.render3D.radianceCascades;
         if (cascades.strength != 0 || cascades.spacing != RadianceCascadeSettings{}.spacing)
             render["radiance_cascades"] = {{"strength", cascades.strength},
@@ -404,8 +428,15 @@ bool Scene::SerializeToString(std::string& output) {
                 value["metallic_texture"] = component->material.metallicTexture;
                 value["roughness_texture"] = component->material.roughnessTexture;
                 value["occlusion_texture"] = component->material.occlusionTexture;
+                if (!component->material.emissiveTexture.empty())
+                    value["emissive_texture"] = component->material.emissiveTexture;
+                const auto& emissive = component->material.emissive;
+                if (component->material.overrideEmissive || emissive.Dot(emissive) > 0)
+                    value["emissive"] = ToJson(emissive);
                 value["normal_scale"] = component->material.normalScale;
                 value["occlusion_strength"] = component->material.occlusionStrength;
+                if (component->material.specularAntialiasing)
+                    value["specular_antialiasing"] = true;
                 value["sampling"] = {
                     {"mipmaps", component->material.textureSampling.mipmaps},
                     {"address", static_cast<int>(component->material.textureSampling.addressMode)},
@@ -595,6 +626,21 @@ bool Scene::DeserializeJson(const std::string& data) {
             ReadJsonValue(*value, settings.render3D.screenSpaceAntialiasing);
         if (const auto value = render.find("temporal_antialiasing"); value != render.end())
             ReadJsonValue(*value, settings.render3D.temporalAntialiasing);
+        if (const auto value = render.find("bloom"); value != render.end()) {
+            auto& bloom = settings.render3D.bloom;
+            ReadJsonValue(value->at("enabled"), bloom.enabled);
+            ReadJsonValue(value->at("intensity"), bloom.intensity);
+            ReadJsonValue(value->at("threshold"), bloom.threshold);
+            if (const auto multiscale = value->find("multiscale"); multiscale != value->end())
+                ReadJsonValue(*multiscale, bloom.multiscale);
+        }
+        if (const auto grading = render.find("color_grading"); grading != render.end()) {
+            auto& color = settings.render3D.colorGrading;
+            ReadJsonValue(grading->at("saturation"), color.saturation);
+            ReadJsonValue(grading->at("contrast"), color.contrast);
+            ReadJsonValue(grading->at("temperature"), color.temperature);
+            ReadJsonValue(grading->at("vignette"), color.vignette);
+        }
         ReadJsonValue(render.at("shadows"), settings.render3D.shadows);
         ReadJsonValue(render.at("shadow_resolution"), settings.render3D.shadowResolution);
         ReadJsonValue(render.at("shadow_range"), settings.render3D.shadowRange);
@@ -614,6 +660,8 @@ bool Scene::DeserializeJson(const std::string& data) {
             ReadJsonValue(water.at("intensity"), reflection.intensity);
             if (water.contains("face_size"))
                 ReadJsonValue(water.at("face_size"), reflection.faceSize);
+            if (water.contains("temporal_antialiasing"))
+                ReadJsonValue(water.at("temporal_antialiasing"), reflection.temporalAntialiasing);
         }
         if (render.contains("radiance_cascades")) {
             const auto& cascades = render.at("radiance_cascades");
@@ -710,6 +758,17 @@ bool Scene::DeserializeJson(const std::string& data) {
                     if (value.contains("occlusion_texture"))
                         ReadJsonValue(value.at("occlusion_texture"),
                                       component.material.occlusionTexture);
+                    if (value.contains("emissive_texture"))
+                        ReadJsonValue(value.at("emissive_texture"),
+                                      component.material.emissiveTexture);
+                    if (value.contains("emissive")) {
+                        auto& emissive = component.material.emissive;
+                        ReadJsonValue(value.at("emissive"), emissive);
+                        RequireValidScene(std::min({emissive.x, emissive.y, emissive.z}) >= 0 &&
+                                          std::max({emissive.x, emissive.y, emissive.z}) <=
+                                              MaxEmissiveRadiance);
+                        component.material.overrideEmissive = true;
+                    }
                     if (value.contains("normal_scale")) {
                         ReadJsonValue(value.at("normal_scale"), component.material.normalScale);
                         RequireValidScene(component.material.normalScale >= 0 &&
@@ -734,6 +793,9 @@ bool Scene::DeserializeJson(const std::string& data) {
                         component.material.textureSampling.addressMode =
                             static_cast<TextureAddressMode>(address);
                     }
+                    if (value.contains("specular_antialiasing"))
+                        ReadJsonValue(value.at("specular_antialiasing"),
+                                      component.material.specularAntialiasing);
                     entity.AddComponent<MeshRendererComponent>(std::move(component));
                 } else if (name == "model_animation") {
                     ModelAnimationComponent component;

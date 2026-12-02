@@ -26,6 +26,7 @@ struct RayTracingSettings {
     bool restirDirect = false;
     bool restirIndirect = false;
     bool waterReflections = false;
+    bool inheritWaterReflections = true;
 
     bool Enabled() const {
         return shadows || reflections || refractions || indirectDiffuse || restirDirect ||
@@ -35,7 +36,7 @@ struct RayTracingSettings {
 
 struct VolumetricFogSettings {
     Vec3 color{.8, .86, .95}; // Single-scattering albedo in linear RGB.
-    float density = 0;        // Extinction per world unit at baseHeight. Zero disables the pass.
+    float density = 0;        // Height fog extinction per world unit at baseHeight.
     float maxDistance = 100;
     float heightFalloff = .1f;
     double baseHeight = 0;
@@ -48,11 +49,28 @@ struct WaterReflectionSettings {
     float rotation = 0; // Degrees about the vertical axis.
     float intensity = 1;
     uint32 faceSize = 128; // Pixels per reflection cube face, either 128, 256 or 512.
+    bool temporalAntialiasing = false;
 };
 
 struct RadianceCascadeSettings {
     float strength = 0; // Zero disables the cascades.
     float spacing = 2;  // Finest probe spacing, in world units.
+};
+
+struct BloomSettings {
+    bool enabled = false;
+    float intensity = .25f;
+    float threshold = 1.f;
+    bool multiscale = false;
+};
+
+struct ColorGradingSettings {
+    float saturation = 1.f;
+    float contrast = 1.f;
+    float temperature = 0.f;
+    float vignette = 0.f;
+
+    bool operator==(const ColorGradingSettings&) const = default;
 };
 
 struct Render3DSettings {
@@ -79,6 +97,10 @@ struct Render3DSettings {
     bool screenSpaceAntialiasing = false;
     // Jitter and depth-reproject the primary 3D view before tone mapping.
     bool temporalAntialiasing = false;
+    bool dlss = false;
+    bool dlssQuality = false;
+    BloomSettings bloom;
+    ColorGradingSettings colorGrading;
 };
 
 LUX_API bool ValidateRender3DSettings(const Render3DSettings& settings);

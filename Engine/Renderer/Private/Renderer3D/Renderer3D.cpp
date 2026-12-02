@@ -12,6 +12,8 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -39,6 +41,32 @@ const ModelMaterial* SubmeshMaterial(const ModelAsset& model, const ModelSubmesh
                : nullptr;
 }
 
+std::string FbxTexturePath(const ModelAsset& model, const ModelTexture& texture) {
+    namespace fs = std::filesystem;
+    const auto path = [](std::string value) {
+        std::replace(value.begin(), value.end(), '\\', '/');
+        return fs::path(std::u8string(value.begin(), value.end()));
+    };
+    std::error_code error;
+    const auto base = fs::canonical(path(model.sourcePath), error).parent_path();
+    if (error || base.empty())
+        return {};
+    for (const auto* reference : {&texture.relativePath, &texture.path}) {
+        if (reference->empty())
+            continue;
+        const auto resolved = fs::canonical(base / path(*reference), error);
+        if (error)
+            continue;
+        const auto relative = resolved.lexically_relative(base);
+        if (relative.empty() || *relative.begin() == ".." ||
+            !fs::is_regular_file(resolved, error) || error)
+            continue;
+        const auto utf8 = resolved.generic_u8string();
+        return std::string(utf8.begin(), utf8.end());
+    }
+    return {};
+}
+
 Mat4 ViewProjection(const Mat4& projection, const Mat4& view) {
     const auto matrix = projection * view;
     if (!std::all_of(std::begin(matrix.elements), std::end(matrix.elements),
@@ -58,6 +86,8 @@ float AlphaMaskCutoff(const Material3D& material) {
 constexpr size_t MaxSceneSubmissions = 65536;
 constexpr size_t MaxShadowOnlySubmissions = 16384;
 constexpr size_t MaxPointLights = 16;
+constexpr uint32 MaxMotionId = (1u << 24) - 1u;
+constexpr size_t MotionVertexBudget = 256ull * 1024 * 1024;
 
 void ExtendBounds(Vec3& minimum, Vec3& maximum, const Vec3& position) {
     minimum = {std::min(minimum.x, position.x), std::min(minimum.y, position.y),
@@ -119,13 +149,52 @@ struct Renderer3D::Context::Impl {
     Mat4 viewProjection;
     Renderer3D::Statistics stats;
     bool active = false;
+    bool pointShadows = false;
     Vec3 camera;
     Render3DSettings settings;
     std::optional<CoastalWaterFrame> coastalWater;
+    std::array<LocalFogVolume, 8> fogVolumes{};
+    size_t fogVolumeCount = 0;
     float exposure = 1;
     PerspectiveCamera sceneCamera;
     std::optional<Mat4> shadowProjection;
     std::unique_ptr<Rhi::Scene3DRenderer> modern;
+
+    struct MotionKey {
+        uint64 instance;
+        uint64 indexBuffer;
+        bool operator==(const MotionKey&) const = default;
+    };
+
+    struct MotionKeyHash {
+        size_t operator()(const MotionKey& key) const {
+            return std::hash<uint64>{}(key.instance ^ std::rotl(key.indexBuffer, 19));
+        }
+    };
+
+    struct MotionDraw {
+        Mat4 model;
+        std::weak_ptr<GpuBuffer> indices;
+        uint64 vertexBuffer;
+        uint32 id;
+        bool deforming;
+    };
+
+    struct MotionFrame {
+        std::unordered_map<MotionKey, MotionDraw, MotionKeyHash> draws;
+        std::unordered_map<uint64, Ref<GpuBuffer>> vertices;
+        uint64 frame = 0;
+        size_t bytes = 0;
+
+        void Clear() {
+            draws.clear();
+            vertices.clear();
+            frame = 0;
+            bytes = 0;
+        }
+    } previousMotion, currentMotion;
+
+    uint32 nextMotionId = 1;
 
     struct CachedMesh {
         Ref<Mesh3D> mesh;
@@ -195,6 +264,10 @@ struct Renderer3D::Context::Impl {
 
 bool Renderer3D::Context::IsEnvironmentReady() const {
     return impl_ && impl_->modern && impl_->modern->EnvironmentReady();
+}
+
+bool Renderer3D::Context::IsWaterReflectionReady() const {
+    return impl_ && impl_->modern && impl_->modern->WaterReflectionReady();
 }
 
 double Renderer3D::Context::GetEnvironmentPreparationMs() const {
@@ -363,6 +436,7 @@ bool Mesh3D::UploadOcean(GpuDevice* gpu, const OceanSpectrum& spectrum) {
     if (!gpu->backend_->CreateOceanBuffer(n, modes, static_cast<float>(settings.patchLength),
                                           static_cast<float>(settings.foamThreshold),
                                           static_cast<float>(settings.foamSoftness),
+                                          static_cast<float>(settings.foamHalfLifeSeconds),
                                           mesh.vertices_->handle_))
         return false;
     mesh.vertices_->owner_ = gpu->backend_;
@@ -419,6 +493,9 @@ void Renderer3D::Context::Shutdown() {
         impl_->modern->ClearDraws();
     impl_->modern.reset();
     impl_->frameTextures.clear();
+    impl_->previousMotion.Clear();
+    impl_->currentMotion.Clear();
+    impl_->nextMotionId = 1;
     impl_->meshes.clear();
     impl_->textures.clear();
     impl_->warnings.clear();
@@ -439,6 +516,7 @@ void Renderer3D::Context::DetachDevice(const GpuDevice* gpu) {
         return;
     if (impl_->device == gpu) {
         AbortScene();
+        impl_->previousMotion.Clear();
         impl_->device = nullptr;
         impl_->deviceOwner.reset();
     }
@@ -483,11 +561,13 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
         exposure > 16)
         throw std::invalid_argument("Invalid 3D rendering settings");
     if (coastalWater && !(coastalWater->timeSeconds >= 0 && coastalWater->timeSeconds <= 256 &&
-                          coastalWater->breakerHeight >= 0 && coastalWater->breakerHeight <= 4))
+                          coastalWater->breakerHeight >= 0 && coastalWater->breakerHeight <= 4 &&
+                          coastalWater->shoreRunup >= 0 && coastalWater->shoreRunup <= 1))
         throw std::invalid_argument("Invalid coastal water frame");
     impl_->settings = settings;
     impl_->settings.mode = Render3DMode::Pbr;
     impl_->coastalWater = coastalWater;
+    impl_->fogVolumeCount = 0;
     impl_->exposure = exposure;
     impl_->camera = camera.GetPosition();
     impl_->sceneCamera = camera;
@@ -499,11 +579,28 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
     if (impl_->modern)
         impl_->modern->ClearDraws();
     impl_->lastError.clear();
+    impl_->currentMotion.Clear();
+    impl_->pointShadows = false;
 
     if (points.size() > MaxPointLights)
         Log::Warn("Renderer3D uses the first " + std::to_string(MaxPointLights) + " of " +
                   std::to_string(points.size()) + " point lights");
-    if (impl_->LockValidState()) {
+    if (const auto state = impl_->LockValidState()) {
+        const bool temporal = settings.temporalAntialiasing || settings.dlss;
+        if (temporal || impl_->previousMotion.frame) {
+            const auto frame = state->GetFrameStats().frameIndex;
+            auto& previous = impl_->previousMotion;
+            if (previous.frame != frame &&
+                (!temporal || previous.frame + 1 != frame))
+                previous.Clear();
+            if (temporal && frame && previous.frame != frame) {
+                if (impl_->nextMotionId > MaxMotionId - MaxSceneSubmissions) {
+                    previous.Clear();
+                    impl_->nextMotionId = 1;
+                }
+                impl_->currentMotion.frame = frame;
+            }
+        }
         const auto finite = [](Vec3 v) {
             return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
         };
@@ -514,7 +611,10 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
             gpuPoints[i] = {finite(p.position) ? p.position : Vec3{},
                             std::isfinite(p.radius) ? std::max(0.f, p.radius) : 0.f,
                             finite(p.color) ? p.color : Vec3{},
-                            std::isfinite(p.intensity) ? std::max(0.f, p.intensity) : 0.f};
+                            std::isfinite(p.intensity) ? std::max(0.f, p.intensity) : 0.f,
+                            p.castsShadow};
+            impl_->pointShadows |= p.castsShadow && gpuPoints[i].radius > 0 &&
+                                   gpuPoints[i].intensity > 0;
         }
         impl_->device->SetLighting({settings.sun.direction, settings.sun.color,
                                     settings.sun.intensity, std::span(gpuPoints.data(), count),
@@ -530,20 +630,27 @@ void Renderer3D::Context::EndScene() {
         return;
     impl_->active = false;
     const auto coastalWater = std::exchange(impl_->coastalWater, std::nullopt);
-    if ((!impl_->modern || !impl_->modern->DrawCount()) && !impl_->settings.showSkybox)
+    if ((!impl_->modern || !impl_->modern->DrawCount()) && !impl_->settings.showSkybox) {
+        impl_->currentMotion.Clear();
         return;
+    }
     if (auto state = impl_->LockValidState()) {
         if (!impl_->modern)
             impl_->modern = state->CreateScene3DRenderer();
         if (impl_->modern) {
             std::string error;
-            impl_->modern->Render(impl_->sceneCamera, impl_->settings, impl_->exposure,
-                                  coastalWater ? &*coastalWater : nullptr, error);
+            const bool rendered =
+                impl_->modern->Render(impl_->sceneCamera, impl_->settings, impl_->exposure,
+                                      coastalWater ? &*coastalWater : nullptr,
+                                      std::span(impl_->fogVolumes).first(impl_->fogVolumeCount), error);
+            if (rendered && impl_->currentMotion.frame)
+                std::swap(impl_->previousMotion, impl_->currentMotion);
             impl_->Report("render3D", error);
         }
     }
     if (impl_->modern)
         impl_->modern->ClearDraws();
+    impl_->currentMotion.Clear();
 }
 
 void Renderer3D::Context::AbortScene() {
@@ -551,6 +658,7 @@ void Renderer3D::Context::AbortScene() {
         return;
     impl_->active = false;
     impl_->coastalWater.reset();
+    impl_->currentMotion.Clear();
     if (impl_->modern)
         impl_->modern->ClearDraws();
     impl_->frameTextures.clear();
@@ -577,9 +685,27 @@ void Renderer3D::Context::DrawMesh(const Mat4& transform, const Material3D& mate
 
 void Renderer3D::Context::DrawMesh(const Mesh3D& mesh, const Mat4& transform,
                                    const Material3D& material) {
+    SubmitMesh(mesh, transform, material, 0, false);
+}
+
+void Renderer3D::Context::DrawMeshInstance(const Mesh3D& mesh, const Mat4& transform,
+                                           const Material3D& material, uint64 instance) {
+    SubmitMesh(mesh, transform, material, instance, true);
+}
+
+void Renderer3D::Context::DrawMeshInstance(const Mesh3D& mesh, const Mat4& transform,
+                                           const Material3D& material, uint64 instance,
+                                           const MaterialTextures3D& textures) {
+    SubmitMeshWithTextures(mesh, transform, material, textures, instance, true);
+}
+
+void Renderer3D::Context::SubmitMesh(const Mesh3D& mesh, const Mat4& transform,
+                                     const Material3D& material, uint64 instance, bool deforming,
+                                     GpuTexture* emissive) {
     auto texture = ResolveTexture(material.baseColorTexture, material.textureSampling,
                                   TextureColorSpace::Srgb, AlphaMaskCutoff(material));
-    DrawMesh(mesh, transform, material, texture.get());
+    SubmitMeshWithTextures(mesh, transform, material,
+                           {.baseColor = texture.get(), .emissive = emissive}, instance, deforming);
 }
 
 void Renderer3D::Context::DrawMesh(const Mesh3D& mesh, const Mat4& transform,
@@ -590,6 +716,13 @@ void Renderer3D::Context::DrawMesh(const Mesh3D& mesh, const Mat4& transform,
 void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& transform,
                                                const Material3D& material,
                                                const MaterialTextures3D& textures) {
+    SubmitMeshWithTextures(mesh, transform, material, textures, 0, false);
+}
+
+void Renderer3D::Context::SubmitMeshWithTextures(const Mesh3D& mesh, const Mat4& transform,
+                                                 const Material3D& material,
+                                                 const MaterialTextures3D& textures,
+                                                 uint64 instance, bool deforming) {
     if (!impl_ || !impl_->active || !mesh.IsValid())
         return;
     auto lockedState = impl_->LockValidState();
@@ -602,8 +735,17 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
         (textures.normal && !textures.normal->BelongsTo(*impl_->device)) ||
         (textures.roughness && !textures.roughness->BelongsTo(*impl_->device)) ||
         (textures.metallic && !textures.metallic->BelongsTo(*impl_->device)) ||
-        (textures.occlusion && !textures.occlusion->BelongsTo(*impl_->device)))
+        (textures.occlusion && !textures.occlusion->BelongsTo(*impl_->device)) ||
+        (textures.emissive && !textures.emissive->BelongsTo(*impl_->device)))
         return;
+    const auto validEmissive = [](double channel) {
+        return channel >= 0 && channel <= MaxEmissiveRadiance;
+    };
+    if (!validEmissive(material.emissive.x) || !validEmissive(material.emissive.y) ||
+        !validEmissive(material.emissive.z)) {
+        impl_->Report("emissive", "발광 색상은 0 이상 65504 이하여야 합니다.");
+        return;
+    }
     const auto model = transform * Mat4::Translate(mesh.origin_);
     const auto relativeModel = Mat4::Translate(impl_->camera * -1) * model;
     Vec3 breakerMargin;
@@ -626,7 +768,7 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
         const bool opaqueCaster = !material.water && material.alphaMode != MaterialAlphaMode::Blend;
         const bool rasterCaster = opaqueCaster && impl_->shadowProjection && !outsideShadow;
         const auto& settings = impl_->settings;
-        const bool useRays = settings.rayTracing.Enabled() ||
+        const bool useRays = impl_->pointShadows || settings.rayTracing.Enabled() ||
                              settings.radianceCascades.strength > 0 ||
                              (settings.fog.density > 0 && settings.fog.rayTracedShadows);
         const bool rayCaster =
@@ -646,6 +788,7 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
     }
     auto normalSampling = material.textureSampling;
     normalSampling.normalMap = true;
+    normalSampling.preserveNormalVariance = material.specularAntialiasing && !material.water;
     std::array<Ref<GpuTexture>, 6> maps;
     const auto map = [this, &maps](size_t index, const std::string& path,
                                    TextureSampling sampling) {
@@ -654,6 +797,7 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
     };
     const uint64 normal =
         textures.normal ? textures.normal->handle_ : map(0, material.normalTexture, normalSampling);
+    const auto* normalResource = textures.normal ? textures.normal : maps[0].get();
     const uint64 metallic = textures.metallic
                                 ? textures.metallic->handle_
                                 : map(1, material.metallicTexture, material.textureSampling);
@@ -663,6 +807,12 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
     const uint64 occlusion = textures.occlusion
                                  ? textures.occlusion->handle_
                                  : map(3, material.occlusionTexture, material.textureSampling);
+    const auto emissiveMap =
+        textures.emissive || material.emissive.Dot(material.emissive) == 0
+            ? nullptr
+            : ResolveTexture(material.emissiveTexture, material.textureSampling,
+                             TextureColorSpace::Srgb);
+    const auto* emissive = textures.emissive ? textures.emissive : emissiveMap.get();
     Ref<GpuTexture> terrainBase;
     uint64 terrainColor = 0, terrainNormal = 0, terrainRoughness = 0;
     Vec4 albedo = material.albedoColor;
@@ -680,10 +830,17 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
     }
     const bool alphaCoverage = texture && texture->alphaMaskCutoff_ > 0 &&
                                texture->alphaMaskCutoff_ == AlphaMaskCutoff(material);
+    const bool normalVariance = material.specularAntialiasing && normalResource &&
+                                normalResource->preservesNormalVariance_;
+    const bool terrainNormalVariance = material.specularAntialiasing && maps[4] &&
+                                       maps[4]->preservesNormalVariance_;
     const uint32 sampling =
         (material.textureSampling.addressMode == TextureAddressMode::Repeat ? 1u : 0u) |
         (material.textureSampling.anisotropic ? 2u : 0u) | (alphaCoverage ? 4u : 0u) |
-        (textures.unlitSprite ? LUX_FORGE_SAMPLING_UNLIT : 0u);
+        (textures.unlitSprite ? LUX_FORGE_SAMPLING_UNLIT : 0u) |
+        (material.specularAntialiasing ? LUX_FORGE_SAMPLING_SPECULAR_AA : 0u) |
+        (normalVariance ? LUX_FORGE_SAMPLING_NORMAL_VARIANCE : 0u) |
+        (terrainNormalVariance ? LUX_FORGE_SAMPLING_TERRAIN_NORMAL_VARIANCE : 0u);
     Vec4 water{0, 0, 0, 0};
     if (material.water) {
         const auto airToWater = material.water->indexOfRefraction;
@@ -708,6 +865,41 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
             : LUX_VIRTUAL_SHADOW_ALL_PAGES;
     if (outsideShadow)
         shadowPageMask = 0;
+    auto& currentMotion = impl_->currentMotion;
+    const auto& previousMotion = impl_->previousMotion;
+    const uint64 vertexBuffer = mesh.vertices_->handle_;
+    const Impl::MotionKey key{instance, mesh.indices_->handle_};
+    const bool trackMotion = instance && currentMotion.frame && !shadowOnly && !material.water &&
+                             material.alphaMode != MaterialAlphaMode::Blend &&
+                             !currentMotion.draws.contains(key);
+    Mat4 previousModel;
+    Ref<GpuBuffer> previousVertices;
+    uint32 motionId = 0;
+    bool hasPrevious = false;
+    if (trackMotion) {
+        if (const auto previous = previousMotion.draws.find(key);
+            previous != previousMotion.draws.end() &&
+            previous->second.indices.lock() == mesh.indices_) {
+            const auto& draw = previous->second;
+            motionId = draw.id;
+            previousModel = draw.model;
+            if (!draw.deforming && !deforming && draw.vertexBuffer == vertexBuffer) {
+                hasPrevious = true;
+            } else if (const auto buffer = previousMotion.vertices.find(draw.vertexBuffer);
+                       buffer != previousMotion.vertices.end()) {
+                hasPrevious = true;
+                if (buffer->second->handle_ != vertexBuffer)
+                    previousVertices = buffer->second;
+            }
+        } else {
+            motionId = impl_->nextMotionId++;
+        }
+    }
+    const float triplanarScale =
+        material.alphaMode == MaterialAlphaMode::Opaque && !material.water &&
+                !material.terrainLayer && !textures.unlitSprite && std::isfinite(material.triplanarScale)
+            ? std::clamp(material.triplanarScale, 0.f, 512.f)
+            : 0.f;
     if (!impl_->modern->AddDraw({mesh.vertices_->handle_,
                                  mesh.indices_->handle_,
                                  texture ? texture->handle_ : 0,
@@ -731,10 +923,27 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
                                  shadowPageMask,
                                  terrainColor,
                                  terrainNormal,
-                                 terrainRoughness}))
+                                 terrainRoughness,
+                                 previousModel,
+                                 previousVertices ? previousVertices->handle_ : 0,
+                                 motionId,
+                                 hasPrevious,
+                                 material.emissive,
+                                 emissive ? emissive->handle_ : 0,
+                                 triplanarScale}))
         return;
+    if (trackMotion) {
+        currentMotion.draws.emplace(
+            key, Impl::MotionDraw{model, mesh.indices_, vertexBuffer, motionId, deforming});
+        const auto bytes = mesh.vertices_->GetSize();
+        if (deforming && bytes <= MotionVertexBudget - currentMotion.bytes &&
+            currentMotion.vertices.try_emplace(vertexBuffer, mesh.vertices_).second)
+            currentMotion.bytes += bytes;
+    }
     ++impl_->stats.meshCount;
     lockedState->RetainGeometry(mesh.vertices_, mesh.indices_);
+    if (previousVertices)
+        lockedState->RetainGeometry(previousVertices, mesh.indices_);
     ++impl_->stats.drawCalls;
 }
 
@@ -755,17 +964,24 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
         modelKey = model->sourcePath;
         modelKey.push_back('\0');
         modelKey += std::to_string(modelTextureIndex);
-        modelLabel = path + " / glTF 이미지 " + std::to_string(modelTextureIndex);
+        modelLabel = path + " / 모델 이미지 " + std::to_string(modelTextureIndex);
     }
-    const auto& file = modelTexture ? modelTexture->path : path;
+    const auto file =
+        modelTexture && modelTexture->embedded.empty() && !ModelAsset::IsGltfPath(model->sourcePath)
+            ? FbxTexturePath(*model, *modelTexture)
+        : modelTexture ? modelTexture->path
+                       : path;
     const auto& sourceKey = modelTexture ? modelKey : path;
     const auto& label = modelTexture ? modelLabel : path;
     if (!sampling.mipmaps)
         alphaMaskCutoff = 0;
+    sampling.preserveNormalVariance =
+        sampling.preserveNormalVariance && sampling.mipmaps && sampling.normalMap;
     const std::string key =
         sourceKey + "\n" + std::to_string(static_cast<int>(colorSpace)) +
         std::to_string(sampling.mipmaps) + std::to_string(static_cast<int>(sampling.addressMode)) +
-        std::to_string(sampling.anisotropic) + std::to_string(sampling.normalMap) + ":" +
+        std::to_string(sampling.anisotropic) + std::to_string(sampling.normalMap) +
+        std::to_string(sampling.preserveNormalVariance) + ":" +
         std::to_string(static_cast<int>(channel)) + ":" +
         std::to_string(std::bit_cast<uint32>(alphaMaskCutoff));
     auto found = impl_->textures.find(key);
@@ -866,10 +1082,11 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
     if (!impl_ || !impl_->active || !impl_->LockValidState())
         return false;
     const bool gltf = modelSubmesh >= 0 && ModelAsset::IsGltfPath(path);
+    const bool sharedGltf = gltf && gltfModel;
     std::string key = path;
     if (modelSubmesh >= 0) {
         key.push_back('\0');
-        key += std::to_string(modelSubmesh) + ":" + std::to_string(instance);
+        key += std::to_string(modelSubmesh) + ":" + std::to_string(sharedGltf ? 0 : instance);
         // A host without an instance ID can still draw distinct poses in the same frame.
         if (instance == 0 && clip >= 0)
             key += ":" + std::to_string(clip) + ":" + std::to_string(std::bit_cast<uint64>(time));
@@ -891,7 +1108,8 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
     const bool requiresUv = !material.baseColorTexture.empty() || !material.normalTexture.empty() ||
                             !material.metallicTexture.empty() ||
                             !material.roughnessTexture.empty() ||
-                            !material.occlusionTexture.empty() || material.terrainLayer.has_value();
+                            !material.occlusionTexture.empty() ||
+                            !material.emissiveTexture.empty() || material.terrainLayer.has_value();
     if (modelSubmesh >= 0) {
         std::string error = gltfModel ? gltfError : std::string{};
         auto model = gltfModel ? *gltfModel : ModelAsset::Load(path, error);
@@ -907,7 +1125,7 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
             const bool importedUv =
                 imported && (imported->baseColorTexture >= 0 || imported->normalTexture >= 0 ||
                              imported->metallicTexture >= 0 || imported->roughnessTexture >= 0 ||
-                             imported->occlusionTexture >= 0);
+                             imported->occlusionTexture >= 0 || imported->emissiveTexture >= 0);
             if (overridePose && (index >= overridePose->submeshes.size() ||
                                  overridePose->submeshes[index].size() != part.vertices.size())) {
                 impl_->Report("mesh:" + key,
@@ -1085,15 +1303,27 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
         drawable.metallicTexture.clear();
         drawable.roughnessTexture.clear();
         drawable.occlusionTexture.clear();
+        drawable.emissiveTexture.clear();
         drawable.terrainLayer.reset();
     }
-    const auto* imported =
-        gltf && cached.model && static_cast<size_t>(modelSubmesh) < cached.model->submeshes.size()
+    const auto* source =
+        cached.model && static_cast<size_t>(modelSubmesh) < cached.model->submeshes.size()
             ? SubmeshMaterial(*cached.model,
                               cached.model->submeshes[static_cast<size_t>(modelSubmesh)])
             : nullptr;
+    const auto* imported = gltf ? source : nullptr;
+    if (source && !drawable.overrideEmissive && drawable.emissive.x == 0 &&
+        drawable.emissive.y == 0 && drawable.emissive.z == 0)
+        drawable.emissive = source->emissive;
+    const auto emissive =
+        source && cached.hasUvs && drawable.emissiveTexture.empty() &&
+                drawable.emissive.Dot(drawable.emissive) > 0
+            ? ResolveTexture(path, drawable.textureSampling, TextureColorSpace::Srgb, 0,
+                             cached.model, source->emissiveTexture)
+            : nullptr;
+    const bool deforming = modelSubmesh >= 0 && !sharedGltf;
     if (!imported) {
-        DrawMesh(*cached.mesh, transform, drawable);
+        SubmitMesh(*cached.mesh, transform, drawable, instance, deforming, emissive.get());
         return impl_->stats.meshCount > previous;
     }
     drawable.albedoColor = imported->baseColor;
@@ -1116,6 +1346,7 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
                                  AlphaMaskCutoff(drawable));
         auto normalSample = sample;
         normalSample.normalMap = true;
+        normalSample.preserveNormalVariance = drawable.specularAntialiasing && !drawable.water;
         const auto normal = drawable.normalTexture.empty()
                                 ? ResolveTexture(path, normalSample, TextureColorSpace::Linear, 0,
                                                  cached.model, imported->normalTexture)
@@ -1131,14 +1362,16 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
             map(imported->roughnessTexture, drawable.roughnessTexture, TextureChannel::Green);
         const auto occlusion =
             map(imported->occlusionTexture, drawable.occlusionTexture, TextureChannel::Red);
-        DrawMeshWithTextures(*cached.mesh, transform, drawable,
-                             {.baseColor = base.get(),
-                              .normal = normal.get(),
-                              .roughness = roughness.get(),
-                              .metallic = metallic.get(),
-                              .occlusion = occlusion.get()});
+        SubmitMeshWithTextures(*cached.mesh, transform, drawable,
+                               {.baseColor = base.get(),
+                                .normal = normal.get(),
+                                .roughness = roughness.get(),
+                                .metallic = metallic.get(),
+                                .occlusion = occlusion.get(),
+                                .emissive = emissive.get()},
+                               instance, deforming);
     } else {
-        DrawMesh(*cached.mesh, transform, drawable);
+        SubmitMesh(*cached.mesh, transform, drawable, instance, deforming);
     }
     return impl_->stats.meshCount > previous;
 }
@@ -1157,6 +1390,20 @@ bool Renderer3D::Context::GetMeshBounds(const std::string& path, Vec3& minimum,
         return false;
     minimum = found->second.minimum;
     maximum = found->second.maximum;
+    return true;
+}
+
+bool Renderer3D::Context::DrawFogVolume(const LocalFogVolume& volume) {
+    if (!impl_ || !impl_->active || impl_->fogVolumeCount == impl_->fogVolumes.size() ||
+        !FitsGpuVector(volume.center - impl_->camera) || !FitsGpuVector(volume.radii) ||
+        std::min({volume.radii.x, volume.radii.y, volume.radii.z}) < .01 ||
+        std::max({volume.radii.x, volume.radii.y, volume.radii.z}) > 100000 ||
+        !std::isfinite(volume.peakExtinction) || volume.peakExtinction <= 0 ||
+        volume.peakExtinction > 10 || !FitsGpuVector(volume.scatteringAlbedo) ||
+        std::min({volume.scatteringAlbedo.x, volume.scatteringAlbedo.y, volume.scatteringAlbedo.z}) < 0 ||
+        std::max({volume.scatteringAlbedo.x, volume.scatteringAlbedo.y, volume.scatteringAlbedo.z}) > 1)
+        return false;
+    impl_->fogVolumes[impl_->fogVolumeCount++] = volume;
     return true;
 }
 
@@ -1239,6 +1486,10 @@ void Renderer3D::BeginScene(const PerspectiveCamera& camera, const Render3DSetti
     DefaultContext3D().BeginScene(camera, settings, exposure, points, coastalWater);
 }
 
+bool Renderer3D::DrawFogVolume(const LocalFogVolume& volume) {
+    return (t_ActiveContext3D ? *t_ActiveContext3D : DefaultContext3D()).DrawFogVolume(volume);
+}
+
 void Renderer3D::EndScene() {
     if (t_ActiveContext3D) {
         t_ActiveContext3D->EndScene();
@@ -1286,6 +1537,16 @@ void Renderer3D::DrawMesh(const Mesh3D& mesh, const Mat4& transform, const Mater
     DefaultContext3D().DrawMesh(mesh, transform, material, texture);
 }
 
+void Renderer3D::DrawMeshInstance(const Mesh3D& mesh, const Mat4& transform,
+                                  const Material3D& material, uint64 instance) {
+    if (t_ActiveContext3D) {
+        t_ActiveContext3D->DrawMeshInstance(mesh, transform, material, instance);
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> lock(s_DefaultContext3DMutex);
+    DefaultContext3D().DrawMeshInstance(mesh, transform, material, instance);
+}
+
 bool Renderer3D::DrawMeshAsset(const std::string& path, const Mat4& transform,
                                const Material3D& material, int32 modelSubmesh, int32 clip,
                                double time, uint64 instance, const ModelPose* overridePose,
@@ -1300,9 +1561,10 @@ bool Renderer3D::DrawMeshAsset(const std::string& path, const Mat4& transform,
 
 bool Renderer3D::DrawGltfSubmesh(const std::string& path, const Mat4& transform,
                                  const Material3D& material, int32 modelSubmesh,
-                                 const Ref<ModelAsset>& model, const std::string& loadError) {
+                                 const Ref<ModelAsset>& model, const std::string& loadError,
+                                 uint64 instance) {
     const auto draw = [&](Context& context) {
-        return context.DrawMeshAssetImpl(path, transform, material, modelSubmesh, -1, 0.0, 0,
+        return context.DrawMeshAssetImpl(path, transform, material, modelSubmesh, -1, 0.0, instance,
                                          nullptr, 0, {}, &model, loadError);
     };
     if (t_ActiveContext3D)
@@ -1313,16 +1575,18 @@ bool Renderer3D::DrawGltfSubmesh(const std::string& path, const Mat4& transform,
 
 void Renderer3D::DrawGltfAsset(const std::string& path, const Mat4& transform,
                                const Material3D& material, int32 modelSubmesh,
-                               const Ref<ModelAsset>& model, const std::string& loadError) {
+                               const Ref<ModelAsset>& model, const std::string& loadError,
+                               uint64 instance) {
     if (modelSubmesh >= 0 || !model || model->submeshes.empty()) {
-        DrawGltfSubmesh(path, transform, material, std::max(0, modelSubmesh), model, loadError);
+        DrawGltfSubmesh(path, transform, material, std::max(0, modelSubmesh), model, loadError,
+                        instance);
         return;
     }
     for (size_t index = 0; index < model->submeshes.size(); ++index) {
         const auto node = model->submeshes[index].node;
         if (node < model->nodes.size())
             DrawGltfSubmesh(path, transform * model->nodes[node].worldTransform, material,
-                            static_cast<int32>(index), model, loadError);
+                            static_cast<int32>(index), model, loadError, instance);
     }
 }
 

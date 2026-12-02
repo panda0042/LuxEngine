@@ -11,8 +11,11 @@
 extern "C" {
 #endif
 
-#define LUX_FORGE_API_VERSION 23u
+#define LUX_FORGE_API_VERSION 32u
 #define LUX_FORGE_SAMPLING_UNLIT 8u
+#define LUX_FORGE_SAMPLING_SPECULAR_AA 16u
+#define LUX_FORGE_SAMPLING_NORMAL_VARIANCE 32u
+#define LUX_FORGE_SAMPLING_TERRAIN_NORMAL_VARIANCE 64u
 
 #if defined(_WIN32)
 #if defined(LUX_FORGE_BUILD)
@@ -42,6 +45,7 @@ typedef struct LuxForgeInitDesc {
     int vsync;
     int validation;
     uint64_t maxFrameVertexBytes; // 0 = 256 MiB
+    int disableRayInstancePool;
 } LuxForgeInitDesc;
 
 typedef struct LuxForgeInfo {
@@ -54,6 +58,7 @@ typedef struct LuxForgeInfo {
     uint32_t maxTextureSize; // native 2D limit, capped by the engine's supported 16384 limit
     int gpuTimestamps;
     int rayTracing;
+    int dlss;
     uint32_t maxVSyncInterval;
 } LuxForgeInfo;
 
@@ -94,6 +99,9 @@ typedef struct LuxForgeStats {
     uint32_t rayVolumetricFogPasses;
     uint32_t waterReflectionPasses;
     uint32_t temporalResolvePasses, temporalHistoryPasses;
+    uint32_t dlssPasses;
+    uint32_t dlssRenderWidth, dlssRenderHeight;
+    uint32_t temporalMotionDraws, temporalDeformedMotionDraws;
     uint32_t restirPasses;
     uint32_t radianceCascadePasses;
     uint32_t virtualShadowPages;
@@ -105,6 +113,10 @@ typedef struct LuxForgeStats {
     double cpuWaitMs;
     double uploadWaitMs;
     double uploadCpuMs;
+    uint32_t rayInstanceBufferAllocations;
+    uint32_t rayInstanceBufferReuses;
+    uint32_t waterTemporalResolvePasses;
+    uint32_t waterTemporalHistoryPasses;
 } LuxForgeStats;
 
 typedef struct LuxForgePointLight {
@@ -112,6 +124,7 @@ typedef struct LuxForgePointLight {
     float radius;
     float color[3];
     float intensity;
+    uint32_t castsShadow;
 } LuxForgePointLight;
 
 typedef struct LuxForgeLighting {
@@ -160,6 +173,11 @@ typedef struct LuxForgeSceneDraw {
     float water[4];
     uint32_t shadowPageMask;
     uint32_t terrainColor, terrainNormal, terrainRoughness;
+    float previousModel[16];
+    uint32_t previousVertexBuffer, motionId, hasPrevious;
+    float emissive[3];
+    uint32_t emissiveTexture;
+    float triplanarScale;
 } LuxForgeSceneDraw;
 
 // One HDR scene pass (port of the Vulkan backend's Scene3DRenderer). The vec4 fields and the
@@ -181,14 +199,24 @@ typedef struct LuxForgeScene {
     float rayOptions[4];       // effect flags, maximum ray distance, bounces, indirect strength
     float fogColorDensity[4];  // linear RGB scattering albedo and base extinction
     float fogOptions[4];       // maximum distance, height falloff, camera altitude, anisotropy
+    uint32_t fogVolumeCount;
+    float fogVolumes[8][4];
+    float fogInverseRadii[8][4];
+    float fogVolumeAlbedo[8][4];
     int rayTracedFog;
     uint32_t waterEnvironmentMap;
     float waterReflection[4]; // enabled, rotation (radians), intensity, reserved
     float cascadeOptions[4];  // strength, finest spacing, reserved, reserved
     float cascadeOrigin[4];   // offset from camera to the snapped probe lattice
     uint32_t virtualShadows;
+    uint32_t temporalMotion;
     uint64_t temporalView; // zero disables history; independent contexts have distinct IDs
+    uint32_t dlss;
     double temporalOrigin[3];
+    float bloomOptions[4];
+    uint64_t waterReflectionTemporal; // zero disables independent reflection history
+    float shoreRunup;
+    float colorGrading[4];
 } LuxForgeScene;
 
 typedef struct LuxForgeApi {
@@ -259,7 +287,8 @@ typedef struct LuxForgeApi {
                        const LuxForgeSceneDraw* draws, uint32_t drawCount, uint32_t* drawn);
     // A compute-generated vertex buffer. modes holds eight floats per grid point.
     uint32_t (*createOceanBuffer)(LuxForgeDevice* device, uint32_t resolution, const float* modes,
-                                  float patchLength, float foamThreshold, float foamSoftness);
+                                  float patchLength, float foamThreshold, float foamSoftness,
+                                  float foamHalfLifeSeconds);
     int (*updateOceanBuffer)(LuxForgeDevice* device, uint32_t buffer, float timeSeconds);
 } LuxForgeApi;
 

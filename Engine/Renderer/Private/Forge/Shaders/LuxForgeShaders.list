@@ -46,8 +46,23 @@
 #include "LuxScene.frag.fsl"
 #end
 
+#vert luxmotion.vert
+#define LUX_MOTION_VECTORS
+#include "LuxScene.vert.fsl"
+#end
+
+#frag luxmotion.frag
+#include "LuxMotion.frag.fsl"
+#end
+
 #frag FT_RAYTRACING luxscene_rt.frag
 #define LUX_RAY_QUERY
+#include "LuxScene.frag.fsl"
+#end
+
+#frag FT_RAYTRACING luxscene_water_temporal.frag
+#define LUX_RAY_QUERY
+#define LUX_WATER_TEMPORAL
 #include "LuxScene.frag.fsl"
 #end
 
@@ -74,6 +89,36 @@
 #frag luxtone.frag
 #include "LuxTone.frag.fsl"
 #end
+
+#frag luxbloom_extract.frag
+#define LUX_BLOOM_EXTRACT
+#include "LuxBloom.frag.fsl"
+#end
+
+#frag luxbloom_horizontal.frag
+#define LUX_BLOOM_HORIZONTAL
+#include "LuxBloom.frag.fsl"
+#end
+
+#frag luxbloom_vertical.frag
+#include "LuxBloom.frag.fsl"
+#end
+
+#frag luxbloom_down.frag
+#define LUX_BLOOM_DOWNSAMPLE
+#include "LuxBloom.frag.fsl"
+#end
+
+#frag luxbloom_combine.frag
+#define LUX_BLOOM_COMBINE
+#include "LuxBloom.frag.fsl"
+#end
+
+#frag luxbloom_tone.frag
+#define LUX_BLOOM_TONE
+#include "LuxTone.frag.fsl"
+#end
+
 #frag luxtemporal.frag
 #include "LuxTemporal.frag.fsl"
 #end
@@ -81,6 +126,15 @@
 #frag luxtemporal_composite.frag
 #define LUX_TEMPORAL_COMPOSITE
 #include "LuxTemporal.frag.fsl"
+#end
+
+#frag luxdlssmotion.frag
+#include "LuxDlssMotion.frag.fsl"
+#end
+
+#frag luxdlssmotion_coast.frag
+#define LUX_DLSS_SHORE_RESPONSE
+#include "LuxDlssMotion.frag.fsl"
 #end
 
 #comp luxfog.comp

@@ -5,6 +5,7 @@
 #define NOMINMAX
 #endif
 #include "LuxForgeApi.h"
+#include "Shaders/LuxRayMaterialTypes.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -24,12 +25,16 @@
 namespace {
 using Float3 = std::array<float, 3>;
 using Float4 = std::array<float, 4>;
-using InstanceData = std::array<Float4, 5>;
+using InstanceData = std::array<Float4, LUX_RAY_INSTANCE_STRIDE>;
+using TriangleData = std::array<Float4, LUX_RAY_TRIANGLE_STRIDE>;
 constexpr uint32_t MaxTriangles = 2'000'000;
 constexpr uint32_t MaxInstances = 16'384;
+constexpr uint64_t InstanceBufferIdleFrames = 60;
 constexpr uint32_t VertexStride = sizeof(LuxForgeVertex);
 constexpr uint32_t PositionBytes = sizeof(Float3);
 constexpr uint32_t ColorOffset = offsetof(LuxForgeVertex, color);
+constexpr uint32_t NormalOffset = offsetof(LuxForgeVertex, normal);
+constexpr uint32_t TexcoordOffset = offsetof(LuxForgeVertex, uv);
 static_assert(offsetof(LuxForgeVertex, position) == 0 && PositionBytes == 12);
 
 struct MeshKey {
@@ -54,6 +59,8 @@ struct MeshKeyHash {
 struct SourceVertex {
     Float3 position;
     Float4 color{1, 1, 1, 0};
+    std::array<float, 2> uv{};
+    Float3 normal{};
 };
 
 struct SourceBuffer {
@@ -72,8 +79,14 @@ struct RayMesh {
 
 struct FrameScene {
     AccelerationStructure* acceleration;
-    Buffer* instances;
+    Buffer* transientInstances;
     uint64_t frame;
+};
+
+struct InstanceSlot {
+    Buffer* buffer = nullptr;
+    uint32_t capacity = 0;
+    uint64_t lastFrame = 0;
 };
 
 struct RetiredAcceleration {
@@ -136,6 +149,52 @@ Float4 FaceNormal(const Float3& a, const Float3& b, const Float3& c) {
     return {n[0] / length, n[1] / length, n[2] / length, 0};
 }
 
+float PackChannels(const Float3& channels, uint32_t flags = 0) {
+    uint32_t packed = flags;
+    for (unsigned i = 0; i < channels.size(); ++i) {
+        const float value = std::isfinite(channels[i]) ? std::clamp(channels[i], 0.f, 1.f) : 1.f;
+        packed |= static_cast<uint32_t>(std::lround(value * 1023)) << (10 * i);
+    }
+    float result;
+    std::memcpy(&result, &packed, sizeof(result));
+    return result;
+}
+
+float PackedNormal(const Float3& normal) {
+    const float length = std::hypot(normal[0], normal[1], normal[2]);
+    if (!std::isfinite(length) || length <= 1e-12f)
+        return 0;
+    return PackChannels({.5f + .5f * normal[0] / length, .5f + .5f * normal[1] / length,
+                         .5f + .5f * normal[2] / length}, 1u << 31);
+}
+
+float PackedColor(const Float4& color) {
+    return PackChannels({color[0], color[1], color[2]});
+}
+
+float Texcoord(float value) {
+    return std::isfinite(value) ? std::clamp(value, -1e6f, 1e6f) : 0.f;
+}
+
+float TexcoordDensity(const SourceVertex& a, const SourceVertex& b, const SourceVertex& c) {
+    const auto ab = Subtract(b.position, a.position), ac = Subtract(c.position, a.position);
+    const auto face = Cross(ab, ac);
+    const float areaSquared = Dot(face, face);
+    if (!(areaSquared > 1e-18f) || !std::isfinite(areaSquared))
+        return 0;
+    const auto first = Cross(ac, face), second = Cross(face, ab);
+    float densitySquared = 0;
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        const float du = Texcoord(b.uv[axis]) - Texcoord(a.uv[axis]);
+        const float dv = Texcoord(c.uv[axis]) - Texcoord(a.uv[axis]);
+        for (unsigned j = 0; j < 3; ++j) {
+            const float gradient = (du * first[j] + dv * second[j]) / areaSquared;
+            densitySquared += gradient * gradient;
+        }
+    }
+    return std::min(std::sqrt(densitySquared), 1e5f);
+}
+
 Buffer* CreateMetadata(uint32_t count, const char* name) {
     BufferLoadDesc load = {};
     auto& desc = load.mDesc;
@@ -180,6 +239,7 @@ struct ForgeRayTracing {
     std::unordered_map<MeshKey, RayMesh, MeshKeyHash> meshes;
     std::vector<RayMesh*> scratch;
     std::vector<FrameScene> scenes;
+    std::vector<InstanceSlot> instanceSlots;
     std::vector<RetiredAcceleration> retiredAcceleration;
     std::vector<RetiredBuffer> retiredBuffers;
     Buffer* triangles = nullptr;
@@ -200,17 +260,18 @@ struct ForgeRayTracing {
         uint32_t capacity = std::max(triangleCapacity, 256u);
         while (capacity < used + count)
             capacity = std::min(capacity * 2, MaxTriangles);
-        auto* replacement = CreateMetadata(capacity, "LuxForge ray triangle normals");
+        auto* replacement = CreateMetadata(capacity * LUX_RAY_TRIANGLE_STRIDE,
+                                           "LuxForge ray triangle attributes");
         if (!replacement)
             return false;
-        auto* destination = static_cast<Float4*>(replacement->pCpuMappedAddress);
+        auto* destination = static_cast<TriangleData*>(replacement->pCpuMappedAddress);
         uint32_t next = 0;
         if (triangles) {
-            const auto* source = static_cast<const Float4*>(triangles->pCpuMappedAddress);
+            const auto* source = static_cast<const TriangleData*>(triangles->pCpuMappedAddress);
             for (auto& item : meshes) {
                 auto& mesh = item.second;
                 std::memcpy(destination + next, source + mesh.firstTriangle,
-                            mesh.count * sizeof(Float4));
+                            mesh.count * sizeof(TriangleData));
                 mesh.firstTriangle = next;
                 next += mesh.count;
             }
@@ -269,19 +330,19 @@ struct ForgeRayTracing {
         if (!blas)
             return nullptr;
 
-        auto* normals = static_cast<Float4*>(triangles->pCpuMappedAddress) + triangleCount;
+        auto* attributes = static_cast<TriangleData*>(triangles->pCpuMappedAddress) + triangleCount;
         for (uint32_t face = 0; face < count; ++face) {
             const auto& a = vertices[i[3 * face]];
             const auto& b = vertices[i[3 * face + 1]];
             const auto& c = vertices[i[3 * face + 2]];
-            normals[face] = FaceNormal(a.position, b.position, c.position);
-            uint32_t packed = 0;
-            for (unsigned channel = 0; channel < 3; ++channel) {
-                const float mean = (a.color[channel] + b.color[channel] + c.color[channel]) / 3;
-                const float value = std::isfinite(mean) ? std::clamp(mean, 0.f, 1.f) : 1.f;
-                packed |= static_cast<uint32_t>(std::lround(value * 1023)) << (10 * channel);
-            }
-            std::memcpy(&normals[face][3], &packed, sizeof(packed));
+            auto& triangle = attributes[face];
+            triangle[0] = FaceNormal(a.position, b.position, c.position);
+            triangle[0][3] = PackedNormal(a.normal);
+            triangle[1] = {Texcoord(a.uv[0]), Texcoord(a.uv[1]), Texcoord(b.uv[0]), Texcoord(b.uv[1])};
+            triangle[2] = {Texcoord(c.uv[0]), Texcoord(c.uv[1]), TexcoordDensity(a, b, c),
+                           PackedNormal(b.normal)};
+            triangle[3] = {PackedColor(a.color), PackedColor(b.color), PackedColor(c.color),
+                           PackedNormal(c.normal)};
         }
         RayMesh& mesh =
             meshes.emplace(key, RayMesh{blas, triangleCount, count, 0, minimumAlpha}).first->second;
@@ -312,7 +373,7 @@ struct ForgeRayTracing {
     }
 };
 
-ForgeRayTracing* CreateForgeRayTracing(Renderer* renderer) {
+ForgeRayTracing* CreateForgeRayTracing(Renderer* renderer, uint32_t instancePoolSlots) {
     if (!renderer || !renderer->pGpu->mRayQuerySupported)
         return nullptr;
 #if defined(VULKAN)
@@ -336,6 +397,7 @@ ForgeRayTracing* CreateForgeRayTracing(Renderer* renderer) {
     auto* ray = new ForgeRayTracing;
     ray->renderer = renderer;
     ray->backend = backend;
+    ray->instanceSlots.resize(instancePoolSlots);
     return ray;
 }
 
@@ -352,9 +414,19 @@ void CollectForgeRayTracing(ForgeRayTracing* ray, uint64_t completedFrame) {
         if (scene.frame > complete)
             return false;
         removeAccelerationStructure(ray->backend, scene.acceleration);
-        removeResource(scene.instances);
+        if (scene.transientInstances)
+            removeResource(scene.transientInstances);
         return true;
     });
+    for (auto& slot : ray->instanceSlots) {
+        if (slot.buffer &&
+            (completedFrame == UINT64_MAX ||
+             (slot.lastFrame <= completedFrame &&
+              completedFrame - slot.lastFrame >= InstanceBufferIdleFrames))) {
+            removeResource(slot.buffer);
+            slot = {};
+        }
+    }
     collect(ray->retiredAcceleration,
             [ray](const RetiredAcceleration& acceleration, uint64_t complete) {
                 if (acceleration.frame > complete)
@@ -416,7 +488,6 @@ void UpdateForgeRayBuffer(ForgeRayTracing* ray, Buffer* buffer, int type, uint32
     }
 
     source.vertices.resize(totalSize / VertexStride);
-    // Retain positions and colors for acceleration structures and ray-hit shading.
     const uint32_t end = offset + size;
     const auto copy = [&](void* destination, uint32_t position, uint32_t length) {
         const uint32_t start = std::max(offset, position);
@@ -431,6 +502,8 @@ void UpdateForgeRayBuffer(ForgeRayTracing* ray, Buffer* buffer, int type, uint32
         auto& vertex = source.vertices[index];
         copy(vertex.position.data(), position, PositionBytes);
         copy(vertex.color.data(), position + ColorOffset, sizeof(vertex.color));
+        copy(vertex.uv.data(), position + TexcoordOffset, sizeof(vertex.uv));
+        copy(vertex.normal.data(), position + NormalOffset, sizeof(vertex.normal));
     }
 }
 
@@ -445,6 +518,7 @@ void ForgetForgeRayBuffer(ForgeRayTracing* ray, Buffer* buffer, uint64_t frame) 
 }
 
 ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
+                                 uint64_t completedFrame, uint32_t instanceSlot,
                                  const ForgeRayDraw* draws, size_t count) {
     if (!ray || !count)
         return {};
@@ -486,14 +560,44 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
                        std::isfinite(draw.metallic) ? std::clamp(draw.metallic, 0.f, 1.f) : 0};
         material[1] = {std::isfinite(draw.roughness) ? std::clamp(draw.roughness, .045f, 1.f) : .5f,
                        water ? draw.water[3] : 1.f, 0, water ? 1.f : 0.f};
+        const auto* emissiveTint = input.emissiveTextureColor;
+        // Normal matrix rows reserve their fourth components for emissive RGB.
+        for (size_t channel = 0; channel < 3; ++channel)
+            material[2 + channel][3] = draw.emissive[channel] *
+                                       (emissiveTint ? emissiveTint[channel] : 1.f);
+        material[5] = {draw.albedo[0], draw.albedo[1], draw.albedo[2], 0};
+        std::memcpy(&material[5][3], &input.materialTextures, sizeof(input.materialTextures));
+        material[6] = {draw.emissive[0], draw.emissive[1], draw.emissive[2], 0};
+        for (unsigned row = 2; row < 5; ++row)
+            material[6][3] = std::max(material[6][3], std::hypot(material[row][0], material[row][1],
+                                                                material[row][2]));
+        material[6][3] = std::min(material[6][3], 1e5f);
+        material[7] = {draw.model[12], draw.model[13], draw.model[14], draw.triplanarScale};
         materials.push_back(material);
         meshes.push_back(mesh);
     }
     if (instances.empty())
         return {};
 
-    auto* instanceBuffer =
-        CreateMetadata(static_cast<uint32_t>(instances.size()) * 5, "LuxForge ray instances");
+    const auto used = static_cast<uint32_t>(instances.size());
+    InstanceSlot* slot = nullptr;
+    if (instanceSlot < ray->instanceSlots.size() &&
+        ray->instanceSlots[instanceSlot].lastFrame <= completedFrame)
+        slot = &ray->instanceSlots[instanceSlot];
+    const bool reuse = slot && slot->capacity >= used;
+    uint32_t instanceCapacity = used;
+    if (slot && !reuse) {
+        instanceCapacity = 1;
+        while (instanceCapacity < used)
+            instanceCapacity *= 2;
+    }
+    Buffer* instanceBuffer =
+        reuse ? slot->buffer : CreateMetadata(instanceCapacity * LUX_RAY_INSTANCE_STRIDE,
+                                              "LuxForge ray instances");
+    if (!instanceBuffer && instanceCapacity != used) {
+        instanceCapacity = used;
+        instanceBuffer = CreateMetadata(used * LUX_RAY_INSTANCE_STRIDE, "LuxForge ray instances");
+    }
     if (!instanceBuffer)
         return {};
     for (size_t i = 0; i < meshes.size(); ++i) {
@@ -510,8 +614,20 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
     AccelerationStructure* tlas = nullptr;
     addAccelerationStructure(ray->backend, &desc, &tlas);
     if (!tlas) {
-        removeResource(instanceBuffer);
-        return {};
+        if (!reuse)
+            removeResource(instanceBuffer);
+        ForgeRayScene failed;
+        failed.instanceBufferAllocations = reuse ? 0u : 1u;
+        return failed;
+    }
+    if (slot) {
+        if (!reuse) {
+            if (slot->buffer)
+                removeResource(slot->buffer);
+            slot->buffer = instanceBuffer;
+            slot->capacity = instanceCapacity;
+        }
+        slot->lastFrame = frame;
     }
 
     uint32_t builds = 0;
@@ -548,12 +664,12 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                      VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
 #endif
-    ray->scenes.push_back({tlas, instanceBuffer, frame});
-    return {tlas, instanceBuffer, ray->triangles, builds + 1};
+    ray->scenes.push_back({tlas, slot ? nullptr : instanceBuffer, frame});
+    return {tlas, instanceBuffer, ray->triangles, builds + 1, reuse ? 0u : 1u, reuse ? 1u : 0u};
 }
 
 #else
-ForgeRayTracing* CreateForgeRayTracing(Renderer*) {
+ForgeRayTracing* CreateForgeRayTracing(Renderer*, uint32_t) {
     return nullptr;
 }
 
@@ -568,7 +684,8 @@ void UpdateForgeRayBuffer(ForgeRayTracing*, Buffer*, int, uint32_t, const void*,
 
 void ForgetForgeRayBuffer(ForgeRayTracing*, Buffer*, uint64_t) {}
 
-ForgeRayScene BuildForgeRayScene(ForgeRayTracing*, Cmd*, uint64_t, const ForgeRayDraw*, size_t) {
+ForgeRayScene BuildForgeRayScene(ForgeRayTracing*, Cmd*, uint64_t, uint64_t, uint32_t,
+                                 const ForgeRayDraw*, size_t) {
     return {};
 }
 #endif

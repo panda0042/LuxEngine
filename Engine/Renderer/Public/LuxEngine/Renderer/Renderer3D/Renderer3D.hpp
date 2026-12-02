@@ -52,6 +52,11 @@ struct Material3D {
     bool doubleSided = true;
     std::optional<WaterMaterial3D> water;
     std::optional<TerrainLayer3D> terrainLayer;
+    Vec3 emissive{};
+    std::string emissiveTexture;
+    bool overrideEmissive = false;
+    bool specularAntialiasing = false;
+    float triplanarScale = 0.f;
 };
 
 struct MaterialTextures3D {
@@ -61,6 +66,7 @@ struct MaterialTextures3D {
     bool unlitSprite = false;
     GpuTexture* metallic = nullptr;
     GpuTexture* occlusion = nullptr;
+    GpuTexture* emissive = nullptr;
 };
 
 struct PointLight {
@@ -68,6 +74,7 @@ struct PointLight {
     Vec3 color{1.0f, 1.0f, 1.0f};
     float intensity = 1.0f;
     float radius = 10.0f;
+    bool castsShadow = false;
 };
 
 class LUX_API PerspectiveCamera {
@@ -139,9 +146,17 @@ private:
     Vec3 minimum_, maximum_;
 };
 
+struct LocalFogVolume {
+    Vec3 center;
+    Vec3 radii{1, 1, 1};
+    float peakExtinction = 0;
+    Vec3 scatteringAlbedo{1, 1, 1};
+};
+
 struct CoastalWaterFrame {
     float timeSeconds = 0;
     float breakerHeight = 0;
+    float shoreRunup = 0;
 };
 
 class LUX_API Renderer3D {
@@ -176,11 +191,16 @@ public:
                         std::optional<CoastalWaterFrame> coastalWater);
         void EndScene();
         void AbortScene();
+        bool DrawFogVolume(const LocalFogVolume& volume);
 
         void DrawMesh(const Mat4& transform, const Material3D& material);
         void DrawMesh(const Mesh3D& mesh, const Mat4& transform, const Material3D& material);
         void DrawMesh(const Mesh3D& mesh, const Mat4& transform, const Material3D& material,
                       GpuTexture* texture);
+        void DrawMeshInstance(const Mesh3D& mesh, const Mat4& transform, const Material3D& material,
+                              uint64 instance);
+        void DrawMeshInstance(const Mesh3D& mesh, const Mat4& transform, const Material3D& material,
+                              uint64 instance, const MaterialTextures3D& textures);
         void DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& transform,
                                   const Material3D& material, const MaterialTextures3D& textures);
         bool DrawMeshAsset(const std::string& path, const Mat4& transform,
@@ -195,6 +215,7 @@ public:
         Statistics GetStats() const;
         const std::string& GetLastAssetError() const;
         bool IsEnvironmentReady() const;
+        bool IsWaterReflectionReady() const;
         double GetEnvironmentPreparationMs() const;
         bool GetMeshBounds(const std::string& path, Vec3& minimum, Vec3& maximum) const;
 
@@ -206,6 +227,11 @@ public:
                                uint64 poseRevision, const Ref<const ModelPose>& poseOwner,
                                const Ref<ModelAsset>* gltfModel = nullptr,
                                const std::string& gltfError = {});
+        void SubmitMesh(const Mesh3D& mesh, const Mat4& transform, const Material3D& material,
+                        uint64 instance, bool deforming, GpuTexture* emissive = nullptr);
+        void SubmitMeshWithTextures(const Mesh3D& mesh, const Mat4& transform,
+                                    const Material3D& material, const MaterialTextures3D& textures,
+                                    uint64 instance, bool deforming);
         enum class TextureChannel { Red, Green, Blue };
         Ref<GpuTexture> ResolveTexture(const std::string& path, TextureSampling sampling,
                                        TextureColorSpace colorSpace, float alphaMaskCutoff = 0,
@@ -241,11 +267,14 @@ public:
                            float exposure, std::span<const PointLight> pointLights,
                            std::optional<CoastalWaterFrame> coastalWater);
     static void EndScene();
+    static bool DrawFogVolume(const LocalFogVolume& volume);
 
     static void DrawMesh(const Mat4& transform, const Material3D& material);
     static void DrawMesh(const Mesh3D& mesh, const Mat4& transform, const Material3D& material);
     static void DrawMesh(const Mesh3D& mesh, const Mat4& transform, const Material3D& material,
                          GpuTexture* texture);
+    static void DrawMeshInstance(const Mesh3D& mesh, const Mat4& transform,
+                                 const Material3D& material, uint64 instance);
     static bool DrawMeshAsset(const std::string& path, const Mat4& transform,
                               const Material3D& material, int32 modelSubmesh = -1, int32 clip = -1,
                               double time = 0.0, uint64 instance = 0,
@@ -253,10 +282,12 @@ public:
                               const Ref<const ModelPose>& poseOwner = {});
     static bool DrawGltfSubmesh(const std::string& path, const Mat4& transform,
                                 const Material3D& material, int32 modelSubmesh,
-                                const Ref<ModelAsset>& model, const std::string& loadError);
+                                const Ref<ModelAsset>& model, const std::string& loadError,
+                                uint64 instance = 0);
     static void DrawGltfAsset(const std::string& path, const Mat4& transform,
                               const Material3D& material, int32 modelSubmesh,
-                              const Ref<ModelAsset>& model, const std::string& loadError);
+                              const Ref<ModelAsset>& model, const std::string& loadError,
+                              uint64 instance = 0);
     static void DrawMesh(std::span<const Vec3> positions, std::span<const uint32> indices,
                          const Mat4& transform, const Material3D& material);
     static void DrawCube(const Vec3& position, const Vec3& scale, const Material3D& material);

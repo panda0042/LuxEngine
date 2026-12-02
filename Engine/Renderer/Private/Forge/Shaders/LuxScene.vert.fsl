@@ -7,6 +7,9 @@ STRUCT(VSInput)
     DATA(float4, color, COLOR);
     DATA(float2, uv, TEXCOORD0);
     DATA(float3, normal, NORMAL);
+#ifdef LUX_MOTION_VECTORS
+    DATA(float3, previousPosition, TEXCOORD1);
+#endif
 };
 
 STRUCT(MeshOutput)
@@ -17,7 +20,17 @@ STRUCT(MeshOutput)
     DATA(float3, world, TEXCOORD1);
     DATA(float3, normal, TEXCOORD2);
     DATA(float4, options, TEXCOORD3);
+#ifdef LUX_MOTION_VECTORS
+    DATA(float4, previousClip, TEXCOORD4);
+#endif
+    DATA(float3, objectPosition, TEXCOORD5);
 };
+
+CoastalBreakerSample SampleSceneBreaker(float2 xz, float time, float height, bool spilling) {
+    if (spilling)
+        return EvaluateCoastalSpillingBreakerSample(xz.x, xz.y, time, height, false);
+    return EvaluateCoastalBreaker(xz.x, xz.y, time, height);
+}
 
 // HDR scene meshes: same as LuxMesh.vert.fsl (port of Shaders/Basic.vert.hlsl).
 ROOT_SIGNATURE(DefaultRootSignature)
@@ -30,6 +43,7 @@ MeshOutput VS_MAIN(VSInput In)
     if (gDraw.water.w > 1.0f)
         Out.color.a = In.color.a;
     Out.uv = In.uv;
+    Out.objectPosition = In.position;
     Out.options = gDraw.colorOptions;
     const float3x3 m = float3x3(gDraw.model[0].xyz, gDraw.model[1].xyz, gDraw.model[2].xyz);
     const float3x3 cofactors = float3x3(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
@@ -40,28 +54,52 @@ MeshOutput VS_MAIN(VSInput In)
         const float2 xz = world.xz + gDraw.coastalBreaker.xy;
         const float height = gDraw.coastalBreaker.z;
         const float time = gDraw.coastalBreaker.w;
-        const CoastalBreakerSample breaker = EvaluateCoastalBreaker(xz.x, xz.y, time, height);
-        Out.color.a = min(Out.color.a, 1.0f - saturate(breaker.foam));
-        if (breaker.height > 0.0001f || abs(breaker.horizontal) > 0.0001f) {
-            const float delta = 0.08f;
-            const float span = delta * 2.0f;
-            const CoastalBreakerSample west = EvaluateCoastalBreaker(xz.x - delta, xz.y, time, height);
-            const CoastalBreakerSample east = EvaluateCoastalBreaker(xz.x + delta, xz.y, time, height);
-            const CoastalBreakerSample north = EvaluateCoastalBreaker(xz.x, xz.y - delta, time, height);
-            const CoastalBreakerSample south = EvaluateCoastalBreaker(xz.x, xz.y + delta, time, height);
-            const float baseSlope = span / max(Out.normal.y, 0.12f);
-            const float3 across = float3(span + east.horizontal - west.horizontal,
-                                         east.height - west.height - Out.normal.x * baseSlope, 0);
-            const float3 along = float3(south.horizontal - north.horizontal,
-                                        south.height - north.height - Out.normal.z * baseSlope, span);
-            world.xy += float2(breaker.horizontal, breaker.height);
-            Out.options.w = breaker.height;
-            const float3 normal = cross(along, across);
-            if (dot(normal, normal) > 1e-10f)
-                Out.normal = normalize(normal);
+        const bool spilling = gScene.coastalShore.x > 0.0f;
+        if (spilling)
+            Out.options.xy = float2(0.0f, 0.0f);
+        if (xz.x > -14.0f && xz.x < 16.0f && abs(xz.y) < 31.0f) {
+            CoastalSpillingProfile profile;
+            CoastalBreakerSample breaker;
+            if (spilling) {
+                profile = SpillingProfileAt(xz.y, time);
+                breaker = EvaluateCoastalSpillingProfile(xz.x, height, profile, false);
+                Out.options.xy = float2(breaker.capFoam, breaker.apronFoam);
+            } else {
+                breaker = EvaluateCoastalBreaker(xz.x, xz.y, time, height);
+                Out.color.a = min(Out.color.a, 1.0f - saturate(breaker.foam));
+            }
+            if (breaker.height > 0.0001f || abs(breaker.horizontal) > 0.0001f) {
+                const float delta = 0.08f;
+                const float span = delta * 2.0f;
+                CoastalBreakerSample west, east;
+                if (spilling) {
+                    west = EvaluateCoastalSpillingProfile(xz.x - delta, height, profile, false);
+                    east = EvaluateCoastalSpillingProfile(xz.x + delta, height, profile, false);
+                } else {
+                    west = EvaluateCoastalBreaker(xz.x - delta, xz.y, time, height);
+                    east = EvaluateCoastalBreaker(xz.x + delta, xz.y, time, height);
+                }
+                const CoastalBreakerSample north =
+                    SampleSceneBreaker(xz - float2(0.0f, delta), time, height, spilling);
+                const CoastalBreakerSample south =
+                    SampleSceneBreaker(xz + float2(0.0f, delta), time, height, spilling);
+                const float baseSlope = span / max(Out.normal.y, 0.12f);
+                const float3 across = float3(span + east.horizontal - west.horizontal,
+                                             east.height - west.height - Out.normal.x * baseSlope, 0);
+                const float3 along = float3(south.horizontal - north.horizontal,
+                                            south.height - north.height - Out.normal.z * baseSlope, span);
+                world.xy += float2(breaker.horizontal, breaker.height);
+                Out.options.w = breaker.height;
+                const float3 normal = cross(along, across);
+                if (dot(normal, normal) > 1e-10f)
+                    Out.normal = normalize(normal);
+            }
         }
     }
     Out.world = world.xyz;
     Out.position = mul(gDraw.viewProjection, world);
+#ifdef LUX_MOTION_VECTORS
+    Out.previousClip = mul(gDraw.previousViewProjectionModel, float4(In.previousPosition, 1.0f));
+#endif
     RETURN(Out);
 }

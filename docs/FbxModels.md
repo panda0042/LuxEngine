@@ -10,6 +10,8 @@ FBX 파서는 ufbx 0.23.1을 사용한다. 공식 태그의 커밋 `26a482ae6687
 
 `ModelAsset::Evaluate()`는 클립 시작점을 기준으로 한 초 단위 시각을 받는다. 노드 변환·스키닝·모프를 CPU에서 평가하고 노드 로컬 정점을 돌려준다. ufbx의 씬 평가 경로로 FBX 회전 순서·피벗·레이어를 처리한다. 결과를 재질별 메시로 제출하고, 동일한 토폴로지의 애니메이션 정점은 기존 GPU 버퍼를 갱신한다. 인스턴스마다 메시 캐시를 구분해 서로 다른 재생 시각이 덮어쓰이지 않는다.
 
+재질 슬롯이 있는 FBX 하위 메시는 발광 색과 강도(`EmissiveColor`, `EmissiveFactor`)를 곱한 선형 HDR 값을 사용한다. 발광 맵은 내장 이미지나 FBX 폴더에 있는 파일에서 읽는다. 에디터의 계층 가져오기는 발광 값과 프로젝트 내 이미지 경로를 씬에 저장한다.
+
 | 데이터 | 처리 |
 | --- | --- |
 | ASCII·바이너리 FBX | 고정한 ufbx 파서로 읽는다. |
@@ -30,6 +32,8 @@ FBX 파서는 ufbx 0.23.1을 사용한다. 공식 태그의 커밋 `26a482ae6687
 ## 정적 glTF와 GLB
 
 `ModelAsset::Load()`는 파일 확장자에 따라 구조화 FBX 또는 정적 glTF 2.0 모델을 읽는다. 정적 glTF 모델에는 노드 계층과 변환, 삼각형 하위 메시, 기본 PBR 재질과 텍스처를 보존한다. 외부 이미지 경로는 모델 폴더 아래에서 해석하며 GLB의 내장 PNG·JPEG도 사용할 수 있다. [Khronos glTF 2.0 명세](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+
+glTF의 `emissiveFactor`, `emissiveTexture`와 `KHR_materials_emissive_strength`는 불을 끈 장면에서도 표시되는 발광 재질로 가져온다. 블룸 임계값은 씬 설정에서 조절한다.
 
 `MeshRendererComponent::meshPath`에 `.gltf` 또는 `.glb`를 설정하면 씬에서 모델 전체를 그린다. `modelSubmesh`를 지정한 경우 선택한 하위 메시를 엔티티 Transform으로 그린다. `LuxPlayer`의 카메라 자동 맞춤은 동일한 노드 변환을 사용한다. glTF 애니메이션, 스킨, 모프는 후속 범위다.
 

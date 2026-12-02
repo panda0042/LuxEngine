@@ -631,10 +631,11 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
                 continue;
             const auto world = scene.GetWorldMatrix(entity.GetId());
             if (const auto* mesh = entity.TryGetComponent<LuxEngine::MeshRendererComponent>()) {
+                const auto instance = scene.GetRenderInstanceId(entity.GetId());
                 auto material = mesh->material;
                 for (auto* resource : {&material.baseColorTexture, &material.normalTexture,
                                        &material.metallicTexture, &material.roughnessTexture,
-                                       &material.occlusionTexture})
+                                       &material.occlusionTexture, &material.emissiveTexture})
                     if (!resource->empty())
                         *resource = scene.ResolveAssetPath(*resource);
                 if (meshPreview_ && meshPreview_->entity == entity.GetId()) {
@@ -649,9 +650,11 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
                         s.previewRevision = meshPreview_->revision;
                         s.previewTopology = meshPreview_->topology;
                     }
-                    LuxEngine::Renderer3D::DrawMesh(s.previewMesh, world, material);
+                    LuxEngine::Renderer3D::DrawMeshInstance(s.previewMesh, world, material,
+                                                            instance);
                 } else if (mesh->meshPath.empty())
-                    LuxEngine::Renderer3D::DrawMesh(world, material);
+                    LuxEngine::Renderer3D::DrawMeshAsset({}, world, material, -1, -1, 0.0,
+                                                         instance);
                 else {
                     const auto path = scene.ResolveAssetPath(mesh->meshPath);
                     if (LuxEngine::ModelAsset::IsGltfPath(path)) {
@@ -659,15 +662,15 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
                         auto& [model, error] = entry->second;
                         if (inserted)
                             model = LuxEngine::ModelAsset::Load(path, error);
-                        LuxEngine::Renderer3D::DrawGltfAsset(path, world, material,
-                                                             mesh->modelSubmesh, model, error);
+                        LuxEngine::Renderer3D::DrawGltfAsset(
+                            path, world, material, mesh->modelSubmesh, model, error, instance);
                         continue;
                     }
                     const auto* animation =
                         entity.TryGetComponent<LuxEngine::ModelAnimationComponent>();
                     LuxEngine::Renderer3D::DrawMeshAsset(
                         path, world, material, mesh->modelSubmesh, animation ? animation->clip : -1,
-                        animation ? animation->time : 0.0, entity.GetId(),
+                        animation ? animation->time : 0.0, instance,
                         animation ? animation->mixedPose.get() : nullptr,
                         animation ? animation->poseRevision : 0,
                         animation ? animation->mixedPose : nullptr);

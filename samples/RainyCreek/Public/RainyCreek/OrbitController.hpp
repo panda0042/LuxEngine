@@ -11,11 +11,14 @@ struct OrbitState {
     LuxEngine::Vec3 target;
 };
 
+OrbitState BlendOrbit(const OrbitState& from, const OrbitState& to, double progress);
+
 class OrbitController {
 public:
     OrbitController();
 
     void Reset();
+    void SetState(OrbitState state);
     void Drag(float dx, float dy);
     void Zoom(float wheel);
     void Pan(float dx, float dy);

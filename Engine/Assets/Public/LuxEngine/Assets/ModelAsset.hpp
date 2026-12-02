@@ -68,6 +68,8 @@ struct ModelTexture {
 
 enum class ModelAlphaMode { Opaque, Mask, Blend };
 
+inline constexpr double MaxEmissiveRadiance = 65504;
+
 struct ModelMaterial {
     std::string name{};
     Vec4 baseColor = {1.0f, 1.0f, 1.0f, 1.0f};

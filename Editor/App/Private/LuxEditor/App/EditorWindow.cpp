@@ -963,12 +963,19 @@ void EditorWindow::RefreshInspector() {
                                          material.alphaMode == LuxEngine::MaterialAlphaMode::Mask);
         materialDoubleSided_->setChecked(material.doubleSided);
         materialDoubleSided_->setEnabled(mesh);
-        const std::array<std::string, 4> paths{material.normalTexture, material.metallicTexture,
-                                               material.roughnessTexture,
-                                               material.occlusionTexture};
+        materialSpecularAntialiasing_->setChecked(material.specularAntialiasing);
+        materialSpecularAntialiasing_->setEnabled(mesh);
+        const std::array<std::string, 5> paths{material.normalTexture, material.metallicTexture,
+                                               material.roughnessTexture, material.occlusionTexture,
+                                               material.emissiveTexture};
         for (size_t i = 0; i < paths.size(); ++i) {
             materialMapPaths_[i]->setText(Q(paths[i]));
             materialMapPaths_[i]->setEnabled(mesh);
+        }
+        const std::array emission{material.emissive.x, material.emissive.y, material.emissive.z};
+        for (size_t i = 0; i < emission.size(); ++i) {
+            materialEmissive_[i]->setValue(emission[i]);
+            materialEmissive_[i]->setEnabled(mesh);
         }
         materialNormalScale_->setValue(material.normalScale);
         materialNormalScale_->setEnabled(mesh);
@@ -1253,6 +1260,8 @@ void EditorWindow::OnMeshChanged(const LuxUI::Widget* field) {
                 material.alphaCutoff = static_cast<float>(materialAlphaCutoff_->value());
             else if (field == materialDoubleSided_)
                 material.doubleSided = materialDoubleSided_->isChecked();
+            else if (field == materialSpecularAntialiasing_)
+                material.specularAntialiasing = materialSpecularAntialiasing_->isChecked();
             else if (field == materialNormalScale_)
                 material.normalScale = static_cast<float>(materialNormalScale_->value());
             else if (field == materialOcclusionStrength_)
@@ -1265,9 +1274,17 @@ void EditorWindow::OnMeshChanged(const LuxUI::Widget* field) {
                     materialAddressMode_->currentIndex());
             else if (field == materialAnisotropic_)
                 material.textureSampling.anisotropic = materialAnisotropic_->isChecked();
-            const std::array<std::string*, 4> paths{
+            const std::array emission{&material.emissive.x, &material.emissive.y,
+                                      &material.emissive.z};
+            for (size_t i = 0; i < emission.size(); ++i) {
+                if (field == materialEmissive_[i]) {
+                    *emission[i] = materialEmissive_[i]->value();
+                    material.overrideEmissive = true;
+                }
+            }
+            const std::array<std::string*, 5> paths{
                 &material.normalTexture, &material.metallicTexture, &material.roughnessTexture,
-                &material.occlusionTexture};
+                &material.occlusionTexture, &material.emissiveTexture};
             for (size_t i = 0; i < paths.size(); ++i) {
                 if (field != materialMapPaths_[i])
                     continue;
@@ -1512,7 +1529,8 @@ void EditorWindow::CopyEntity() {
                 for (auto* resource :
                      {&mesh->meshPath, &mesh->material.baseColorTexture,
                       &mesh->material.normalTexture, &mesh->material.metallicTexture,
-                      &mesh->material.roughnessTexture, &mesh->material.occlusionTexture})
+                      &mesh->material.roughnessTexture, &mesh->material.occlusionTexture,
+                      &mesh->material.emissiveTexture})
                     if (!resource->empty())
                         *resource = document_.GetScene().ResolveAssetPath(*resource);
         for (auto entity : subtree.GetEntities()) {
@@ -1575,16 +1593,22 @@ void EditorWindow::CopyEntity() {
         options.insert(LUX_UI_TEXT("alphaMode"), static_cast<int>(m.alphaMode));
         options.insert(LUX_UI_TEXT("alphaCutoff"), m.alphaCutoff);
         options.insert(LUX_UI_TEXT("doubleSided"), m.doubleSided);
+        if (m.specularAntialiasing)
+            options.insert(LUX_UI_TEXT("specularAntialiasing"), true);
         options.insert(LUX_UI_TEXT("normalScale"), m.normalScale);
         options.insert(LUX_UI_TEXT("occlusionStrength"), m.occlusionStrength);
+        if (m.overrideEmissive || m.emissive.Dot(m.emissive) > 0)
+            options.insert(LUX_UI_TEXT("emissive"),
+                           LuxUI::JsonArray{m.emissive.x, m.emissive.y, m.emissive.z});
         options.insert(LUX_UI_TEXT("mipmaps"), m.textureSampling.mipmaps);
         options.insert(LUX_UI_TEXT("addressMode"), static_cast<int>(m.textureSampling.addressMode));
         options.insert(LUX_UI_TEXT("anisotropic"), m.textureSampling.anisotropic);
-        const std::array<std::pair<const char*, const std::string*>, 4> maps{
+        const std::array<std::pair<const char*, const std::string*>, 5> maps{
             {{"normalTexture", &m.normalTexture},
              {"metallicTexture", &m.metallicTexture},
              {"roughnessTexture", &m.roughnessTexture},
-             {"occlusionTexture", &m.occlusionTexture}}};
+             {"occlusionTexture", &m.occlusionTexture},
+             {"emissiveTexture", &m.emissiveTexture}}};
         for (const auto& [name, path] : maps)
             options.insert(LuxUI::String::fromLatin1(name),
                            path->empty() ? LuxUI::String{}
@@ -1965,6 +1989,8 @@ bool ValidateClipboardJson(const LuxUI::JsonObject& object, ValidatedClipboardEn
                 mode.toDouble() != mode.toInt() || !address.isDouble() || address.toDouble() < 0 ||
                 address.toDouble() > 1 || address.toDouble() != address.toInt() ||
                 !options.value(LUX_UI_TEXT("doubleSided")).isBool() ||
+                (options.contains(LUX_UI_TEXT("specularAntialiasing")) &&
+                 !options.value(LUX_UI_TEXT("specularAntialiasing")).isBool()) ||
                 !options.value(LUX_UI_TEXT("mipmaps")).isBool() ||
                 !options.value(LUX_UI_TEXT("anisotropic")).isBool() ||
                 !ParseFiniteNumber(options.value(LUX_UI_TEXT("alphaCutoff")),
@@ -1978,18 +2004,32 @@ bool ValidateClipboardJson(const LuxUI::JsonObject& object, ValidatedClipboardEn
             }
             comp.material.alphaMode = static_cast<LuxEngine::MaterialAlphaMode>(mode.toInt());
             comp.material.doubleSided = options.value(LUX_UI_TEXT("doubleSided")).toBool();
+            comp.material.specularAntialiasing =
+                options.value(LUX_UI_TEXT("specularAntialiasing")).toBool();
             comp.material.textureSampling.mipmaps = options.value(LUX_UI_TEXT("mipmaps")).toBool();
             comp.material.textureSampling.addressMode =
                 static_cast<LuxEngine::TextureAddressMode>(address.toInt());
             comp.material.textureSampling.anisotropic =
                 options.value(LUX_UI_TEXT("anisotropic")).toBool();
-            const std::array<std::pair<const char*, std::string*>, 4> maps{
+            if (options.contains(LUX_UI_TEXT("emissive"))) {
+                if (!ParseVec3(options.value(LUX_UI_TEXT("emissive")), comp.material.emissive, 0,
+                               LuxEngine::MaxEmissiveRadiance)) {
+                    errorMsg = LUX_UI_TEXT("발광 RGB 값의 형식 또는 범위가 올바르지 않습니다.");
+                    return false;
+                }
+                comp.material.overrideEmissive = true;
+            }
+            const std::array<std::pair<const char*, std::string*>, 5> maps{
                 {{"normalTexture", &comp.material.normalTexture},
                  {"metallicTexture", &comp.material.metallicTexture},
                  {"roughnessTexture", &comp.material.roughnessTexture},
-                 {"occlusionTexture", &comp.material.occlusionTexture}}};
+                 {"occlusionTexture", &comp.material.occlusionTexture},
+                 {"emissiveTexture", &comp.material.emissiveTexture}}};
             for (const auto& [name, path] : maps) {
-                const auto value = options.value(LuxUI::String::fromLatin1(name));
+                const auto key = LuxUI::String::fromLatin1(name);
+                if (path == &comp.material.emissiveTexture && !options.contains(key))
+                    continue;
+                const auto value = options.value(key);
                 if (!value.isString()) {
                     errorMsg = LUX_UI_TEXT("재질 텍스처 경로가 문자열이 아닙니다.");
                     return false;

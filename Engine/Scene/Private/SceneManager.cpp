@@ -197,6 +197,17 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
             newRender.screenSpaceAntialiasing);
     inherit(render.temporalAntialiasing, oldRender.temporalAntialiasing,
             newRender.temporalAntialiasing);
+    inherit(render.bloom.enabled, oldRender.bloom.enabled, newRender.bloom.enabled);
+    inherit(render.bloom.intensity, oldRender.bloom.intensity, newRender.bloom.intensity);
+    inherit(render.bloom.threshold, oldRender.bloom.threshold, newRender.bloom.threshold);
+    inherit(render.bloom.multiscale, oldRender.bloom.multiscale, newRender.bloom.multiscale);
+    auto& grading = render.colorGrading;
+    const auto& oldGrading = oldRender.colorGrading;
+    const auto& newGrading = newRender.colorGrading;
+    inherit(grading.saturation, oldGrading.saturation, newGrading.saturation);
+    inherit(grading.contrast, oldGrading.contrast, newGrading.contrast);
+    inherit(grading.temperature, oldGrading.temperature, newGrading.temperature);
+    inherit(grading.vignette, oldGrading.vignette, newGrading.vignette);
     inherit(render.shadows, oldRender.shadows, newRender.shadows);
     inherit(render.virtualShadows, oldRender.virtualShadows, newRender.virtualShadows);
     inherit(render.shadowResolution, oldRender.shadowResolution, newRender.shadowResolution);
@@ -216,6 +227,8 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
     inherit(rays.restirDirect, oldRays.restirDirect, newRays.restirDirect);
     inherit(rays.restirIndirect, oldRays.restirIndirect, newRays.restirIndirect);
     inherit(rays.waterReflections, oldRays.waterReflections, newRays.waterReflections);
+    inherit(rays.inheritWaterReflections, oldRays.inheritWaterReflections,
+            newRays.inheritWaterReflections);
     auto& water = render.waterReflection;
     inherit(water.environmentPath, oldRender.waterReflection.environmentPath,
             newRender.waterReflection.environmentPath);
@@ -223,6 +236,8 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
     inherit(water.intensity, oldRender.waterReflection.intensity,
             newRender.waterReflection.intensity);
     inherit(water.faceSize, oldRender.waterReflection.faceSize, newRender.waterReflection.faceSize);
+    inherit(water.temporalAntialiasing, oldRender.waterReflection.temporalAntialiasing,
+            newRender.waterReflection.temporalAntialiasing);
     inherit(render.radianceCascades.strength, oldRender.radianceCascades.strength,
             newRender.radianceCascades.strength);
     inherit(render.radianceCascades.spacing, oldRender.radianceCascades.spacing,
@@ -311,9 +326,10 @@ void RewriteEntityPaths(Entity entity, const fs::path& owner, const fs::path* de
     if (auto* animation = entity.TryGetComponent<ModelAnimationComponent>())
         rebaseAnimationAsset(animation->modelPath);
     if (auto* mesh = entity.TryGetComponent<MeshRendererComponent>())
-        for (auto* resource : {&mesh->meshPath, &mesh->material.baseColorTexture,
-                               &mesh->material.normalTexture, &mesh->material.metallicTexture,
-                               &mesh->material.roughnessTexture, &mesh->material.occlusionTexture})
+        for (auto* resource :
+             {&mesh->meshPath, &mesh->material.baseColorTexture, &mesh->material.normalTexture,
+              &mesh->material.metallicTexture, &mesh->material.roughnessTexture,
+              &mesh->material.occlusionTexture, &mesh->material.emissiveTexture})
             rebaseAnimationAsset(*resource);
     auto* reference = entity.TryGetComponent<SceneReferenceComponent>();
     if (!reference)
