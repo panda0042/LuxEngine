@@ -389,6 +389,7 @@ private:
     std::array<LuxUI::DoubleSpinBox*, 3> emissive_{};
     LuxUI::CheckBox* overrideEmissive_ = nullptr;
     LuxUI::DoubleSpinBox* materialParallaxDepth_ = nullptr;
+    LuxUI::CheckBox* materialSpecularAntialiasing_ = nullptr;
     LuxUI::DoubleSpinBox* materialNormalScale_ = nullptr;
     LuxUI::DoubleSpinBox* materialOcclusionStrength_ = nullptr;
     LuxUI::CheckBox* materialMipmaps_ = nullptr;

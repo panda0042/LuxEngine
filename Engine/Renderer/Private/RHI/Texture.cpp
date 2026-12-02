@@ -49,14 +49,10 @@ bool GpuTexture::Initialize(GpuDevice* device, uint32 width, uint32 height, cons
         return false;
     const auto layout = Rhi::GetTextureLayout(width, height, sampling.mipmaps);
     const bool variance = sampling.mipSemantic == TextureMipSemantic::NormalVariance;
-    const bool roughness = sampling.mipSemantic == TextureMipSemantic::PerceptualRoughness;
-    if ((sampling.mipSemantic != TextureMipSemantic::Default && !variance && !roughness) ||
-        (variance && !sampling.normalMap) || (roughness && sampling.normalMap) ||
-        ((variance || roughness) &&
-         (colorSpace != TextureColorSpace::Linear || alphaMaskCutoff != 0)) ||
+    if (!Rhi::ValidMipSemantic(sampling.mipSemantic, sampling.normalMap, colorSpace,
+                               alphaMaskCutoff) ||
         !layout.mipCount || (filter != TextureFilter::Linear && filter != TextureFilter::Nearest) ||
         (colorSpace != TextureColorSpace::Linear && colorSpace != TextureColorSpace::Srgb) ||
-        (sampling.normalMap && (colorSpace == TextureColorSpace::Srgb || alphaMaskCutoff != 0)) ||
         !std::isfinite(alphaMaskCutoff) || alphaMaskCutoff < 0 || alphaMaskCutoff > 1 ||
         (sampling.addressMode != TextureAddressMode::Clamp &&
          sampling.addressMode != TextureAddressMode::Repeat))

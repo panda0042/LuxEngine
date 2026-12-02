@@ -33,6 +33,9 @@ DECL_BUFFER(Persistent, Buffer(float4), gRestirLighting)
 DECL_BUFFER(Persistent, Buffer(float4), gCascadeIrradiance)
 DECL_TEXTURE(Persistent, Tex2D(float4), gWaterPreviousReflection)
 DECL_TEXTURE(Persistent, Tex2D(float4), gWaterPreviousGuide)
+#if defined(DIRECT3D12)
+DECL_ARRAY_TEXTURES(Persistent, Tex2D(float4), gRayMaterialTextures, LUX_RAY_MATERIAL_TEXTURE_COUNT)
+#endif
 #endif
 END_SRT_SET(Persistent)
 BEGIN_SRT_SET(PerFrame)

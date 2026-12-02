@@ -63,18 +63,15 @@ float FogNoise(float3 position) {
     return result;
 }
 
-float MediumExtinction(float3 position) {
-    const float altitude = max(gFog.options.z + position.y, 0.0f);
-    float density = gFog.colorDensity.w * exp(-altitude * gFog.options.y);
-    for (uint i=0u; i<uint(gFog.media.w); ++i) {
-        const float4 sphere = gFog.local[i];
-        const float3 offset = (position - sphere.xyz) / sphere.w;
-        const float radial = saturate(1.0f - dot(offset, offset));
-        density += radial * radial * gFog.localDensity[i];
-    }
-    if (gFog.media.x > 0.0f)
-        density *= lerp(1.0f, 2.0f * FogNoise(position), gFog.media.x);
-    return density;
+float MeanHeightDensity(float h0, float h1, float falloff) {
+    const float low = min(h0, h1), high = max(h0, h1);
+    if (high <= 0.0f || falloff <= 0.0f)
+        return 1.0f;
+    const float lower = max(0.0f, low);
+    const float u = (high - lower) * falloff;
+    const float mean = u < 0.01f ? 1.0f - u * (0.5f - u / 6.0f) : (1.0f - exp(-u)) / u;
+    const float above = exp(-lower * falloff) * mean;
+    return low < 0.0f ? lerp(1.0f, above, high / (high - low)) : above;
 }
 
 float3 FogPointLights(float3 position, float3 viewRay, float g) {
@@ -138,14 +135,59 @@ void CS_MAIN(SV_DispatchThreadID(uint3) threadId)
     const float zScale = FogDepthScale(gFog.options.x);
     const float zStep = log2(1.0f + gFog.options.x / zScale) / float(LUX_FOG_SLICES);
 
+    float4 chords[8];
+    uint volumeIndices[8];
+    uint chordCount = 0u;
+    for (uint i = 0u; i < min(uint(gFog.media.w), 8u); ++i) {
+        const float4 volume = gFog.local[i];
+        const float3 inverseRadii = gFog.localInverseRadii[i].xyz;
+        const float3 direction = ray * inverseRadii;
+        const float3 center = volume.xyz * inverseRadii;
+        const float a = max(dot(direction, direction), 1e-24f);
+        const float closest = dot(center, direction) / a;
+        const float3 offset = center - direction * closest;
+        const float peak = 1.0f - dot(offset, offset);
+        if (peak > 0.0f) {
+            const float halfChord = sqrt(peak / a);
+            if (closest + halfChord > 0.0f && closest - halfChord < gFog.options.x) {
+                volumeIndices[chordCount] = i;
+                chords[chordCount++] = float4(closest, halfChord, 1.0f / halfChord,
+                                              peak * rayLength * volume.w);
+            }
+        }
+    }
+
     float previous = 0.0f;
     float transmittance = 1.0f;
     float3 scatter = float3(0.0f, 0.0f, 0.0f);
     for (uint slice = 0u; slice < LUX_FOG_SLICES; ++slice) {
         const float end = zScale * (exp2(zStep * float(slice + 1u)) - 1.0f);
-        const float3 samplePosition = ray * ((previous + end) * 0.5f);
-        const float extinction = MediumExtinction(samplePosition);
-        const float stepT = exp(-extinction * (end - previous) * rayLength);
+        const float midpoint = (previous + end) * 0.5f;
+        const float meanDensity = MeanHeightDensity(gFog.options.z + previous * ray.y,
+                                                    gFog.options.z + end * ray.y, gFog.options.y);
+        float tau = gFog.colorDensity.w * meanDensity * (end - previous) * rayLength;
+        float3 scatteringTau = tau * gFog.colorDensity.rgb;
+        float momentOffset = 0.0f;
+        for (uint j = 0u; j < chordCount; ++j) {
+            const float4 chord = chords[j];
+            const float left = clamp((previous - chord.x) * chord.z, -1.0f, 1.0f);
+            const float right = clamp((end - chord.x) * chord.z, -1.0f, 1.0f);
+            if (right > left) {
+                const float profileMean = 1.0f - (left * left + left * right + right * right) / 3.0f;
+                const float localTau = chord.w * chord.y * (right - left) * profileMean;
+                const float moment = 0.5f * (left + right) * (1.0f - 0.5f * (left * left + right * right));
+                const float meanDepth = chord.x + chord.y * clamp(moment / max(profileMean, 1e-6f), left, right);
+                tau += localTau;
+                scatteringTau += localTau * gFog.localAlbedo[volumeIndices[j]].rgb;
+                momentOffset += (meanDepth - midpoint) * localTau;
+            }
+        }
+        const float3 samplePosition = ray * (midpoint + momentOffset / max(tau, 1e-8f));
+        const float modulation = gFog.media.x > 0.0f
+            ? lerp(1.0f, 2.0f * FogNoise(samplePosition), gFog.media.x) : 1.0f;
+        tau *= modulation;
+        scatteringTau *= modulation;
+        const float stepT = exp(-tau);
         float3 incoming = gFog.ambientRadiance.xyz;
         if (stepT < 1.0f && transmittance > 1e-5f) {
             if (hasSun) {
@@ -159,7 +201,9 @@ void CS_MAIN(SV_DispatchThreadID(uint3) threadId)
             }
             incoming += FogPointLights(samplePosition, ray / rayLength, g);
         }
-        scatter += transmittance * (1.0f - stepT) * gFog.colorDensity.rgb * incoming;
+        const float sourceIntegral = tau < 0.01f ? 1.0f - tau * (0.5f - tau / 6.0f)
+                                                : (1.0f - stepT) / max(tau, 1e-8f);
+        scatter += transmittance * sourceIntegral * scatteringTau * incoming;
         transmittance *= stepT;
         gFogVolume[FogIndex(cell, slice)] = ReprojectFog(float4(scatter, transmittance), ray * end);
         previous = end;

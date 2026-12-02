@@ -36,7 +36,10 @@ float3 GradeColor(float3 display) {
 }
 
 float3 EdgeTap(int2 pixel, int2 upper, float3 fallback) {
-    const float4 sampleColor = LoadTex2D(gPostSource, NO_SAMPLER, clamp(pixel, int2(0, 0), upper), 0);
+    const int2 clipped = clamp(pixel, int2(0, 0), upper);
+    const float4 sampleColor = gPost.diagnostics.z > 0.5f
+        ? SampleLvlTex2D(gPostSource, gSamplerTrilinearClamp, (float2(clipped) + 0.5f) * gPost.dimensions.xy, 0.0f)
+        : LoadTex2D(gPostSource, NO_SAMPLER, clipped, 0);
     return sampleColor.a > 0.0f ? sampleColor.rgb / sampleColor.a : fallback;
 }
 
@@ -49,7 +52,7 @@ float4 PS_MAIN(FullscreenOutput In)
     const float2 sourceUv = DistortedUv(outputUv, r2);
     const int2 upper = int2(round(1.0f / gPost.dimensions.xy)) - 1;
     const int2 pixel = clamp(int2(sourceUv / gPost.dimensions.xy), int2(0, 0), upper);
-    const float4 source = gPost.optics.w != 0.0f
+    const float4 source = gPost.optics.w != 0.0f || gPost.diagnostics.z > 0.5f
         ? SampleLvlTex2D(gPostSource, gSamplerTrilinearClamp, sourceUv, 0.0f)
         : LoadTex2D(gPostSource, NO_SAMPLER, pixel, 0);
     if (gPost.diagnostics.x==1.0f) {

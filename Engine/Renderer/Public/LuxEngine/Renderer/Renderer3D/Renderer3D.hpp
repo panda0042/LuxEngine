@@ -161,6 +161,7 @@ struct PointLight {
     Vec3 color{1.0f, 1.0f, 1.0f};
     float intensity = 1.0f;
     float radius = 10.0f;
+    bool castsShadow = false;
 };
 
 class LUX_API PerspectiveCamera {
@@ -274,6 +275,7 @@ public:
                         float exposure, std::span<const PointLight> pointLights,
                         std::optional<CoastalWaterFrame> coastalWater);
         void EndScene();
+        bool DrawFogVolume(const LocalFogVolume& volume);
         void AbortScene();
 
         void DrawMesh(const Mat4& transform, const Material3D& material);

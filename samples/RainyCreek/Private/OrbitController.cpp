@@ -27,12 +27,29 @@ float TargetCoordinate(double value) {
 
 } // namespace
 
+OrbitState BlendOrbit(const OrbitState& from, const OrbitState& to, double progress) {
+    if (!std::isfinite(progress) || progress <= 0)
+        return from;
+    if (progress >= 1)
+        return to;
+
+    const auto t = static_cast<float>(progress * progress * (3.0 - 2.0 * progress));
+    constexpr float turn = 2 * std::numbers::pi_v<float>;
+    const float yawDelta = std::remainder(to.yaw - from.yaw, turn);
+    return {std::remainder(from.yaw + yawDelta * t, turn), std::lerp(from.pitch, to.pitch, t),
+            std::lerp(from.distance, to.distance, t), from.target + (to.target - from.target) * t};
+}
+
 OrbitController::OrbitController() {
     Reset();
 }
 
 void OrbitController::Reset() {
     state_ = {0.55f, 0.32f, 10.0f, {0.0f, 1.25f, 0.0f}};
+}
+
+void OrbitController::SetState(OrbitState state) {
+    state_ = state;
 }
 
 void OrbitController::Drag(float dx, float dy) {

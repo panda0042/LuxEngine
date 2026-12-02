@@ -37,27 +37,28 @@ def radiance(field, x, y, z):
         twilight = math.exp(5.5 * (alignment - 1.0)) * edge
         return .011 + .088 * edge + .37 * twilight, .018 + .12 * edge + .13 * twilight, .031 + .19 * edge
 
-    horizon = math.exp(-y * 5.8)
-    twilight = math.exp(7.0 * (alignment - 1.0)) * math.exp(-abs(y - .038) * 9.0)
+    horizon = math.exp(-y * 6.4)
+    twilight = math.exp(5.9 * (alignment - 1.0)) * math.exp(-abs(y - .044) * 9.0)
+    afterglow = math.exp(3.0 * (alignment - 1.0)) * math.exp(-abs(y - .105) * 12.0)
     disk = 23.0 * math.exp(min(0.0, alignment - .99978) * 18000.0)
-    red = .026 + .10 * horizon + .78 * twilight + disk
-    green = .052 + .135 * horizon + .27 * twilight + .46 * disk
-    blue = .14 + .14 * horizon + .043 * twilight + .13 * disk
+    red = .022 + .102 * horizon + .96 * twilight + .115 * afterglow + disk
+    green = .051 + .164 * horizon + .34 * twilight + .045 * afterglow + .46 * disk
+    blue = .169 + .187 * horizon + .060 * twilight + .053 * afterglow + .13 * disk
 
-    height = .19 + y
+    height = .24 + y
     sx = (x * 1.05 + z * .49) / height + 7.6
     sz = (z * 1.22 - x * .24) / height - 4.9
     coarse = noise(field, sx, sz)
     shape = .57 * coarse + .27 * noise(field, sx * 2.03 + 9, sz * 2.03 - 5)
     shape += .12 * noise(field, sx * 4.11 - 11, sz * 4.11 + 6)
     shape += .04 * noise(field, sx * 8.19, sz * 8.19)
-    coverage = smooth((shape - .44) / .185) * smooth((y + .013) / .075)
+    coverage = smooth((shape - .49) / .20) * smooth((y + .013) / .09)
     warm = math.exp(3.8 * (alignment - 1.0)) * (.32 + .68 * horizon)
     edge = smooth((shape - .41) / .08) * (1.0 - smooth((shape - .51) / .19))
     silver = (.29 + .67 * edge) * warm
-    cloud_red = .032 + .082 * horizon + .78 * silver
-    cloud_green = .045 + .083 * horizon + .33 * silver
-    cloud_blue = .079 + .088 * horizon + .15 * silver
+    cloud_red = .042 + .091 * horizon + .86 * silver
+    cloud_green = .059 + .103 * horizon + .38 * silver
+    cloud_blue = .119 + .134 * horizon + .205 * silver
     wisp_x, wisp_z = sx * .82 + sz * .28, sz * 2.9 - sx * .44
     wisps = .68 * noise(field, wisp_x + 19, wisp_z - 12)
     wisps += .22 * noise(field, wisp_x * 2.1, wisp_z * 1.8 + 8)

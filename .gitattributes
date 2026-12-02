@@ -13,3 +13,6 @@
 /Engine/Resources/Models/Primitives/KenneyPrototype/** -text -whitespace
 /Engine/ThirdParty/ufbx/** -text -whitespace linguist-vendored
 /Engine/ThirdParty/cgltf/** -text -whitespace linguist-vendored
+/samples/Assets/TropicalCoast/License.txt -whitespace
+/samples/HaerangBootCamp/Assets/LICENSE_*.txt -text -whitespace
+/samples/HaerangBootCamp/Assets/font/OFL_NotoSansCJK.txt -text -whitespace

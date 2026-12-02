@@ -4,4 +4,9 @@ if(LUX_BUILD_TESTS)
     set_tests_properties(SampleLakesideOcean_beach_smoke PROPERTIES TIMEOUT 45 LABELS "gpu;sample"
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:SampleLakesideOcean>"
         ENVIRONMENT "SDL_AUDIO_DRIVER=dummy;LUX_VULKAN_VALIDATION=sync")
+    add_test(NAME SampleLakesideOcean_cinematic_smoke
+        COMMAND SampleLakesideOcean --cinematic --dlss off --smoke-test)
+    set_tests_properties(SampleLakesideOcean_cinematic_smoke PROPERTIES TIMEOUT 90
+        LABELS "gpu;sample" WORKING_DIRECTORY "$<TARGET_FILE_DIR:SampleLakesideOcean>"
+        ENVIRONMENT "SDL_AUDIO_DRIVER=dummy;LUX_VULKAN_VALIDATION=sync")
 endif()

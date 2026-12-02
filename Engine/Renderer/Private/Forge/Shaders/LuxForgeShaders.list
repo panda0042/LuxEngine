@@ -80,6 +80,7 @@
 #frag luxtone.frag
 #include "LuxTone.frag.fsl"
 #end
+
 #frag luxtemporal.frag
 #include "LuxTemporal.frag.fsl"
 #end
@@ -87,6 +88,15 @@
 #frag luxtemporal_composite.frag
 #define LUX_TEMPORAL_COMPOSITE
 #include "LuxTemporal.frag.fsl"
+#end
+
+#frag luxdlssmotion.frag
+#include "LuxDlssMotion.frag.fsl"
+#end
+
+#frag luxdlssmotion_coast.frag
+#define LUX_DLSS_SHORE_RESPONSE
+#include "LuxDlssMotion.frag.fsl"
 #end
 
 #comp luxfog.comp

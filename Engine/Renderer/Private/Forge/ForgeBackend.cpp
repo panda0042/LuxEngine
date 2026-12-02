@@ -170,6 +170,7 @@ bool ForgeBackend::Initialize(Window& window, const GpuDeviceConfig& config) {
     info_.gpuTimestamps = forgeInfo.gpuTimestamps != 0;
     info_.rayTracing = forgeInfo.rayTracing != 0;
     info_.rayTracingCompute = info_.rayTracing && std::string_view(forgeInfo.apiName) == "Vulkan";
+    info_.dlss = forgeInfo.dlss != 0;
     info_.maxVSyncInterval = forgeInfo.maxVSyncInterval;
 
     auto release = CreateRef<std::function<void()>>([this] { ReleaseSurface(); });
@@ -246,6 +247,9 @@ void ForgeBackend::CollectFrameStats(GpuFrameStats& frame) const {
     frame.waterTemporalResolvePasses = stats.waterTemporalResolvePasses;
     frame.waterTemporalHistoryPasses = stats.waterTemporalHistoryPasses;
     frame.temporalResolvePasses = stats.temporalResolvePasses;
+    frame.dlssPasses = stats.dlssPasses;
+    frame.dlssRenderWidth = stats.dlssRenderWidth;
+    frame.dlssRenderHeight = stats.dlssRenderHeight;
     frame.temporalHistoryPasses = stats.temporalHistoryPasses;
     frame.restirPasses = stats.restirPasses;
     frame.temporalRestirPasses = stats.temporalRestirPasses;
@@ -380,7 +384,8 @@ bool ForgeBackend::SetLighting(const GpuLighting& lighting) {
                      p.radius,
                      {static_cast<float>(p.color.x), static_cast<float>(p.color.y),
                       static_cast<float>(p.color.z)},
-                     p.intensity};
+                     p.intensity,
+                     p.castsShadow ? 1u : 0u};
     }
     LuxForgeLighting desc = {};
     desc.direction[0] = lighting.direction.x, desc.direction[1] = lighting.direction.y,
@@ -507,11 +512,12 @@ bool ForgeBackend::CreateBuffer(BufferType type, uint32 sizeBytes, uint64& handl
 
 bool ForgeBackend::CreateOceanBuffer(uint32 resolution, std::span<const float> modes,
                                      float patchLength, float foamThreshold, float foamSoftness,
-                                     uint64& handle) {
+                                     float foamHalfLifeSeconds, uint64& handle) {
     if (!Usable() || modes.size() != static_cast<size_t>(resolution) * resolution * 8)
         return false;
-    const auto id = lib_->api->createOceanBuffer(lib_->device, resolution, modes.data(),
-                                                 patchLength, foamThreshold, foamSoftness);
+    const auto id =
+        lib_->api->createOceanBuffer(lib_->device, resolution, modes.data(), patchLength,
+                                     foamThreshold, foamSoftness, foamHalfLifeSeconds);
     if (!id)
         return ForgeFailure();
     handle = id;
@@ -770,6 +776,7 @@ public:
         LuxForgeScene scene = {};
         CopyMatrix(scene.viewProjection, viewProjection);
         scene.temporalView = temporalView_;
+        scene.dlss = settings.dlss ? (settings.dlssQuality ? 2u : 1u) : 0u;
         scene.waterReflectionTemporal = water.temporalAntialiasing ? temporalView_ : 0;
         scene.shoreRunup = coastalWater ? coastalWater->shoreRunup : 0.f;
         scene.postView = temporalView_;
@@ -960,12 +967,20 @@ public:
                fog.anisotropy});
         Copy4(scene.fogMedia, {fog.densityVariation, fog.multipleScattering, fog.historyWeight,
                                static_cast<float>(fog.volumes.size())});
-        for (size_t i = 0; i < fog.volumes.size() && i < 4; ++i) {
+        for (size_t i = 0; i < fog.volumes.size() && i < 8; ++i) {
             const auto& v = fog.volumes[i];
             Copy4(scene.fogLocal[i], {static_cast<float>(v.center[0] - origin.x),
                                       static_cast<float>(v.center[1] - origin.y),
-                                      static_cast<float>(v.center[2] - origin.z), v.radius});
-            scene.fogLocalDensity[i] = v.density;
+                                      static_cast<float>(v.center[2] - origin.z), v.density});
+            Copy4(scene.fogLocalInverseRadii[i],
+                  {static_cast<float>(1. / (v.radius * v.axisScale.x)),
+                   static_cast<float>(1. / (v.radius * v.axisScale.y)),
+                   static_cast<float>(1. / (v.radius * v.axisScale.z)), 0});
+            const auto albedo =
+                v.albedo.value_or(std::array{fog.color.x, fog.color.y, fog.color.z});
+            Copy4(scene.fogLocalAlbedo[i],
+                  {static_cast<float>(albedo[0]), static_cast<float>(albedo[1]),
+                   static_cast<float>(albedo[2]), 0});
         }
         scene.rayTracedFog = fog.rayTracedShadows;
         scene.virtualShadows = settings.shadows && settings.virtualShadows;

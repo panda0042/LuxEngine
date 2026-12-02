@@ -31,15 +31,12 @@ bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8
                               std::vector<TextureMipLevel>& output, float alphaMaskCutoff,
                               TextureMipSemantic semantic) {
     const bool variance = semantic == TextureMipSemantic::NormalVariance;
+    const bool normalMean = semantic == TextureMipSemantic::NormalMean;
     const bool roughness = semantic == TextureMipSemantic::PerceptualRoughness;
     const auto layout = GetTextureLayout(width, height, true);
     if (!layout.mipCount || (!pixels.empty() && pixels.size() != size_t(width) * height * 4) ||
         (colorSpace != TextureColorSpace::Linear && colorSpace != TextureColorSpace::Srgb) ||
-        (semantic != TextureMipSemantic::Default && !variance && !roughness) ||
-        (variance && !normalMap) || (roughness && normalMap) ||
-        ((variance || roughness) &&
-         (colorSpace != TextureColorSpace::Linear || alphaMaskCutoff != 0)) ||
-        (normalMap && (colorSpace == TextureColorSpace::Srgb || alphaMaskCutoff != 0)) ||
+        !ValidMipSemantic(semantic, normalMap, colorSpace, alphaMaskCutoff) ||
         !std::isfinite(alphaMaskCutoff) || alphaMaskCutoff < 0 || alphaMaskCutoff > 1)
         return false;
     try {
@@ -74,7 +71,7 @@ bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8
                             const float alpha =
                                 fromMask ? float(sourceAlpha >= alphaMaskCutoff) : sourceAlpha;
                             float normalWeight = area;
-                            if (variance) {
+                            if (variance || (normalMean && sourceIsBase)) {
                                 if (sourceIsBase) {
                                     const float x = pixel[0] / 127.5f - 1.f;
                                     const float y = pixel[1] / 127.5f - 1.f;
@@ -108,7 +105,9 @@ bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8
                                   : 0.f;
                     for (unsigned channel = 0; channel < 3; ++channel) {
                         float value = sum[channel] / weight;
-                        if (normalMap)
+                        if (normalMean)
+                            value = value * .5f + .5f;
+                        else if (normalMap)
                             value = length > 1e-8f ? sum[channel] / length * .5f + .5f
                                                    : (channel == 2 ? 1.f : .5f);
                         else if (roughness)

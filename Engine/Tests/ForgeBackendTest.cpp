@@ -3967,6 +3967,356 @@ void WaterComposite() {
           "the opaque color and depth snapshots introduce no GPU validation errors");
 }
 
+void NvidiaDlss() {
+    Session session(256, 192, {}, true);
+    if (!session.ok)
+        return Check(false, "session for NVIDIA DLSS");
+    Renderer3D::Context context(&session.gpu);
+    PerspectiveCamera camera(ToRadians(60), 4.0 / 3.0, .1, 100);
+    camera.SetPosition({0, 0, 0});
+    camera.SetTarget({0, 0, -1});
+    Render3DSettings settings;
+    settings.imageBasedLighting = false;
+    settings.shadows = false;
+    settings.sun.intensity = 0;
+    settings.temporalAntialiasing = true;
+    Material3D material;
+    material.albedoColor = {0, 0, 0, 1};
+    material.emissive = {1, 0, 0};
+    const auto capture = [&](GpuFrameCapture& frame) {
+        return CaptureFrame(session, frame, [&] {
+            if (!session.gpu.Clear(0, 0, 1, 1))
+                return false;
+            context.BeginScene(camera, settings, 1);
+            context.DrawMesh(Mat4::Translate({0, 0, -3}), material);
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        });
+    };
+    const auto validPixels = [](const GpuFrameCapture& frame) {
+        if (frame.rgba.size() < 4)
+            return false;
+        const size_t center = (size_t(frame.height / 2) * frame.width + frame.width / 2) * 4;
+        return frame.rgba[center] > 190 && frame.rgba[center + 2] < 50 && frame.rgba[0] < 20 &&
+               frame.rgba[2] > 235;
+    };
+    const auto stats = [&] { return session.gpu.GetFrameStats(); };
+    GpuFrameCapture frame;
+    settings.dlss = true;
+    if (!session.gpu.GetInfo().dlss) {
+        Check(capture(frame) && validPixels(frame) && stats().dlssPasses == 0 &&
+                  stats().temporalResolvePasses == 1,
+              "unsupported NVIDIA DLSS request falls back to TAA");
+        return;
+    }
+
+    if (!capture(frame) || !validPixels(frame))
+        return Check(false, "NVIDIA DLAA outputs color with transparent scene coverage");
+    auto native = stats();
+    Check(native.dlssPasses == 1 && native.dlssRenderWidth == frame.width &&
+              native.dlssRenderHeight == frame.height && native.temporalHistoryPasses == 0,
+          "native DLAA evaluates once at the display size with reset history");
+    Check(capture(frame) && stats().dlssPasses == 1 && stats().temporalHistoryPasses == 1,
+          "consecutive DLAA frames reuse history with per-frame pass accounting");
+
+    settings.dlssQuality = true;
+    if (!capture(frame) || !validPixels(frame))
+        return Check(false, "DLSS Quality outputs color with transparent scene coverage");
+    const auto quality = stats();
+    Check(quality.dlssPasses == 1 && quality.dlssRenderWidth < frame.width &&
+              quality.dlssRenderHeight < frame.height && quality.temporalHistoryPasses == 0,
+          "DLSS Quality rasterizes below output resolution and resets its history");
+    const auto previousWidth = frame.width;
+    Check(session.window.SetSize(320, 240) && capture(frame) && validPixels(frame) &&
+              frame.width > previousWidth && stats().dlssPasses == 1 &&
+              stats().dlssRenderWidth > quality.dlssRenderWidth &&
+              stats().temporalHistoryPasses == 0,
+          "resizing recreates the DLSS features and preserves display-sized capture");
+
+    const std::array<Vertex3D, 4> shoreVertices{{{{-3, -.4, -2}, {0, 1, 0}, {0, 0}},
+                                                 {{3, -.4, -2}, {0, 1, 0}, {1, 0}},
+                                                 {{3, -.4, -12}, {0, 1, 0}, {1, 1}},
+                                                 {{-3, -.4, -12}, {0, 1, 0}, {0, 1}}}};
+    const std::array<uint32, 6> shoreIndices{0, 1, 2, 0, 2, 3};
+    Mesh3D shore;
+    if (!shore.Upload(&session.gpu, shoreVertices, shoreIndices))
+        return Check(false, "shoreline fixture uploads");
+    const auto water = WaterSurface::MakeMaterial();
+    const auto captureCoast = [&] {
+        return CaptureFrame(session, frame, [&] {
+            if (!session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            context.BeginScene(camera, settings, 1, {}, CoastalWaterFrame{0, 0, 1});
+            context.DrawMesh(shore, Mat4::Translate({0, -.15, 0}), material);
+            context.DrawMesh(shore, Mat4::Identity(), water);
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        });
+    };
+    Check(captureCoast() && captureCoast() && context.GetStats().meshCount == 2 &&
+              stats().dlssPasses == 1 && stats().temporalHistoryPasses == 1,
+          "coastal water keeps DLSS history active with a shoreline response mask");
+    if (session.gpu.GetInfo().rayTracing) {
+        settings.rayTracing.waterReflections = true;
+        settings.waterReflection.temporalAntialiasing = true;
+        Check(captureCoast() && captureCoast() && stats().dlssPasses == 1 &&
+                  stats().waterTemporalResolvePasses == 1 &&
+                  stats().waterTemporalHistoryPasses == 1,
+              "DLSS reads the coastal response from the active water reflection history");
+        settings.rayTracing.waterReflections = false;
+        settings.waterReflection.temporalAntialiasing = false;
+    }
+
+    settings.dlss = settings.dlssQuality = false;
+    Check(capture(frame) && validPixels(frame) && stats().dlssPasses == 0 &&
+              stats().dlssRenderWidth == 0 && stats().dlssRenderHeight == 0 &&
+              stats().temporalResolvePasses == 1 && stats().temporalHistoryPasses == 0,
+          "switching back to TAA has fresh history and clears DLSS statistics");
+    Check(session.gpu.GetCounters().validationErrors == 0, "DLSS resource states are valid");
+}
+
+void RayEmissive() {
+    GpuDeviceConfig config;
+    config.vsync = false;
+    Session session(128, 128, config, true);
+    if (!session.ok)
+        return Check(false, "session for reflected emission");
+
+    constexpr std::array<uint32, 6> indices{0, 1, 2, 0, 2, 3};
+    constexpr Vec3 direction{.555570233, 0, .831469612};
+    constexpr std::array<Vertex3D, 4> receiverVertices{{
+        {{-.5, -.5, 0}, direction, {0, 0}},
+        {{.5, -.5, 0}, direction, {1, 0}},
+        {{.5, .5, 0}, direction, {1, 1}},
+        {{-.5, .5, 0}, direction, {0, 1}},
+    }};
+    constexpr std::array<Vertex3D, 4> emitterVertices{{
+        {{0, -.55, -.55}, {-1, 0, 0}, {0, 0}},
+        {{0, -.55, .55}, {-1, 0, 0}, {1, 0}},
+        {{0, .55, .55}, {-1, 0, 0}, {1, 1}},
+        {{0, .55, -.55}, {-1, 0, 0}, {0, 1}},
+    }};
+    Mesh3D receiver, emitter;
+    if (!receiver.Upload(&session.gpu, receiverVertices, indices) ||
+        !emitter.Upload(&session.gpu, emitterVertices, indices))
+        return Check(false, "reflected emission geometry uploads");
+
+    Renderer3D::Context context(&session.gpu);
+    PerspectiveCamera camera(ToRadians(35), 1, .1, 50);
+    camera.SetPosition({0, 0, 3});
+    camera.SetTarget({0, 0, 0});
+    Render3DSettings settings;
+    settings.imageBasedLighting = settings.shadows = settings.toneMapping = false;
+    settings.sun.intensity = 0;
+    settings.environmentColor = {};
+    settings.rayTracing.maxBounces = 1;
+
+    Material3D mirror, water, black;
+    mirror.alphaMode = water.alphaMode = black.alphaMode = MaterialAlphaMode::Opaque;
+    mirror.albedoColor = {1, 1, 1, 1};
+    mirror.metallic = 1;
+    mirror.roughness = .045f;
+    water.albedoColor = black.albedoColor = {0, 0, 0, 1};
+    water.roughness = .06f;
+    water.water = WaterMaterial3D{{}, 2};
+
+    constexpr Vec3 brightRed{4, 0, 0};
+    const auto capture = [&](GpuFrameCapture& frame, const Material3D& surface, Vec3 emission = {},
+                             GpuTexture* emissionMap = nullptr, bool blocked = false,
+                             std::optional<CoastalWaterFrame> coastal = std::nullopt) {
+        return CaptureFrame(session, frame, [&] {
+            if (!session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            context.BeginScene(camera, settings, 1, {}, coastal);
+            context.DrawMesh(receiver, Mat4::Scale({2, 2, 2}), surface);
+            auto light = black;
+            light.emissive = emission;
+            MaterialTextures3D textures;
+            textures.emissive = emissionMap;
+            context.DrawMeshWithTextures(emitter, Mat4::Translate({2.4, 0, .994}), light, textures);
+            if (blocked)
+                context.DrawMesh(emitter, Mat4::Translate({1.45, 0, .600}), black);
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        });
+    };
+
+    GpuFrameCapture raster, reflected, nonEmitter, blocked, mirrorResult, shortRay, mapped,
+        equivalent;
+    if (!capture(raster, water, brightRed))
+        return Check(false, "raster reflection without ray queries captures");
+    settings.rayTracing.waterReflections = true;
+    if (!capture(reflected, water, brightRed))
+        return Check(false, "water reflection of off-screen emitter captures");
+    const auto rasterPixel = At(raster, .5f, .5f);
+    const auto reflectedPixel = At(reflected, .5f, .5f);
+    const auto stats = session.gpu.GetFrameStats();
+    const auto waterTemporalStatsMatch = [&](uint32 resolves, uint32 history) {
+        const auto frameStats = session.gpu.GetFrameStats();
+        return frameStats.waterTemporalResolvePasses == resolves &&
+               frameStats.waterTemporalHistoryPasses == history &&
+               frameStats.temporalResolvePasses == 0;
+    };
+    if (!session.gpu.GetInfo().rayTracing) {
+        Check(rasterPixel == reflectedPixel && stats.rayTracedPasses == 0,
+              "emissive reflection retains raster fallback without ray queries");
+        settings.waterReflection.temporalAntialiasing = true;
+        GpuFrameCapture temporalFallback;
+        Check(capture(temporalFallback, water, brightRed) && waterTemporalStatsMatch(0, 0) &&
+                  temporalFallback.rgba == raster.rgba,
+              "the water history option keeps the raster fallback without ray queries");
+        return;
+    }
+    Check(stats.rayTracedPasses == 1 && reflectedPixel[0] > rasterPixel[0] + 45 &&
+              reflectedPixel[0] > reflectedPixel[1] + 45,
+          "water reflection displays off-screen emission with all lighting off");
+
+    GpuFrameCapture inherited, independent;
+    settings.rayTracing.waterReflections = false;
+    settings.rayTracing.reflections = true;
+    if (!capture(inherited, water, brightRed))
+        return Check(false, "inherited water ray reflection captures");
+    settings.rayTracing.inheritWaterReflections = false;
+    if (!capture(independent, water, brightRed))
+        return Check(false, "independent opaque ray reflection captures");
+    Check(At(inherited, .5f, .5f) == reflectedPixel && At(independent, .5f, .5f) == rasterPixel,
+          "water inherits opaque ray reflections by default and can be disabled independently");
+    settings.rayTracing.reflections = false;
+    settings.rayTracing.waterReflections = true;
+    settings.rayTracing.inheritWaterReflections = true;
+
+    if (!capture(nonEmitter, water) || !capture(blocked, water, brightRed, nullptr, true))
+        return Check(false, "ray reflection captures without and behind an emitter");
+    const auto dark = At(nonEmitter, .5f, .5f);
+    const auto occluded = At(blocked, .5f, .5f);
+    Check(dark == rasterPixel && occluded == rasterPixel,
+          "a non-emitter or nearer opaque surface contributes no reflected emission");
+    settings.rayTracing.maxDistance = 1.4f;
+    if (!capture(shortRay, water, brightRed))
+        return Check(false, "short emissive reflection ray captures");
+    Check(At(shortRay, .5f, .5f) == rasterPixel,
+          "emitter outside ray distance contributes no reflected emission");
+    settings.rayTracing.maxDistance = 100;
+
+    GpuTexture map;
+    constexpr std::array<uint8, 16> texels{128, 128, 128, 255, 128, 128, 128, 255,
+                                           128, 128, 128, 255, 128, 128, 128, 255};
+    if (!map.Initialize(&session.gpu, 2, 2, texels.data(), TextureFilter::Linear,
+                        TextureColorSpace::Srgb) ||
+        !capture(mapped, water, brightRed, &map) ||
+        !capture(equivalent, water, {4 * .2158605, 0, 0}))
+        return Check(false, "sRGB emissive texture ray fixture captures");
+    const auto mappedPixel = At(mapped, .5f, .5f);
+    const auto equivalentPixel = At(equivalent, .5f, .5f);
+    Check(mappedPixel[0] > rasterPixel[0] + 15 && mappedPixel[0] + 20 < reflectedPixel[0] &&
+              std::abs(mappedPixel[0] - equivalentPixel[0]) <= 2,
+          "reflected emissive texture contributes its linear representative color");
+
+    settings.rayTracing.waterReflections = false;
+    settings.rayTracing.reflections = true;
+    if (!capture(mirrorResult, mirror, brightRed))
+        return Check(false, "opaque ray reflection of off-screen emitter captures");
+    const auto mirrorPixel = At(mirrorResult, .5f, .5f);
+    Check(mirrorPixel[0] > mirrorPixel[1] + 45,
+          "off-screen emission is also present in opaque ray reflections");
+
+    GpuTexture splitMap;
+    constexpr uint32 splitSize = 8;
+    std::array<uint8, splitSize * splitSize * 4> splitTexels{};
+    for (uint32 y = 0; y < splitSize; ++y) {
+        for (uint32 x = 0; x < splitSize; ++x) {
+            const auto texel = (y * splitSize + x) * 4;
+            splitTexels[texel + (y < splitSize / 2 ? 0 : 1)] = 255;
+            splitTexels[texel + 3] = 255;
+        }
+    }
+    GpuFrameCapture splitMirror, splitWater;
+    constexpr Vec3 whiteEmission{4, 4, 4};
+    if (!splitMap.Initialize(&session.gpu, splitSize, splitSize, splitTexels.data(),
+                             TextureFilter::Nearest, TextureColorSpace::Srgb) ||
+        !capture(splitMirror, mirror, whiteEmission, &splitMap))
+        return Check(false, "opaque reflection captures a split off-screen emission map");
+    settings.rayTracing.reflections = false;
+    settings.rayTracing.waterReflections = true;
+    if (!capture(splitWater, water, whiteEmission, &splitMap))
+        return Check(false, "water reflection captures a split off-screen emission map");
+    const char* disableRayTextures = SDL_getenv("LUX_FORGE_DIAG_DISABLE_RAY_MATERIAL_TEXTURES");
+    const bool representativeOnly =
+        session.gpu.GetInfo().deviceType != "The Forge / Direct3D 12" ||
+        (disableRayTextures && std::string_view(disableRayTextures) == "1");
+    const auto checkSplit = [&](const GpuFrameCapture& frame, const char* label) {
+        const auto upper = At(frame, .50f, .40f), lower = At(frame, .50f, .60f);
+        const int upperContrast = int(upper[0]) - int(upper[1]);
+        const int lowerContrast = int(lower[0]) - int(lower[1]);
+        std::printf("  reflection texture %s upper=(%u,%u) lower=(%u,%u)\n", label,
+                    unsigned(upper[0]), unsigned(upper[1]), unsigned(lower[0]), unsigned(lower[1]));
+        Check(representativeOnly ? std::abs(upperContrast) <= 3 && std::abs(lowerContrast) <= 3 &&
+                                       upper[0] > 20 && lower[0] > 20
+                                 : std::min(upperContrast, lowerContrast) < -20 &&
+                                       std::max(upperContrast, lowerContrast) > 20,
+              label);
+    };
+    checkSplit(splitMirror, "opaque ray hits preserve both halves of an off-screen emission map");
+    checkSplit(splitWater, "water ray hits preserve both halves of an off-screen emission map");
+    std::printf("  emission center raster=%d reflected=%d non-emitter=%d occluded=%d textured=%d "
+                "opaque=%d\n",
+                rasterPixel[0], reflectedPixel[0], dark[0], occluded[0], mappedPixel[0],
+                mirrorPixel[0]);
+
+    settings.rayTracing.reflections = false;
+    settings.rayTracing.waterReflections = true;
+    settings.waterReflection.temporalAntialiasing = true;
+    auto temporalWater = water;
+    temporalWater.specularAntialiasing = true;
+    GpuFrameCapture temporalFrame;
+    const auto expectWaterTemporal = [&](uint32 resolves, uint32 history, const char* what) {
+        Check(capture(temporalFrame, temporalWater, brightRed) &&
+                  waterTemporalStatsMatch(resolves, history),
+              what);
+    };
+    expectWaterTemporal(1, 0, "water reflection resolve starts without scene TAA");
+    expectWaterTemporal(1, 1, "consecutive water reflections reuse their own history");
+    settings.waterReflection.temporalAntialiasing = false;
+    expectWaterTemporal(0, 0, "disabling the water filter skips its resolve");
+    settings.waterReflection.temporalAntialiasing = true;
+    expectWaterTemporal(1, 0, "re-enabling the water filter starts with fresh history");
+    expectWaterTemporal(1, 1, "water reflection history resumes after re-enabling");
+    settings.rayTracing.waterReflections = false;
+    expectWaterTemporal(0, 0, "water history stays disabled without water ray reflections");
+    settings.rayTracing.waterReflections = true;
+    expectWaterTemporal(1, 0, "restoring water ray reflections discards the old history");
+    expectWaterTemporal(1, 1, "water history is available again before resizing");
+    const auto widthBeforeResize = temporalFrame.width;
+    const auto heightBeforeResize = temporalFrame.height;
+    if (!session.window.SetSize(144, 144))
+        return Check(false, "resize the water history fixture");
+    expectWaterTemporal(1, 0, "resizing discards the water reflection history");
+    Check(temporalFrame.width > widthBeforeResize && temporalFrame.height > heightBeforeResize,
+          "the water resolve renders at the resized dimensions");
+    const CoastalWaterFrame coast{0, 0, 1};
+    constexpr Vec3 dimRed{.35, 0, 0}, mediumRed{.9, 0, 0};
+    GpuFrameCapture coastalDim, coastalFresh, coastalPrevious, coastalHistory;
+    settings.waterReflection.temporalAntialiasing = false;
+    if (!capture(coastalDim, temporalWater, dimRed, nullptr, false, coast) ||
+        !capture(coastalFresh, temporalWater, mediumRed, nullptr, false, coast))
+        return Check(false, "coastal reflections capture unfiltered reference emission");
+    settings.waterReflection.temporalAntialiasing = true;
+    Check(capture(coastalPrevious, temporalWater, dimRed, nullptr, false, coast) &&
+              waterTemporalStatsMatch(1, 0),
+          "coastal reflection history starts after enabling the water filter");
+    if (!capture(coastalHistory, temporalWater, mediumRed, nullptr, false, coast))
+        return Check(false, "consecutive coastal water reflections capture");
+    const int dim = At(coastalDim, .5f, .5f)[0];
+    const int fresh = At(coastalFresh, .5f, .5f)[0];
+    const int filtered = At(coastalHistory, .5f, .5f)[0];
+    std::printf("  coastal reflection red dim=%d fresh=%d accumulated=%d\n", dim, fresh, filtered);
+    Check(
+        waterTemporalStatsMatch(1, 1) && fresh > dim + 10 && filtered > dim && filtered < fresh - 1,
+        "coastal reflection resolves off-screen emission using its own history without scene TAA");
+    Check(session.gpu.GetCounters().validationErrors == 0,
+          "the water history resource transitions produce no validation errors");
+}
+
 void FroxelFog() {
     Session session(128, 128, {}, true);
     if (!session.ok)
@@ -5254,6 +5604,8 @@ int main(int argc, char** argv) {
     run("object_motion", ObjectMotion);
     run("taa_quality", TemporalDetails);
     run("froxel_fog", FroxelFog);
+    run("nvidia_dlss", NvidiaDlss);
+    run("ray_emissive", RayEmissive);
     run("virtual_shadow_map", VirtualShadowMap);
     run("materials", MaterialModes);
     run("material_textures", MaterialTextures);

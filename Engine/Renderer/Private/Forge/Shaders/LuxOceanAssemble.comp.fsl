@@ -28,7 +28,7 @@ void CS_MAIN(SV_DispatchThreadID(uint3) threadId)
     const float3 dx = (east - west) * inverseStep;
     const float3 dz = (south - north) * inverseStep;
     const float jacobian = (1.0f + dx.x) * (1.0f + dz.z) - dz.x * dx.z;
-    const float foam = saturate((gOcean.params.z - jacobian) / gOcean.params.w);
+    float foam = saturate((gOcean.params.z - jacobian) / gOcean.params.w);
     const float3 normal = cross(dz + float3(0.0f, 0.0f, 1.0f), dx + float3(1.0f, 0.0f, 0.0f));
     const float3 up = float3(0.0f, 1.0f, 0.0f);
     const float3 upward = dot(normal, normal) > 1e-20f
@@ -41,6 +41,10 @@ void CS_MAIN(SV_DispatchThreadID(uint3) threadId)
                             ReadDisplacement(coord, n);
     // LuxForgeVertex: position xyz, color rgba, uv xy, normal xyz, UV bounds xyzw.
     const uint address = (coord.y * (n + 1u) + coord.x) * 64u;
+    if (gOcean.params2.w > 0.0f) {
+        const float previousCoverage = 1.0f - asfloat(LoadByte(gOutput, address + 24u));
+        foam = max(foam, saturate(previousCoverage) * gOcean.params2.w);
+    }
     const uint4 positionAndRed = asuint(float4(position, 1.0f));
     const uint4 colorAndU = asuint(float4(1.0f, 1.0f, 1.0f - foam, uv.x));
     const uint4 vAndNormal = asuint(float4(uv.y, upward));

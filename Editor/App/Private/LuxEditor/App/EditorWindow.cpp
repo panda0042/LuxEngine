@@ -981,6 +981,8 @@ void EditorWindow::RefreshInspector() {
         }
         materialParallaxDepth_->setValue(material.parallaxDepth);
         materialParallaxDepth_->setEnabled(mesh);
+        materialSpecularAntialiasing_->setChecked(material.specularAntialiasing);
+        materialSpecularAntialiasing_->setEnabled(mesh);
         materialNormalScale_->setValue(material.normalScale);
         materialNormalScale_->setEnabled(mesh);
         materialOcclusionStrength_->setValue(material.occlusionStrength);
@@ -1264,6 +1266,8 @@ void EditorWindow::OnMeshChanged(const LuxUI::Widget* field) {
                 material.alphaCutoff = static_cast<float>(materialAlphaCutoff_->value());
             else if (field == materialDoubleSided_)
                 material.doubleSided = materialDoubleSided_->isChecked();
+            else if (field == materialSpecularAntialiasing_)
+                material.specularAntialiasing = materialSpecularAntialiasing_->isChecked();
             else if (field == materialNormalScale_)
                 material.normalScale = static_cast<float>(materialNormalScale_->value());
             else if (field == materialOcclusionStrength_)

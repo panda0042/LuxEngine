@@ -753,6 +753,11 @@ void EditorWindow::BuildLayout() {
     meshLayout->addRow(LUX_UI_TEXT("시차 깊이 (m)"), materialParallaxDepth_);
     connect(materialParallaxDepth_, qOverload<double>(&LuxUI::DoubleSpinBox::valueChanged), this,
             [this] { OnMeshChanged(materialParallaxDepth_); });
+    materialSpecularAntialiasing_ = new LuxUI::CheckBox(LUX_UI_TEXT("반사 반짝임 억제"), meshGroup);
+    materialSpecularAntialiasing_->setObjectName(LUX_UI_TEXT("materialSpecularAntialiasing"));
+    meshLayout->addRow(materialSpecularAntialiasing_);
+    connect(materialSpecularAntialiasing_, &LuxUI::CheckBox::toggled, this,
+            [this] { OnMeshChanged(materialSpecularAntialiasing_); });
     meshLayout->addRow(LUX_UI_TEXT("노멀 강도"), materialNormalScale_);
     meshLayout->addRow(LUX_UI_TEXT("AO 강도"), materialOcclusionStrength_);
     meshLayout->addRow(materialMipmaps_);

@@ -2,7 +2,8 @@
 #define LUX_BOKEH_H
 
 float EyeDepth(int2 pixel) {
-    const float depth = LoadTex2D(gPostDepth, NO_SAMPLER, pixel, 0).r;
+    const int2 depthPixel = int2((float2(pixel) + 0.5f) * gPost.dimensions.zw);
+    const float depth = LoadTex2D(gPostDepth, NO_SAMPLER, depthPixel, 0).r;
     return -gPost.camera.y / max(-gPost.camera.x - depth, 1e-7f);
 }
 

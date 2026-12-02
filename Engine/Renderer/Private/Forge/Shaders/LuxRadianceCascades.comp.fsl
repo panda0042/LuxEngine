@@ -7,6 +7,7 @@
 #if defined(VULKAN)
 #include "LuxRayVisibility.h"
 #include "LuxSkyAtlas.h"
+#include "LuxRayMaterialTypes.h"
 #define LUX_SKY_GLOSS gRaySkyGloss
 #define LUX_SKY_SH gRaySkySH
 #include "LuxSkyLighting.h"
@@ -74,11 +75,11 @@ float4 TraceCascadeInterval(float3 position, float3 direction) {
     }
     RayQueryEndForEachCandidate(hit)
     if (RayQueryIsHitTriangle(hit)) {
-        const uint instance = 5u * RayQueryInstanceID(hit);
+        const uint instance = LUX_RAY_INSTANCE_STRIDE * RayQueryInstanceID(hit);
         const float4 material = gRayInstances[instance];
         const float4 optics = gRayInstances[instance + 1u];
         const uint primitive = asuint(optics.z) + RayQueryPrimitiveIndex(hit);
-        const float3 local = gRayTriangles[primitive].xyz;
+        const float3 local = gRayTriangles[primitive * LUX_RAY_TRIANGLE_STRIDE].xyz;
         float3 normal = float3(dot(gRayInstances[instance + 2u].xyz, local),
                                dot(gRayInstances[instance + 3u].xyz, local),
                                dot(gRayInstances[instance + 4u].xyz, local));
@@ -87,8 +88,11 @@ float4 TraceCascadeInterval(float3 position, float3 direction) {
         if (dot(normal, direction) > 0.0f)
             normal = -normal;
         const float3 hitPosition = position + direction * RayQueryRayT(hit);
+        const float3 emission = float3(gRayInstances[instance + 2u].w,
+                                       gRayInstances[instance + 3u].w,
+                                       gRayInstances[instance + 4u].w);
         const float3 radiance = CascadeSurfaceRadiance(hitPosition, normal, material.rgb,
-                                                       material.w);
+                                                       material.w) + emission;
         result = float4(clamp(radiance, 0.0f, 65504.0f), RayQueryRayT(hit));
     }
     return result;

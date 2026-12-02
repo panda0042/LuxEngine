@@ -75,6 +75,7 @@ struct GpuDeviceInfo {
     bool presentFences = false;
     bool rayTracing = false;        // The renderer can use hardware-accelerated ray queries.
     bool rayTracingCompute = false; // Ray-traced fog, ReSTIR and radiance cascades.
+    bool dlss = false;
     uint32 maxVSyncInterval = 1;
 };
 
@@ -97,6 +98,8 @@ struct GpuFrameStats {
     uint32 waterTemporalResolvePasses = 0;
     uint32 waterTemporalHistoryPasses = 0;
     uint32 temporalResolvePasses = 0;
+    uint32 dlssPasses = 0;
+    uint32 dlssRenderWidth = 0, dlssRenderHeight = 0;
     uint32 temporalHistoryPasses = 0;
     uint32 restirPasses = 0;
     uint32 temporalRestirPasses = 0; // dispatches with a valid reprojectable previous frame
@@ -149,6 +152,7 @@ struct GpuPointLight {
     float radius = 0.0f;
     Vec3 color;
     float intensity = 0.0f;
+    bool castsShadow = false;
 };
 
 struct GpuLighting {

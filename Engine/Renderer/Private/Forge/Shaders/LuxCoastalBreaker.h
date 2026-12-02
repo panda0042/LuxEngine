@@ -17,6 +17,19 @@ struct CoastalBreakerSample {
     float horizontal;
     float height;
     float foam;
+    float capFoam;
+    float apronFoam;
+};
+
+struct CoastalSpillingProfile {
+    float age;
+    float crestX;
+    float section;
+    float alongShore;
+    float group;
+    float crestPacket;
+    float trailingDistance;
+    float trailingStrength;
 };
 
 float BreakerSmooth(float edge0, float edge1, float value) {
@@ -27,7 +40,7 @@ float BreakerSmooth(float edge0, float edge1, float value) {
 CoastalBreakerSample EvaluateCoastalBreakerSample(float x, float z, float time, float height,
                                                   bool horizontalOnly) {
     CoastalBreakerSample wave;
-    wave.horizontal = wave.height = wave.foam = 0.0f;
+    wave.horizontal = wave.height = wave.foam = wave.capFoam = wave.apronFoam = 0.0f;
     if (x < -14.0f || x > 16.0f || abs(z) >= 31.0f || height <= 0.0f)
         return wave;
 
@@ -81,6 +94,92 @@ CoastalBreakerSample EvaluateCoastalBreakerSample(float x, float z, float time, 
 
 CoastalBreakerSample EvaluateCoastalBreaker(float x, float z, float time, float height) {
     return EvaluateCoastalBreakerSample(x, z, time, height, false);
+}
+
+CoastalSpillingProfile SpillingProfileAt(float z, float time) {
+    const float groupPhase = time * 0.3926991f + z * 0.106f;
+    const float groupShift = sin(groupPhase);
+    const float cycle = time * 0.25f + 0.14f + z * 0.020f + 0.057f * sin(z * 0.23f) +
+                        0.027f * sin(z * 0.52f) + 0.036f * groupShift;
+    const float chop = sin(z * 1.07f - 2.0f * groupPhase + 0.71f * sin(z * 0.41f + groupPhase));
+    const float packet = 0.5f + 0.5f * sin(z * 0.74f + 2.0f * groupPhase + 0.81f * chop);
+    CoastalSpillingProfile profile;
+    profile.age = cycle - floor(cycle);
+    profile.crestX = 8.2f - 18.35f * profile.age + 0.61f * sin(z * 0.16f) +
+                     0.44f * sin(z * 0.43f + 0.9f * groupShift) + 0.22f * chop;
+    profile.section = 0.5f + 0.5f * sin(z * 0.48f + 0.65f * sin(z * 0.19f + groupPhase));
+    profile.alongShore = 1.0f - BreakerSmooth(24.0f, 31.0f, abs(z));
+    profile.group = 0.90f + 0.10f * groupShift;
+    profile.crestPacket = BreakerSmooth(0.22f, 0.84f, packet);
+    profile.trailingDistance = 5.15f + 0.79f * sin(z * 0.30f - groupPhase) + 0.44f * chop;
+    profile.trailingStrength = 0.18f + 0.13f * (0.5f + 0.5f * sin(z * 0.52f - 2.0f * groupPhase));
+    return profile;
+}
+
+CoastalBreakerSample EvaluateCoastalSpillingProfile(float x, float height,
+                                                    CoastalSpillingProfile profile,
+                                                    bool horizontalOnly) {
+    CoastalBreakerSample wave;
+    wave.horizontal = wave.height = wave.foam = wave.capFoam = wave.apronFoam = 0.0f;
+    if (x <= -14.0f || x >= 16.0f || height <= 0.0f || profile.alongShore <= 0.0f)
+        return wave;
+
+    const float age = profile.age;
+    const float section = profile.section;
+    const float packet = profile.crestPacket;
+    const float distance = x - profile.crestX;
+    const float envelope = BreakerSmooth(0.02f, 0.28f, age) *
+                           (1.0f - BreakerSmooth(0.89f, 0.995f, age)) * profile.alongShore *
+                           BreakerSmooth(-14.0f, -11.7f, x) *
+                           (1.0f - BreakerSmooth(13.7f, 16.0f, x));
+    if (envelope <= 0.0f)
+        return wave;
+
+    const float steepen = BreakerSmooth(0.31f, 0.57f + 0.045f * section, age);
+    const float spill = BreakerSmooth(0.48f + 0.11f * section, 0.70f + 0.07f * section, age);
+    const float spread = BreakerSmooth(0.64f, 0.915f, age);
+    const float lift = (distance + 0.23f + 0.28f * spread) / (1.48f + 0.28f * spread);
+    wave.horizontal = -min(0.27f * height, 0.56f) * envelope * steepen * (1.0f - 0.68f * spread) *
+                      exp(-lift * lift);
+    if (horizontalOnly)
+        return wave;
+
+    const float front =
+        2.46f - (0.61f + 0.20f * packet) * steepen + 0.48f * section + 1.05f * spread;
+    const float back = 3.49f + 0.68f * section + 0.43f * spread;
+    const float face = distance / (distance < 0.0f ? front : back);
+    const float bore = (distance + 0.87f + 1.65f * spread) / (1.43f + 1.57f * spread);
+    const float whitewater = exp(-bore * bore);
+    const float crown = (distance + 0.18f) / (0.77f + 0.30f * section + 0.25f * spread);
+    const float trailing = (distance - profile.trailingDistance) / (1.36f + 0.46f * section);
+    const float shoulder = profile.trailingStrength * exp(-trailing * trailing);
+    const float localCrown =
+        0.21f * exp(-crown * crown) * packet * steepen * (1.0f - 0.83f * spread);
+    wave.height = height * profile.group * envelope *
+                  ((0.71f + 0.085f * section + 0.037f * packet) * (1.0f - 0.64f * spread) *
+                       (1.0f - 0.19f * spill) * exp(-face * face) +
+                   (0.07f + 0.065f * spread) * spill * whitewater + localCrown + shoulder);
+
+    const float whitecap = (distance + 0.12f + 0.42f * spread) / (1.03f + 0.62f * spill);
+    const float cap = exp(-whitecap * whitecap) * (0.46f + 0.25f * packet + 0.18f * spill) *
+                      steepen * (1.0f - 0.54f * spread);
+    const float apron = (0.20f + 0.38f * spread) * (0.80f + 0.20f * section) * spill * whitewater;
+    const float windFleck = shoulder * packet * (0.10f + 0.27f * steepen);
+    const float foamEnvelope = envelope * BreakerSmooth(0.0f, 0.20f, height);
+    wave.capFoam = min(1.0f, cap * foamEnvelope);
+    wave.apronFoam = min(1.0f, (apron + windFleck) * foamEnvelope);
+    wave.foam = min(1.0f, wave.capFoam + wave.apronFoam);
+    return wave;
+}
+
+CoastalBreakerSample EvaluateCoastalSpillingBreakerSample(float x, float z, float time,
+                                                          float height, bool horizontalOnly) {
+    if (x <= -14.0f || x >= 16.0f || abs(z) >= 31.0f || height <= 0.0f) {
+        CoastalBreakerSample wave;
+        wave.horizontal = wave.height = wave.foam = wave.capFoam = wave.apronFoam = 0.0f;
+        return wave;
+    }
+    return EvaluateCoastalSpillingProfile(x, height, SpillingProfileAt(z, time), horizontalOnly);
 }
 
 #ifdef __cplusplus

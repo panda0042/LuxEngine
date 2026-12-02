@@ -67,8 +67,14 @@ Json ToJson(const RayTracingSettings& rays) {
 
 Json ToJson(const VolumetricFogSettings& fog) {
     Json volumes = Json::array();
-    for (const auto& v : fog.volumes)
-        volumes.push_back({{"center", v.center}, {"radius", v.radius}, {"density", v.density}});
+    for (const auto& v : fog.volumes) {
+        Json volume = {{"center", v.center}, {"radius", v.radius}, {"density", v.density}};
+        if (v.axisScale.x != 1 || v.axisScale.y != 1 || v.axisScale.z != 1)
+            volume["axis_scale"] = ToJson(v.axisScale);
+        if (v.albedo)
+            volume["albedo"] = *v.albedo;
+        volumes.push_back(std::move(volume));
+    }
     return {{"color", ToJson(fog.color)},
             {"density", fog.density},
             {"max_distance", fog.maxDistance},
@@ -198,7 +204,7 @@ void ReadJsonValue(const Json& json, VolumetricFogSettings& fog) {
         ReadJsonValue(json.at("history_weight"), fog.historyWeight);
     if (json.contains("volumes")) {
         const auto& volumes = json.at("volumes");
-        RequireValidScene(volumes.is_array() && volumes.size() <= 4);
+        RequireValidScene(volumes.is_array() && volumes.size() <= 8);
         fog.volumes.clear();
         for (const auto& v : volumes) {
             LocalFogVolume local;
@@ -208,6 +214,13 @@ void ReadJsonValue(const Json& json, VolumetricFogSettings& fog) {
                 ReadJsonValue(center.at(axis), local.center[axis]);
             ReadJsonValue(v.at("radius"), local.radius);
             ReadJsonValue(v.at("density"), local.density);
+            if (v.contains("axis_scale"))
+                ReadJsonValue(v.at("axis_scale"), local.axisScale);
+            if (v.contains("albedo")) {
+                Vec3 albedo;
+                ReadJsonValue(v.at("albedo"), albedo);
+                local.albedo = std::array{albedo.x, albedo.y, albedo.z};
+            }
             fog.volumes.push_back(local);
         }
     }
@@ -647,6 +660,8 @@ bool Scene::SerializeToString(std::string& output) {
                 value["occlusion_texture"] = component->material.occlusionTexture;
                 value["normal_scale"] = component->material.normalScale;
                 value["occlusion_strength"] = component->material.occlusionStrength;
+                if (component->material.specularAntialiasing)
+                    value["specular_antialiasing"] = true;
                 value["sampling"] = {
                     {"mipmaps", component->material.textureSampling.mipmaps},
                     {"address", static_cast<int>(component->material.textureSampling.addressMode)},
@@ -1307,6 +1322,9 @@ bool Scene::DeserializeJson(const std::string& data) {
                         component.material.textureSampling.addressMode =
                             static_cast<TextureAddressMode>(address);
                     }
+                    if (value.contains("specular_antialiasing"))
+                        ReadJsonValue(value.at("specular_antialiasing"),
+                                      component.material.specularAntialiasing);
                     entity.AddComponent<MeshRendererComponent>(std::move(component));
                 } else if (name == "model_animation") {
                     ModelAnimationComponent component;

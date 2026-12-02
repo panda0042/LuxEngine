@@ -1,0 +1,12 @@
+{
+  "name": "Wasteland Clouds (Pure Sky)",
+  "source": "https://polyhaven.com/a/wasteland_clouds_puresky",
+  "credits": ["Sergej Majboroda", "Jarod Guest"],
+  "license": "CC0-1.0",
+  "file": "wasteland_clouds_puresky_4k.hdr",
+  "width": 4096,
+  "height": 2048,
+  "bytes": 17626631,
+  "sha256": "f5076d12387720b253bb1cc9a826d10fcd1f5295041f39bfaa206475a4f8042a",
+  "download": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/wasteland_clouds_puresky_4k.hdr"
+}

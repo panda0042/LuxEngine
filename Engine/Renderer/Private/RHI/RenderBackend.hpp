@@ -113,7 +113,7 @@ public:
     virtual bool CreateBuffer(BufferType type, uint32 sizeBytes, uint64& handle) = 0;
     virtual bool CreateOceanBuffer(uint32 resolution, std::span<const float> modes,
                                    float patchLength, float foamThreshold, float foamSoftness,
-                                   uint64& handle) = 0;
+                                   float foamHalfLifeSeconds, uint64& handle) = 0;
     virtual bool CreateSkinBuffer(uint32 vertices, uint32 bones, std::span<const float> seed,
                                   uint64& handle) = 0;
     virtual bool UpdateSkinBuffer(uint64 handle, std::span<const float> palette) = 0;

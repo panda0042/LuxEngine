@@ -178,7 +178,7 @@ target_compile_definitions(LuxForgeBackendTests PRIVATE
     LUX_EMISSIVE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Fixtures")
 lux_set_target_warnings(LuxForgeBackendTests)
 lux_copy_runtime(LuxForgeBackendTests)
-foreach(suite environment_quality diagnostics basics misuse ownership resize lifecycle frames drawing meshes scene3d postfx lens_optics materials material_textures screen_lighting large_mips scene_submission water_composite ocean_fft froxel_fog ray_traced_lighting restir_lighting object_motion taa_quality radiance_cascades virtual_shadow_map)
+foreach(suite environment_quality diagnostics basics misuse ownership resize lifecycle frames drawing meshes scene3d postfx lens_optics materials material_textures screen_lighting large_mips scene_submission water_composite ocean_fft froxel_fog nvidia_dlss ray_emissive ray_traced_lighting restir_lighting object_motion taa_quality radiance_cascades virtual_shadow_map)
     add_test(NAME Forge_${suite} COMMAND LuxForgeBackendTests ${suite})
     set_tests_properties(Forge_${suite} PROPERTIES LABELS "gpu;forge" TIMEOUT 180 SKIP_RETURN_CODE 77
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxForgeBackendTests>" ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")

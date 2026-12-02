@@ -64,28 +64,30 @@ uint8 Srgb(double linear) {
     return Byte(linear < .0031308 ? linear * 12.92 : 1.055 * std::pow(linear, 1. / 2.4) - .055);
 }
 
-bool FindPhotographedGranite(Material3D& rock) {
+std::filesystem::path AssetDirectory() {
     const char* base = SDL_GetBasePath();
     if (!base)
-        return false;
-    const auto directory =
-        std::filesystem::path(reinterpret_cast<const char8_t*>(base)) / "assets" / "TropicalRock";
-    const std::array paths{directory / "albedo.jpg", directory / "normal.png",
-                           directory / "roughness.png"};
+        return {};
+    return std::filesystem::path(reinterpret_cast<const char8_t*>(base)) / "assets";
+}
+
+std::string Utf8Path(const std::filesystem::path& path) {
+    const auto encoded = path.u8string();
+    return std::string(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+}
+
+bool LoadSurfaceMaterial(const std::filesystem::path& directory, const char* normal,
+                         const char* roughness, Material3D& material) {
+    const std::array paths{directory / "albedo.jpg", directory / normal, directory / roughness};
     for (const auto& path : paths) {
         std::error_code error;
         if (!std::filesystem::is_regular_file(path, error) ||
             !std::ifstream(path, std::ios::binary))
             return false;
     }
-    const auto utf8 = [](const std::filesystem::path& path) {
-        const auto encoded = path.u8string();
-        return std::string(reinterpret_cast<const char*>(encoded.data()), encoded.size());
-    };
-    rock.baseColorTexture = utf8(paths[0]);
-    rock.normalTexture = utf8(paths[1]);
-    rock.roughnessTexture = utf8(paths[2]);
-    rock.triplanarScale = 1.f / 1.5f;
+    material.baseColorTexture = Utf8Path(paths[0]);
+    material.normalTexture = Utf8Path(paths[1]);
+    material.roughnessTexture = Utf8Path(paths[2]);
     return true;
 }
 
@@ -147,34 +149,49 @@ void SurfaceTextures(GpuDevice& gpu, std::array<GpuTexture, 3>& maps, bool stone
         throw std::runtime_error("Could not upload tropical beach materials");
 }
 
-Geometry Beach(bool wet) {
-    constexpr uint32 Width = 67, Rows = 189;
+Vec2 PhotographicSandUv(double x, double z) {
+    constexpr double tile = 2.6;
+    const double across = (.8 * x + .6 * z) / tile;
+    const double along = (-.6 * x + .8 * z) / tile;
+    const double u = across + .36 * std::sin(.85 * along + 1.9) + .24 * std::sin(1.18 * along + .4);
+    const double v = along + .42 * std::sin(.73 * u + .4) + .19 * std::sin(1.43 * u + 1.7);
+    return {u + .17, v};
+}
+
+Geometry Beach(bool wet, bool photographic) {
+    const uint32 width = photographic ? 93u : 67u;
+    const uint32 rows = photographic ? 301u : 189u;
     Geometry out;
-    out.vertices.reserve(Width * Rows);
-    out.indices.reserve((Width - 1) * (Rows - 1) * 6);
-    for (uint32 row = 0; row < Rows; ++row) {
-        const double z = -164 + static_cast<double>(row) * 1.35;
+    out.vertices.reserve(width * rows);
+    out.indices.reserve((width - 1) * (rows - 1) * 6);
+    const double step = (188 * 1.35) / (rows - 1);
+    for (uint32 row = 0; row < rows; ++row) {
+        const double z = -164 + static_cast<double>(row) * step;
         const double shore = TropicalShoreline(z);
-        for (uint32 column = 0; column < Width; ++column) {
-            const double u = static_cast<double>(column) / (Width - 1);
+        for (uint32 column = 0; column < width; ++column) {
+            const double u = static_cast<double>(column) / (width - 1);
             const double d = -1.85 + (wet ? 145 * std::pow(u, 2.18) : -71 * std::pow(1 - u, 2.12));
             const double x = shore + d;
             const double y = TropicalBed(x, z);
             const auto normal = Vec3{TropicalBed(x - .035, z) - TropicalBed(x + .035, z), .07,
                                      TropicalBed(x, z - .035) - TropicalBed(x, z + .035)}
                                     .Normalized();
-            const double damp = Smooth(-3.4, -.1, d) * (1 - .58 * Smooth(.2, 3, d));
+            const double damp =
+                Smooth(photographic ? -4.5 : -3.4, -.1, d) * (1 - .58 * Smooth(.2, 3, d));
             const double mottled =
                 .5 + .28 * std::sin(.47 * x - .21 * z) + .19 * std::cos(.28 * x + .68 * z);
             const double reef =
                 Smooth(3.4, 10., d) * (1 - .64 * Smooth(18., 42., d)) * Smooth(.32, .86, mottled);
             const double dune = 1 - .12 * Smooth(-7., -31., d);
-            const double tint = dune * (1 - .45 * damp) * (.92 + .10 * mottled);
+            const double tint =
+                dune * (1 - (photographic ? .43 : .45) * damp) * (.92 + .10 * mottled);
             const Vec3 pale{tint, tint * (1 - .035 * damp), tint * (1 - .09 * damp)};
             const Vec3 colored = pale * (1 - .52 * reef) + Vec3{.23, .34, .27} * reef;
-            out.vertices.push_back({{x, y, z}, normal, {x / 1.65 + .17, z / 1.65}, Color(colored)});
-            if (column + 1 < Width && row + 1 < Rows) {
-                const uint32 a = row * Width + column, b = a + Width;
+            const Vec2 uv =
+                photographic ? PhotographicSandUv(x, z) : Vec2{x / 1.65 + .17, z / 1.65};
+            out.vertices.push_back({{x, y, z}, normal, uv, Color(colored)});
+            if (column + 1 < width && row + 1 < rows) {
+                const uint32 a = row * width + column, b = a + width;
                 out.indices.insert(out.indices.end(), {a, b, a + 1, a + 1, b, b + 1});
             }
         }
@@ -187,6 +204,23 @@ struct RockSpec {
     Vec3 radius;
     double rotation;
 };
+
+Mat4 ScannedRockTransform(const RockSpec& rock, size_t asset) {
+    struct ScanBounds {
+        Vec3 centerAtBed;
+        Vec3 span;
+    };
+
+    constexpr std::array scans{ScanBounds{{-.1121, -.0736, -.0333}, {1.2721, 1.0038, 1.8303}},
+                               ScanBounds{{-.0031, -.0019, -.0178}, {.1689, .1437, .3203}}};
+    const auto& scan = scans[asset];
+    const auto& radius = rock.radius;
+    const auto& span = scan.span;
+    const double bed = TropicalBed(rock.x, rock.z) - .24 * radius.y;
+    return Mat4::Translate({rock.x, bed, rock.z}) * Mat4::RotateY(rock.rotation) *
+           Mat4::Scale({2 * radius.x / span.x, 1.74 * radius.y / span.y, 2 * radius.z / span.z}) *
+           Mat4::Translate(scan.centerAtBed * -1);
+}
 
 void Boulder(Geometry& out, const RockSpec& rock, uint32 seed, bool foreground) {
     const uint32 Rings = foreground ? 25u : 17u, Sides = foreground ? 40u : 28u;
@@ -333,6 +367,20 @@ void SeasideGrass(Geometry& leaves, double x, double z, double size, uint32 seed
         Blade(leaves, start, tip, .063 * h, .039 * h, green);
     }
 }
+
+void Broadleaf(Geometry& leaves, double x, double z, double size, uint32 seed) {
+    const Vec3 base{x, TropicalBed(x, z) - .04, z};
+    for (uint32 i = 0; i < 9; ++i) {
+        const double angle = i * 2.399963 + Tau * Hash(seed + i * 91);
+        const double shape = .47 + .53 * Hash(seed + i * 81);
+        const Vec3 radial{std::cos(angle), 0, std::sin(angle)};
+        const auto stalk = base + Vec3{0, size * (.26 + .22 * shape), 0} + radial * (size * .14);
+        const auto tip = stalk + radial * (size * shape * .83) + Vec3{0, size * shape * .34, 0};
+        const auto color = Vec3{.085, .235, .072} * (.69 + .39 * shape);
+        Blade(leaves, base, stalk, .013 * size, .012 * size, color * .79);
+        Blade(leaves, stalk, tip, .22 * size * shape, .10 * size * shape, color);
+    }
+}
 } // namespace
 
 double TropicalShoreline(double z) {
@@ -355,8 +403,30 @@ double TropicalBed(double x, double z) {
     return SeaLevel + std::min(inland, 47.) * (.084 + .012 * std::cos(z * .051)) + dune + relief;
 }
 
-void TropicalShore::Upload(LuxEngine::GpuDevice& device) {
-    SurfaceTextures(device, sand_, false);
+void TropicalShore::Upload(LuxEngine::GpuDevice& device, bool photographic) {
+    photographic_ = photographic;
+    scannedRocks_.clear();
+    const auto assets = AssetDirectory();
+    sandMaterial_ = {};
+    sandMaterial_.alphaMode = MaterialAlphaMode::Opaque;
+    sandMaterial_.doubleSided = false;
+    sandMaterial_.specularAntialiasing = true;
+    sandMaterial_.roughness = .99f;
+    sandMaterial_.normalScale = photographic ? .88f : .69f;
+    if (photographic) {
+        const auto coast = assets / "TropicalCoast";
+        if (!LoadSurfaceMaterial(coast / "BeachSand", "normal.jpg", "roughness.jpg", sandMaterial_))
+            throw std::runtime_error("Could not read TropicalCoast photographed beach materials");
+        const std::array paths{coast / "Boulder01" / "boulder_01_2k.gltf",
+                               coast / "Rock07" / "rock_07_2k.gltf"};
+        for (size_t i = 0; i < paths.size(); ++i) {
+            if (!std::filesystem::is_regular_file(paths[i]))
+                throw std::runtime_error("Could not find TropicalCoast rock geometry");
+            rockAssets_[i] = Utf8Path(paths[i]);
+        }
+    } else {
+        SurfaceTextures(device, sand_, false);
+    }
     rockMaterial_ = {};
     rockMaterial_.alphaMode = MaterialAlphaMode::Opaque;
     rockMaterial_.doubleSided = false;
@@ -364,10 +434,15 @@ void TropicalShore::Upload(LuxEngine::GpuDevice& device) {
     rockMaterial_.roughness = 1.f;
     rockMaterial_.normalScale = .87f;
     rockMaterial_.triplanarScale = 1.f / 3.2f;
-    if (!FindPhotographedGranite(rockMaterial_))
-        SurfaceTextures(device, granite_, true);
-    Beach(false).Upload(device, beach_, "Could not upload the tropical sand");
-    Beach(true).Upload(device, shallows_, "Could not upload the tropical shallows");
+    if (!photographic) {
+        if (LoadSurfaceMaterial(assets / "TropicalRock", "normal.png", "roughness.png",
+                                rockMaterial_))
+            rockMaterial_.triplanarScale = 1.f / 1.5f;
+        else
+            SurfaceTextures(device, granite_, true);
+    }
+    Beach(false, photographic).Upload(device, beach_, "Could not upload the tropical sand");
+    Beach(true, photographic).Upload(device, shallows_, "Could not upload the tropical shallows");
     Geometry stone, wood, leaves;
     constexpr std::array stones{RockSpec{-13.7, 5.1, {1.51, .83, 1.28}, .67},
                                 RockSpec{-12.6, 3.2, {.86, .48, .70}, .21},
@@ -389,8 +464,31 @@ void TropicalShore::Upload(LuxEngine::GpuDevice& device) {
                                 RockSpec{-2.01, -48.9, {.94, .71, .97}, 2.61},
                                 RockSpec{-10.8, -53.9, {4.22, 4.02, 3.93}, .35},
                                 RockSpec{-14.5, -58.8, {3.73, 3.11, 4.18}, .88}};
-    for (uint32 index = 0; index < stones.size(); ++index)
-        Boulder(stone, stones[index], 37 + index, index < 3);
+    if (photographic) {
+        constexpr std::array foreground{RockSpec{-11.70, 5.4, {1.46, .83, 1.15}, .42},
+                                        RockSpec{-10.52, 3.75, {.66, .37, .83}, 1.65},
+                                        RockSpec{-13.2, 4.4, {.78, .48, .69}, 2.82},
+                                        RockSpec{-9.75, 2.64, {.32, .20, .41}, 4.1}};
+        for (size_t i = 0; i < foreground.size(); ++i) {
+            const size_t asset = i == 0 ? 0 : 1;
+            scannedRocks_.push_back({ScannedRockTransform(foreground[i], asset), asset});
+        }
+        for (size_t i = 3; i < stones.size(); ++i) {
+            const size_t asset = i == 3 || i == 5 || i == 14 || i == 18 ? 0 : 1;
+            scannedRocks_.push_back({ScannedRockTransform(stones[i], asset), asset});
+        }
+        for (uint32 i = 0; i < 12; ++i) {
+            const double z = std::lerp(-64., 7., Hash(i * 3911 + 223));
+            const double x = TropicalShoreline(z) - std::lerp(.6, 9., Hash(i * 6983 + 391));
+            const double size = .09 + .22 * std::pow(Hash(i * 971 + 47), 2);
+            const RockSpec rock{x, z, {size, size * .44, size * .81}, Tau * Hash(i * 2311 + 78)};
+            scannedRocks_.push_back({ScannedRockTransform(rock, 1), 1});
+        }
+    } else {
+        for (uint32 index = 0; index < stones.size(); ++index)
+            Boulder(stone, stones[index], 37 + index, index < 3);
+        stone.Upload(device, rocks_, "Could not upload the granite outcrops");
+    }
 
     Palm(wood, leaves, -15.7, -17.0, 6.8, 1.78, .8, 3151);
     Palm(wood, leaves, -13.05, -21.7, 8.05, 1.69, 2.1, 4177);
@@ -403,32 +501,70 @@ void TropicalShore::Upload(LuxEngine::GpuDevice& device) {
     for (uint32 i = 0; i < 67; ++i) {
         const double z = std::lerp(-64., 13., Hash(i * 5701 + 230));
         const double x = TropicalShoreline(z) - std::lerp(4.8, 15.8, Hash(i * 7919 + 134));
+        if (photographic && z > 5 && x > -16)
+            continue;
         SeasideGrass(leaves, x, z, .16 + .68 * Hash(i * 7907 + 579), 673 + 13491 * i);
     }
     SeasideGrass(leaves, -15.2, 4.2, .26, 818);
-    stone.Upload(device, rocks_, "Could not upload the granite outcrops");
+    if (photographic) {
+        Palm(wood, leaves, -14.4, -10.1, 6.1, 2.9, 3.7, 4613);
+        Palm(wood, leaves, -16.9, -13.1, 7.8, 1.8, 2.6, 5323);
+        Palm(wood, leaves, -16.1, -35.9, 8.4, 1.4, .6, 1217);
+        Palm(wood, leaves, -18.1, -46.1, 9.3, 2.3, 2.8, 2311);
+        constexpr std::array groves{Vec2{-14.1, 3.8},   Vec2{-14.1, -11.6}, Vec2{-16.7, -18.9},
+                                    Vec2{-16.9, -23.4}, Vec2{-17.4, -33.7}, Vec2{-13.9, -39.6},
+                                    Vec2{-16.2, -50.3}, Vec2{-19.1, -58.8}};
+        for (size_t i = 0; i < groves.size(); ++i) {
+            const auto seed = static_cast<uint32>(731 + i * 1571);
+            const auto patch = groves[i];
+            for (uint32 j = 0; j < 13; ++j) {
+                const auto plantSeed = seed + j * 311;
+                const double angle = Tau * Hash(plantSeed);
+                const double radius = 2.3 * std::sqrt(Hash(plantSeed + 31));
+                const double x = patch.x + radius * std::cos(angle);
+                const double z = patch.y + radius * std::sin(angle);
+                const double size = .27 + .89 * Hash(plantSeed + 43);
+                if (j % 3 == 0)
+                    Broadleaf(leaves, x, z, size, plantSeed);
+                else
+                    SeasideGrass(leaves, x, z, size * .64, plantSeed);
+            }
+        }
+    }
     wood.Upload(device, trunks_, "Could not upload the palm trunks");
     leaves.Upload(device, leaves_, "Could not upload the tropical foliage");
 }
 
 void TropicalShore::Draw(LuxEngine::Renderer3D::Context& renderer) {
     const auto model = Mat4::Identity();
-    Material3D material;
+    auto material = sandMaterial_;
+    const MaterialTextures3D sand{&sand_[0], &sand_[1], &sand_[2]};
+    if (photographic_)
+        renderer.DrawMesh(beach_, model, material);
+    else
+        renderer.DrawMeshWithTextures(beach_, model, material, sand);
+    material.roughness = photographic_ ? .56f : .62f;
+    material.normalScale = photographic_ ? .62f : .45f;
+    if (photographic_)
+        renderer.DrawMesh(shallows_, model, material);
+    else
+        renderer.DrawMeshWithTextures(shallows_, model, material, sand);
+    if (photographic_) {
+        Material3D scanned;
+        scanned.specularAntialiasing = true;
+        for (const auto& rock : scannedRocks_)
+            if (!renderer.DrawMeshAsset(rockAssets_[rock.asset], rock.transform, scanned, 0))
+                throw std::runtime_error(renderer.GetLastAssetError());
+    } else if (rockMaterial_.baseColorTexture.empty()) {
+        renderer.DrawMeshWithTextures(rocks_, model, rockMaterial_,
+                                      {&granite_[0], &granite_[1], &granite_[2]});
+    } else {
+        renderer.DrawMesh(rocks_, model, rockMaterial_);
+    }
+    material = {};
     material.alphaMode = MaterialAlphaMode::Opaque;
     material.doubleSided = false;
     material.specularAntialiasing = true;
-    material.roughness = .99f;
-    material.normalScale = .69f;
-    const MaterialTextures3D sand{&sand_[0], &sand_[1], &sand_[2]};
-    renderer.DrawMeshWithTextures(beach_, model, material, sand);
-    material.roughness = .62f;
-    material.normalScale = .45f;
-    renderer.DrawMeshWithTextures(shallows_, model, material, sand);
-    if (rockMaterial_.baseColorTexture.empty())
-        renderer.DrawMeshWithTextures(rocks_, model, rockMaterial_,
-                                      {&granite_[0], &granite_[1], &granite_[2]});
-    else
-        renderer.DrawMesh(rocks_, model, rockMaterial_);
     material.normalScale = .87f;
     material.roughness = .92f;
     renderer.DrawMesh(trunks_, model, material);
@@ -438,6 +574,8 @@ void TropicalShore::Draw(LuxEngine::Renderer3D::Context& renderer) {
 }
 
 void TropicalShore::Release() {
+    scannedRocks_.clear();
+    rockAssets_ = {};
     for (auto* mesh : {&beach_, &shallows_, &rocks_, &trunks_, &leaves_})
         mesh->Release();
     for (auto* textures : {&sand_, &granite_})

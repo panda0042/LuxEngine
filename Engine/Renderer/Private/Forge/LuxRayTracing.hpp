@@ -17,6 +17,7 @@ struct ForgeRayDraw {
     Buffer* indices;
     const float* textureColor;
     const float* emissiveTextureColor;
+    uint32_t materialTextures;
 };
 
 struct ForgeRayScene {

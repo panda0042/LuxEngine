@@ -43,7 +43,14 @@ struct LocalFogVolume {
     std::array<double, 3> center{}; // World coordinates in metres.
     float radius = 10;
     float density = .05f; // Additional extinction per metre at the centre.
-    bool operator==(const LocalFogVolume&) const = default;
+    Vec3 axisScale{1, 1, 1};
+    std::optional<std::array<double, 3>> albedo;
+
+    bool operator==(const LocalFogVolume& other) const {
+        return center == other.center && radius == other.radius && density == other.density &&
+               axisScale.x == other.axisScale.x && axisScale.y == other.axisScale.y &&
+               axisScale.z == other.axisScale.z && albedo == other.albedo;
+    }
 };
 
 struct VolumetricFogSettings {
@@ -57,7 +64,7 @@ struct VolumetricFogSettings {
     float densityVariation = 0;          // Fractional world-space density modulation.
     float multipleScattering = 0;        // Isotropic approximation in optically thick media.
     float historyWeight = 0;             // Reproject the previous viewport's integrated froxels.
-    std::vector<LocalFogVolume> volumes; // Up to four soft spherical density volumes.
+    std::vector<LocalFogVolume> volumes; // Up to eight soft local density volumes.
 };
 
 struct WaterReflectionSettings {
@@ -204,6 +211,8 @@ struct Render3DSettings {
     bool temporalAntialiasing = false;
     // Bounded recovery of local luminance detail in the temporal resolve (0..1).
     float temporalSharpness = .3f;
+    bool dlss = false;
+    bool dlssQuality = false;
     // Shutter duration as a fraction of the previous rendered frame interval (0 disables blur).
     float motionBlurShutter = 0.f;
     TemporalDebugView temporalDebugView = TemporalDebugView::Off;

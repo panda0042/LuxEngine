@@ -34,6 +34,7 @@ enum Layer {
     WindowAmber,
     WindowDimWarm,
     WindowDimCool,
+    Wake,
     Count
 };
 
@@ -124,6 +125,7 @@ using Batch = std::array<Geometry, Count>;
 Material3D Material(Vec4 color, float roughness, float metallic = 0, Vec3 emission = {}) {
     Material3D material;
     material.alphaMode = MaterialAlphaMode::Opaque;
+    material.doubleSided = false;
     material.albedoColor = color;
     material.roughness = roughness;
     material.metallic = metallic;
@@ -151,13 +153,15 @@ std::array<Material3D, Count> Materials(const std::filesystem::path& assets) {
                          Material({.44f, .48f, .85f, 1}, .33f, 0, {.46, .59, 1.9}),
                          Material({.62f, .69f, .74f, 1}, .31f, .12f),
                          Material({.61f, .39f, .23f, 1}, .38f, .21f, {.35, .16, .076}),
-                         Material({.32f, .42f, .50f, 1}, .46f, .08f, {.10, .155, .22}),
+                         Material({.33f, .48f, .60f, 1}, .46f, .08f, {.09, .21, .34}),
                          Material(White, .86f),
                          Material(White, .67f),
                          Material({.36f, .42f, .47f, 1}, .46f, .16f),
                          Material({.78f, .56f, .36f, 1}, .44f, 0, {.94, .44, .20}),
                          Material({.52f, .44f, .33f, 1}, .51f, 0, {.21, .105, .047}),
-                         Material({.54f, .65f, .73f, 1}, .48f, 0, {.22, .39, .57})};
+                         Material({.54f, .65f, .73f, 1}, .48f, 0, {.22, .39, .57}),
+                         Material({.32, .48, .57, .76}, .95f, 0, {.025, .047, .065})};
+    materials[Wake].alphaMode = MaterialAlphaMode::Blend;
     for (const auto layer : {Paving, Road}) {
         auto& material = materials[layer];
         const auto path = assets / (layer == Paving ? "RockyGravel" : "FrontierAsphalt");
@@ -257,14 +261,18 @@ public:
             part(CopperRail, length * .5, 7.365, side * 5.045, {length - .6, .18, .108});
             part(Steel, length * .5, 7.12, side * 4.99, {length, .08, .10});
             part(Steel, length * .5, 6.53, side * 5.095, {length, .23, .18}, {.67f, .73f, .79f, 1});
+            part(SoftWarm, length * .5, 6.35, side * 5.116, {length - 2.2, .073, .038},
+                 {.85f, .76f, .63f, 1});
         }
         int pier = 0;
         for (double s = 15; s < length - 10; s += 22, ++pier) {
             part(Concrete, s, 1.41, 0, {2.4, 8.1, 2.9}, {.56f, .61f, .68f, 1});
             part(Concrete, s, 4.88, 0, {3.8, .81, 7.6}, {.59f, .65f, .72f, 1});
             part(Concrete, s, 4.38, 0, {2.78, .31, 3.14}, {.60f, .66f, .73f, 1});
-            if (pier % 2) {
-                for (double side : {-1, 1}) {
+            for (double side : {-1, 1}) {
+                const auto layer = pier % 3 == 1 ? PierLight : SoftWarm;
+                part(layer, s, 4.48, side * 2.76, {3.0, .041, 1.64});
+                if (pier % 2) {
                     part(Steel, s, 3.71, side * 1.48, {1.37, .84, .14});
                     part(PierLight, s, 3.71, side * 1.56, {1.19, .65, .06});
                 }
@@ -297,17 +305,69 @@ public:
     }
 
     void Ferry() {
-        boat[Hull].Box({0, .36, 0}, {13, .77, 4.3}, {.75f, .77f, .82f, 1});
-        boat[Steel].Box({0, .08, 0}, {13.6, .22, 4.1});
-        boat[Hull].Box({-.48, 1.32, 0}, {8.8, 1.12, 3.32});
-        boat[Glass].Box({-.51, 2.18, 0}, {5.9, .64, 2.91});
-        boat[Hull].Box({-.51, 2.59, 0}, {6.15, .18, 3.24});
+        constexpr std::array hull{Vec2{-6.5, 1.64}, Vec2{-5.4, 2.14}, Vec2{3.65, 2.16},
+                                  Vec2{5.7, 1.46}, Vec2{7.05, .10}};
+        const auto hullBand = [&](Layer layer, double bottom, double top, double inset,
+                                  Vec4 color) {
+            auto& geometry = boat[layer];
+            const double lowerLength = layer == Hull ? 1 : .96;
+            for (std::size_t i = 1; i < hull.size(); ++i) {
+                const auto a = hull[i - 1], b = hull[i];
+                const Vec3 p{a.x, top, a.y}, q{b.x, top, b.y};
+                const Vec3 r{b.x * lowerLength, bottom, b.y * inset};
+                const Vec3 s{a.x * lowerLength, bottom, a.y * inset};
+                geometry.Quad(s, r, q, p, color);
+                geometry.Quad({r.x, r.y, -r.z}, {s.x, s.y, -s.z}, {p.x, p.y, -p.z},
+                              {q.x, q.y, -q.z}, color);
+                if (layer == Hull)
+                    geometry.Quad(p, q, {q.x, q.y, -q.z}, {p.x, p.y, -p.z}, color);
+            }
+            const auto first = hull.front(), last = hull.back();
+            geometry.Quad({first.x * lowerLength, bottom, -first.y * inset},
+                          {first.x * lowerLength, bottom, first.y * inset}, {first.x, top, first.y},
+                          {first.x, top, -first.y}, color);
+            geometry.Quad({last.x * lowerLength, bottom, last.y * inset},
+                          {last.x * lowerLength, bottom, -last.y * inset}, {last.x, top, -last.y},
+                          {last.x, top, last.y}, color);
+        };
+        hullBand(Steel, -.25, .19, .79, {.36f, .47f, .63f, 1});
+        hullBand(Hull, .19, .74, 1, {.83f, .87f, .94f, 1});
+        boat[Hull].Box({-.48, 1.27, 0}, {8.8, 1.06, 3.32});
+        boat[Glass].Box({.15, 2.09, 0}, {6.3, .67, 2.91});
+        boat[Hull].Box({.15, 2.51, 0}, {6.85, .17, 3.24});
         boat[Steel].Box({1.84, 2.98, 0}, {.08, .85, .08});
         boat[Red].Box({1.84, 3.43, 0}, {.1, .12, .1});
         for (double side : {-1, 1}) {
-            boat[Cool].Box({0, .67, side * 2.16}, {12.6, .05, .036});
+            boat[Cool].Box({-.87, .65, side * 2.163}, {9.0, .041, .037});
+            boat[SoftWarm].Box({-.25, 1.78, side * 1.692}, {8.87, .036, .044});
             for (int i = -4; i <= 4; ++i)
                 boat[Warm].Box({i * .84 - .45, 1.44, side * 1.671}, {.63, .39, .019});
+        }
+        auto& wake = boat[Wake];
+        for (double side : {-1, 1}) {
+            const auto point = [side](double t, double edge) {
+                return Vec3{-6.3 - 19 * t, .065,
+                            side *
+                                (1.26 + 5.4 * t + .19 * std::sin(t * 12) + edge * (.40 + .55 * t))};
+            };
+            const auto opacity = [](double t) {
+                return .47 * std::min(1., t * 9) * (1 - t) * (1 - .65 * t);
+            };
+            constexpr int segments = 16;
+            for (int i = 0; i < segments; ++i) {
+                const double first = double(i) / segments, last = double(i + 1) / segments;
+                for (double flank : {-1, 1}) {
+                    const double begin = side * flank < 0 ? flank : 0;
+                    const double end = side * flank < 0 ? 0 : flank;
+                    wake.Quad(point(first, begin), point(last, begin), point(last, end),
+                              point(first, end), White);
+                    const auto start = wake.vertices.size() - 4;
+                    wake.vertices[start].color.w = begin == 0 ? opacity(first) : 0;
+                    wake.vertices[start + 1].color.w = begin == 0 ? opacity(last) : 0;
+                    wake.vertices[start + 2].color.w = end == 0 ? opacity(last) : 0;
+                    wake.vertices[start + 3].color.w = end == 0 ? opacity(first) : 0;
+                }
+            }
         }
     }
 
@@ -599,8 +659,8 @@ void HangangGeometry::Upload(LuxEngine::GpuDevice& device, const std::filesystem
             if (geometry.indices.empty())
                 continue;
             auto& surface = surfaces_.emplace_back();
+            surface.motionId = ferry ? i + 1 : 0;
             surface.material = materials[i];
-            surface.material.motionInstance = ferry ? i + 1 : 0;
             if (!surface.mesh.Upload(&device, geometry.vertices, geometry.indices))
                 throw std::runtime_error("한강 장면 메시를 GPU에 올리지 못했습니다.");
         }
@@ -610,12 +670,17 @@ void HangangGeometry::Upload(LuxEngine::GpuDevice& device, const std::filesystem
 }
 
 void HangangGeometry::Draw(LuxEngine::Renderer3D::Context& renderer, double seconds) const {
-    const auto ferry =
-        Mat4::Translate({25 + 37 * std::sin(seconds * .073), .042 * std::sin(seconds * 2.4), -45});
+    const double phase = seconds * .063;
+    const double forward = std::sin(phase), across = std::cos(phase);
+    const auto ferry = Mat4::Translate({-4 + 54 * forward, .042 * std::sin(seconds * 2.4),
+                                        -46 + 12 * (across - 1)}) *
+                       Mat4::RotateY(std::atan2(12 * forward, 54 * across));
     const auto identity = Mat4::Identity();
-    for (const auto& surface : surfaces_)
-        renderer.DrawMesh(surface.mesh, surface.material.motionInstance ? ferry : identity,
-                          surface.material);
+    for (const auto& surface : surfaces_) {
+        auto material = surface.material;
+        material.motionInstance = surface.motionId;
+        renderer.DrawMesh(surface.mesh, surface.motionId ? ferry : identity, material);
+    }
 }
 
 void HangangGeometry::Release() {

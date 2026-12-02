@@ -11,8 +11,9 @@
 extern "C" {
 #endif
 
-#define LUX_FORGE_API_VERSION 26u
+#define LUX_FORGE_API_VERSION 33u
 #define LUX_FORGE_SAMPLING_WATER_SPECULAR_AA 128u
+#define LUX_FORGE_SAMPLING_SPECULAR_AA 256u
 #define LUX_FORGE_SAMPLING_UNLIT 8u
 #define LUX_FORGE_NORMAL_VARIANCE 32u
 #define LUX_FORGE_LAYER_NORMAL_VARIANCE 64u
@@ -59,6 +60,7 @@ typedef struct LuxForgeInfo {
     uint32_t maxTextureSize; // native 2D limit, capped by the engine's supported 16384 limit
     int gpuTimestamps;
     int rayTracing;
+    int dlss;
     uint32_t maxVSyncInterval;
 } LuxForgeInfo;
 
@@ -100,6 +102,7 @@ typedef struct LuxForgeStats {
     uint32_t rayVolumetricFogPasses;
     uint32_t waterReflectionPasses, waterTemporalResolvePasses, waterTemporalHistoryPasses;
     uint32_t temporalResolvePasses, temporalHistoryPasses;
+    uint32_t dlssPasses, dlssRenderWidth, dlssRenderHeight;
     uint32_t restirPasses, temporalRestirPasses, rayDenoiserPasses, objectMotionDraws;
     uint32_t deformedMotionDraws, waterMotionDraws, skinningDispatches;
     uint32_t radianceCascadePasses;
@@ -120,6 +123,7 @@ typedef struct LuxForgePointLight {
     float radius;
     float color[3];
     float intensity;
+    uint32_t castsShadow;
 } LuxForgePointLight;
 
 typedef struct LuxForgeLighting {
@@ -202,8 +206,8 @@ typedef struct LuxForgeScene {
     float fogColorDensity[4];   // linear RGB scattering albedo and base extinction
     float fogOptions[4];        // maximum distance, height falloff, camera altitude, anisotropy
     float fogMedia[4]; // density variation, multiple scattering, history weight, local-volume count
-    float fogLocal[4][4]; // camera-relative centres and radii
-    float fogLocalDensity[4];
+    float fogLocal[8][4]; // camera-relative centres and extinction
+    float fogLocalInverseRadii[8][4], fogLocalAlbedo[8][4];
     int rayTracedFog;
     uint32_t waterEnvironmentMap;
     float waterReflection[4]; // enabled, rotation (radians), intensity, reserved
@@ -215,6 +219,7 @@ typedef struct LuxForgeScene {
     uint64_t temporalView; // zero disables history; independent contexts have distinct IDs
     double temporalOrigin[3];
     uint32_t temporalAntialiasing, temporalRestir, rayDenoiser;
+    uint32_t dlss;
     float motionBlurShutter, temporalSharpness, shutterSeconds;
     uint32_t temporalDebugView;
     float gtaoRadius, contactShadowDistance, shadowLightAngularRadius;
@@ -306,7 +311,8 @@ typedef struct LuxForgeApi {
                        const LuxForgeSceneDraw* draws, uint32_t drawCount, uint32_t* drawn);
     // A compute-generated vertex buffer. modes holds eight floats per grid point.
     uint32_t (*createOceanBuffer)(LuxForgeDevice* device, uint32_t resolution, const float* modes,
-                                  float patchLength, float foamThreshold, float foamSoftness);
+                                  float patchLength, float foamThreshold, float foamSoftness,
+                                  float foamHalfLifeSeconds);
     int (*updateOceanBuffer)(LuxForgeDevice* device, uint32_t buffer, float timeSeconds);
     uint32_t (*createSkinBuffer)(LuxForgeDevice*, uint32_t vertices, uint32_t bones,
                                  const float* seed, uint32_t float4Count);

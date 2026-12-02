@@ -352,6 +352,9 @@ void RenderPost(LuxForgeDevice* device, const LuxForgeScene& scene, uint32_t pas
     }
     constants.dimensions[0] = 1.f / device->width;
     constants.dimensions[1] = 1.f / device->height;
+    constants.dimensions[2] = float(depth.target->mWidth) / device->width;
+    constants.dimensions[3] = float(depth.target->mHeight) / device->height;
+    constants.diagnostics[2] = source->mWidth != device->width || source->mHeight != device->height;
     constants.grading[1] = scene.gradingStrength;
     constants.grading[2] = scene.autoExposure;
     DrawPost(device, pass, State::kLevels + 1, 2, constants, inputs, nullptr);

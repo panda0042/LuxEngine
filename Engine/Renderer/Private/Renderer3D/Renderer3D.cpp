@@ -376,10 +376,10 @@ bool Mesh3D::UploadOcean(GpuDevice* gpu, const OceanSpectrum& spectrum) {
     if (!mesh.indices_->Initialize(gpu, BufferType::Index, indexBytes) ||
         !mesh.indices_->SetData(indices.data(), indexBytes))
         return false;
-    if (!gpu->backend_->CreateOceanBuffer(n, modes, static_cast<float>(settings.patchLength),
-                                          static_cast<float>(settings.foamThreshold),
-                                          static_cast<float>(settings.foamSoftness),
-                                          mesh.vertices_->handle_))
+    if (!gpu->backend_->CreateOceanBuffer(
+            n, modes, static_cast<float>(settings.patchLength),
+            static_cast<float>(settings.foamThreshold), static_cast<float>(settings.foamSoftness),
+            static_cast<float>(settings.foamHalfLifeSeconds), mesh.vertices_->handle_))
         return false;
     mesh.vertices_->owner_ = gpu->backend_;
     mesh.vertices_->sizeBytes_ = stride * stride * sizeof(RenderVertex);
@@ -637,7 +637,8 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
             gpuPoints[i] = {finite(p.position) ? p.position : Vec3{},
                             std::isfinite(p.radius) ? std::max(0.f, p.radius) : 0.f,
                             finite(p.color) ? p.color : Vec3{},
-                            std::isfinite(p.intensity) ? std::max(0.f, p.intensity) : 0.f};
+                            std::isfinite(p.intensity) ? std::max(0.f, p.intensity) : 0.f,
+                            p.castsShadow};
         }
         impl_->device->SetLighting({settings.sun.direction, settings.sun.color,
                                     settings.sun.intensity, std::span(gpuPoints.data(), count),
@@ -647,6 +648,16 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
     impl_->submittedVertices.clear();
     impl_->frameTextures.clear();
     impl_->active = true;
+}
+
+bool Renderer3D::Context::DrawFogVolume(const LocalFogVolume& volume) {
+    if (!impl_ || !impl_->active || impl_->settings.fog.volumes.size() >= 8)
+        return false;
+    impl_->settings.fog.volumes.push_back(volume);
+    if (ValidateRender3DSettings(impl_->settings))
+        return true;
+    impl_->settings.fog.volumes.pop_back();
+    return false;
 }
 
 void Renderer3D::Context::EndScene() {
@@ -881,6 +892,7 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
         (material.textureSampling.addressMode == TextureAddressMode::Repeat ? 1u : 0u) |
         (material.textureSampling.anisotropic ? 2u : 0u) | (alphaCoverage ? 4u : 0u) |
         (textures.unlitSprite ? LUX_FORGE_SAMPLING_UNLIT : 0u) |
+        (!material.water && material.specularAntialiasing ? LUX_FORGE_SAMPLING_SPECULAR_AA : 0u) |
         (material.water && material.specularAntialiasing ? LUX_FORGE_SAMPLING_WATER_SPECULAR_AA
                                                          : 0u) |
         (terrainColor && terrainRoughness && material.terrainLayer->palette

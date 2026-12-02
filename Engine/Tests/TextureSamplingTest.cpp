@@ -87,6 +87,35 @@ void Normals() {
           "roughness mips must average GGX slope variance in linear space");
 }
 
+void NormalMean() {
+    constexpr std::array<uint8, 4> positive{229, 128, 204, 20};
+    constexpr std::array<uint8, 4> negative{26, 128, 204, 180};
+    std::array<uint8, 32> pixels{};
+    for (size_t i = 0; i < 8; ++i) {
+        const auto& value = i % 2 == 0 ? positive : negative;
+        std::copy(value.begin(), value.end(), pixels.begin() + i * 4);
+    }
+    const TextureSampling sampling{
+        .mipmaps = true, .normalMap = true, .mipSemantic = TextureMipSemantic::NormalMean};
+    std::vector<TextureMipLevel> levels;
+    Check(BuildTextureMipChain(8, 1, pixels, TextureColorSpace::Linear, sampling.normalMap, levels,
+                               0, sampling.mipSemantic) &&
+              levels.size() == 4,
+          "Variance normal mip chain was rejected");
+    Check(std::equal(pixels.begin(), pixels.end(), levels.front().pixels.begin()),
+          "Variance mip generation changed the original normal map");
+    for (size_t i = 1; i < levels.size(); ++i) {
+        const auto& mip = levels[i].pixels;
+        for (size_t j = 0; j < mip.size(); j += 4)
+            Check(std::abs(int(mip[j]) - 128) <= 1 && std::abs(int(mip[j + 2]) - 204) <= 1 &&
+                      mip[j + 3] == 100,
+                  "Filtered normals lost variance or affected the alpha channel");
+    }
+    Check(BuildTextureMipChain(8, 1, pixels, TextureColorSpace::Linear, true, levels) &&
+              levels.back().pixels[2] == 255,
+          "Legacy normal mip path no longer normalizes its direction");
+}
+
 void AlphaMaskCoverage() {
     const std::array<uint8, 16> pixels{255, 0, 0, 192, 0, 0, 255, 64, 0, 0, 255, 64, 0, 0, 255, 64};
     std::vector<TextureMipLevel> levels;
@@ -142,6 +171,7 @@ int main() {
         Dimensions();
         Colour();
         Normals();
+        NormalMean();
         AlphaMaskCoverage();
         AtomicFailure();
         std::cout << "Texture mip dimensions, colour space, normals and failure contracts passed\n";

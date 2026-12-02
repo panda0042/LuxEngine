@@ -44,9 +44,10 @@ struct Options {
     bool waterRt = true;
     bool waterFilter = true;
     bool waterTemporal = true;
-    bool reflectionRt = true;
+    bool reflectionRt = false;
     bool refractionRt = true;
     bool sunRt = true;
+    bool localShadow = true;
     bool taa = true;
     bool post = true;
     bool display2 = false;
@@ -175,12 +176,12 @@ private:
         spectrum.resolution = 128;
         spectrum.patchLength = WaterPatchLength;
         spectrum.windDirection = {1, .29};
-        spectrum.windSpeed = 4.3;
-        spectrum.spectrumAmplitude = .000038;
-        spectrum.choppiness = .38;
+        spectrum.windSpeed = 3.8;
+        spectrum.spectrumAmplitude = .000031;
+        spectrum.choppiness = .33;
         spectrum.foamThreshold = .99;
         spectrum.seed = 137;
-        spectrum.swells = {{{7, 2, .017, .3}, {-4, 9, .012, 1.4}, {13, -4, .005, 2.9}}};
+        spectrum.swells = {{{9, 3, .016, .3}, {-5, 12, .010, 1.4}, {17, -5, .005, 2.9}}};
         OceanSpectrum ocean;
         gpuWater_ = ocean.Initialize(spectrum) && fftWater_.UploadOcean(&device, ocean);
         if (!gpuWater_)
@@ -189,7 +190,7 @@ private:
 
     void DrawWater() {
         if (gpuWater_) {
-            constexpr int columns = 9, rows = 3;
+            constexpr int columns = 6, rows = 2;
             constexpr double columnWidth = 520.0 / columns, rowLength = 172.0 / rows;
             const auto scale =
                 Mat4::Scale({columnWidth / WaterPatchLength, 1, rowLength / WaterPatchLength});
@@ -205,9 +206,9 @@ private:
     }
 
     void ConfigureLighting(const std::filesystem::path& assets) {
-        settings_.sun = {{.72, -.052, .69}, {1, .76, .60}, .54f};
-        settings_.environmentColor = {.13, .17, .235};
-        settings_.environmentIntensity = 1.03f;
+        settings_.sun = {{.72, -.052, .69}, {1, .79, .66}, .48f};
+        settings_.environmentColor = {.15, .20, .28};
+        settings_.environmentIntensity = 1.13f;
         settings_.showSkybox = true;
         settings_.imageBasedLighting = true;
         const auto sky = (assets / "HangangView" / "blue-hour.hdr").u8string();
@@ -217,15 +218,15 @@ private:
         settings_.shadowRange = 260.f;
         settings_.shadowResolution = 4096;
         settings_.virtualShadows = true;
-        settings_.fog = {{.53, .62, .77}, .00115f, 450.f, .032f, 0, .18f, false};
+        settings_.fog = {{.39, .52, .72}, .0016f, 450.f, .024f, 0, .18f, false};
         settings_.rayTracing.inheritWaterReflections = false;
         settings_.rayTracing.maxDistance = 420;
         settings_.rayTracing.maxBounces = 1;
         waterMaterial_ = WaterSurface::MakeMaterial();
-        waterMaterial_.albedoColor = {.67f, .78f, .85f, 1};
-        waterMaterial_.roughness = .32f;
+        waterMaterial_.albedoColor = {.59f, .75f, .85f, 1};
+        waterMaterial_.roughness = .37f;
         waterMaterial_.specularAntialiasing = options_.waterFilter;
-        waterMaterial_.water->absorption = {.27f, .126f, .08f};
+        waterMaterial_.water->absorption = {.30f, .135f, .074f};
     }
 
     void OnInit() override {
@@ -288,6 +289,9 @@ private:
             case LuxKey::Y:
                 options_.waterTemporal = !options_.waterTemporal;
                 break;
+            case LuxKey::L:
+                options_.localShadow = !options_.localShadow;
+                break;
             case LuxKey::Space:
                 paused_ = !paused_;
                 break;
@@ -301,21 +305,30 @@ private:
         });
         if (options_.benchmarkFrames || options_.sequenceFrames)
             return;
+        dispatcher.Dispatch<WindowLostFocusEvent>([&](const WindowLostFocusEvent&) {
+            if (looking_)
+                StopLooking();
+            return false;
+        });
         dispatcher.Dispatch<MouseButtonPressedEvent>([&](const MouseButtonPressedEvent& mouse) {
             if (mouse.GetMouseButton() != static_cast<int32>(LuxMouseButton::Right))
                 return false;
             Input::ConsumeMouseDelta();
-            GetWindow().SetRelativeMouseMode(true);
-            looking_ = true;
-            return true;
+            looking_ = GetWindow().SetRelativeMouseMode(true);
+            return looking_;
         });
         dispatcher.Dispatch<MouseButtonReleasedEvent>([&](const MouseButtonReleasedEvent& mouse) {
-            if (mouse.GetMouseButton() != static_cast<int32>(LuxMouseButton::Right))
+            if (!looking_ || mouse.GetMouseButton() != static_cast<int32>(LuxMouseButton::Right))
                 return false;
-            GetWindow().SetRelativeMouseMode(false);
-            looking_ = false;
+            StopLooking();
             return true;
         });
+    }
+
+    void StopLooking() {
+        GetWindow().SetRelativeMouseMode(false);
+        Input::ConsumeMouseDelta();
+        looking_ = false;
     }
 
     void ResetCamera() {
@@ -379,16 +392,18 @@ private:
         settings_.rayTracing.shadows = rt && options_.sunRt;
         settings_.temporalAntialiasing = options_.taa;
         settings_.screenSpaceAntialiasing = !options_.taa;
-        settings_.bloomIntensity = options_.post ? .25f : 0.f;
-        settings_.bloomThreshold = .70f;
-        const std::array lights{PointLight{{24.75, 4.90, 30.82}, {1, .76, .49}, 9.5f, 12.f},
-                                PointLight{{13.95, 4.90, 30.82}, {1, .79, .57}, 7.0f, 12.f},
-                                PointLight{{24, 5.8, 39.9}, {.52, .66, 1}, 4.3f, 10.f},
-                                PointLight{{-43, 5.2, -39}, {.34, .55, 1}, 2.55f, 19.f},
-                                PointLight{{-19, 5.1, -70}, {.47, .47, 1}, 2.6f, 20.f},
-                                PointLight{{7, 5.1, -105}, {.56, .42, 1}, 2.1f, 17.f}};
+        settings_.bloomIntensity = options_.post ? .29f : 0.f;
+        settings_.bloomThreshold = .72f;
+        const bool localShadow = rt && options_.localShadow;
+        const std::array lights{
+            PointLight{{24.75, 4.90, 30.82}, {1, .79, .59}, 7.8f, 12.f, localShadow},
+            PointLight{{13.95, 4.90, 30.82}, {1, .81, .64}, 6.0f, 12.f, localShadow},
+            PointLight{{24, 5.8, 39.9}, {.52, .66, 1}, 4.3f, 10.f},
+            PointLight{{-43, 5.2, -39}, {.34, .55, 1}, 2.55f, 19.f},
+            PointLight{{-19, 5.1, -70}, {.47, .47, 1}, 2.6f, 20.f},
+            PointLight{{7, 5.1, -105}, {.56, .42, 1}, 2.1f, 17.f}};
         GetGpuDevice().Clear(.023f, .037f, .07f, 1);
-        renderer_.BeginScene(camera, settings_, 1.06f, lights);
+        renderer_.BeginScene(camera, settings_, 1.10f, lights);
         world_.Draw(renderer_, seconds_);
         DrawWater();
         renderer_.EndScene();
@@ -407,8 +422,10 @@ private:
         if (stats.gpuTimingFrame < lastFrame && stats.frameIndex < lastFrame + BenchmarkGpuTail)
             return;
         const auto count = benchmarkGpuMs_.size();
-        if (!count)
-            throw std::runtime_error("벤치마크 GPU 타임스탬프를 읽지 못했습니다.");
+        if (count != options_.benchmarkFrames)
+            throw std::runtime_error("벤치마크 GPU 타임스탬프가 누락됐습니다 (" +
+                                     std::to_string(count) + "/" +
+                                     std::to_string(options_.benchmarkFrames) + ").");
         std::sort(benchmarkGpuMs_.begin(), benchmarkGpuMs_.end());
         const auto percentile = [&](size_t percent) {
             return benchmarkGpuMs_[(percent * count + 99) / 100 - 1];
@@ -422,7 +439,8 @@ private:
                   << " water_rt=" << settings_.rayTracing.waterReflections
                   << " reflection_rt=" << settings_.rayTracing.reflections
                   << " refraction_rt=" << settings_.rayTracing.refractions
-                  << " sun_rt=" << settings_.rayTracing.shadows
+                  << " sun_rt=" << settings_.rayTracing.shadows << " local_shadows="
+                  << (options_.rayTracing && hardwareRt_ && options_.localShadow)
                   << " water_filter=" << options_.waterFilter
                   << " water_temporal=" << settings_.waterReflection.temporalAntialiasing
                   << " water_temporal_resolve_passes=" << stats.waterTemporalResolvePasses
@@ -494,13 +512,16 @@ private:
         }
         if (Clock::now() - waitStart_ > std::chrono::seconds(45))
             throw std::runtime_error("한강 씬 준비 제한 시간을 넘겼습니다.");
-        const bool expectsRt = settings_.rayTracing.Enabled();
+        const bool expectsRt = settings_.rayTracing.Enabled() ||
+                               (options_.rayTracing && hardwareRt_ && options_.localShadow);
         if (!renderer_.IsEnvironmentReady() || !renderer_.IsWaterReflectionReady() ||
             !stats.waterReflectionPasses || renderer_.GetStats().meshCount == 0 ||
             (expectsRt && !stats.rayTracedPasses) ||
             (options_.taa && !stats.temporalHistoryPasses) ||
-            (settings_.waterReflection.temporalAntialiasing && !stats.waterTemporalHistoryPasses))
+            (settings_.waterReflection.temporalAntialiasing && !stats.waterTemporalHistoryPasses)) {
+            stableFrames_ = 0;
             return;
+        }
         if (++stableFrames_ < (options_.capture.empty() && !options_.sequenceFrames ? 4 : 18))
             return;
         if (options_.display2 && !OnDisplay2(GetWindow(), display_)) {
@@ -511,19 +532,20 @@ private:
         std::cout << "scene_ready=1 ray_traced_passes=" << stats.rayTracedPasses
                   << " temporal_resolve_passes=" << stats.temporalResolvePasses
                   << " temporal_history_passes=" << stats.temporalHistoryPasses
-                  << " object_motion_draws=" << stats.objectMotionDraws
+                  << " temporal_motion_draws=" << stats.objectMotionDraws
                   << " volumetric_fog_passes=" << stats.volumetricFogPasses
                   << " water_reflection_passes=" << stats.waterReflectionPasses
                   << " water_rt=" << settings_.rayTracing.waterReflections
                   << " reflection_rt=" << settings_.rayTracing.reflections
                   << " refraction_rt=" << settings_.rayTracing.refractions
-                  << " sun_rt=" << settings_.rayTracing.shadows
+                  << " sun_rt=" << settings_.rayTracing.shadows << " local_shadows="
+                  << (options_.rayTracing && hardwareRt_ && options_.localShadow)
                   << " water_filter=" << options_.waterFilter
                   << " water_temporal=" << settings_.waterReflection.temporalAntialiasing
                   << " water_temporal_resolve_passes=" << stats.waterTemporalResolvePasses
                   << " water_temporal_history_passes=" << stats.waterTemporalHistoryPasses
                   << " gpu_fft=" << gpuWater_
-                  << " multiscale_bloom=" << (settings_.bloomIntensity > 0.f)
+                  << " multiscale_bloom=" << (settings_.bloomIntensity > 0)
                   << " validation_errors=" << GetGpuDevice().GetCounters().validationErrors
                   << " gpu_ms=" << stats.gpuTimeMs
                   << (options_.display2 ? " verified_display=DISPLAY2" : "") << std::endl;
@@ -548,7 +570,7 @@ private:
         renderer_.Shutdown();
     }
 
-    static constexpr double WaterPatchLength = 64;
+    static constexpr double WaterPatchLength = 86;
     static constexpr double FieldOfView = 48;
     static constexpr double InitialYaw = -.23;
     static constexpr double InitialTime = 7.3;
@@ -581,15 +603,15 @@ int Run(int argc, char* argv[]) {
     for (int i = 1; i < argc; ++i) {
         const std::string_view argument(argv[i]);
         if (argument == "--help") {
-            std::cout
-                << "SampleHangangView [--display2] [--fullscreen] [--size WIDTHxHEIGHT]\n"
-                   "  [--capture FILE.ppm | --capture-sequence DIR [--sequence-frames N] "
-                   "[--sequence-freeze-scene]\n"
-                   "   | --smoke-test | --benchmark-frames N [--benchmark-pan | "
-                   "--benchmark-fast-pan]]\n"
-                   "  [--rt-off] [--water-rt-off] [--reflection-rt-off] [--refraction-rt-off] "
-                   "[--sun-rt-off]\n  [--water-filter-off] "
-                   "[--water-temporal-off] [--taa-off] [--post-off]\n";
+            std::cout << "SampleHangangView [--display2] [--fullscreen] [--size WIDTHxHEIGHT]\n"
+                         "  [--capture FILE.ppm | --capture-sequence DIR [--sequence-frames N] "
+                         "[--sequence-freeze-scene]\n"
+                         "   | --smoke-test | --benchmark-frames N [--benchmark-pan | "
+                         "--benchmark-fast-pan]]\n"
+                         "  [--rt-off] [--water-rt-off] [--reflection-rt-on | --reflection-rt-off] "
+                         "[--refraction-rt-off] "
+                         "[--sun-rt-off]\n  [--local-shadow-off] [--water-filter-off] "
+                         "[--water-temporal-off] [--taa-off] [--post-off]\n";
             return 0;
         }
         if (argument == "--display2")
@@ -606,12 +628,16 @@ int Run(int argc, char* argv[]) {
             options.waterFilter = false;
         else if (argument == "--water-temporal-off")
             options.waterTemporal = false;
+        else if (argument == "--reflection-rt-on")
+            options.reflectionRt = true;
         else if (argument == "--reflection-rt-off")
             options.reflectionRt = false;
         else if (argument == "--refraction-rt-off")
             options.refractionRt = false;
         else if (argument == "--sun-rt-off")
             options.sunRt = false;
+        else if (argument == "--local-shadow-off")
+            options.localShadow = false;
         else if (argument == "--taa-off")
             options.taa = false;
         else if (argument == "--post-off")

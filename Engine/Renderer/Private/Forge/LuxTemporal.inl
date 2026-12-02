@@ -290,6 +290,8 @@ void DrawObjectMotion(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& sce
             std::memcpy(block + offsetof(LuxDraw, previousWindProjection), temporal.matrix.data(),
                         16 * sizeof(float));
             std::memcpy(block + offsetof(LuxDraw, previousWind), &temporal.wind[2], sizeof(float));
+            std::memcpy(block + offsetof(LuxDraw, previousWind) + 3 * sizeof(float),
+                        &temporal.shoreRunup, sizeof(float));
         }
         auto& object = next[key];
         object.mvp = multiply(scene.viewProjection, draw.model);
@@ -329,13 +331,15 @@ void DrawObjectMotion(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& sce
     std::copy_n(scene.wind, 3, temporal.wind.begin());
     std::copy_n(scene.weatherOrigin, 2, temporal.weatherOrigin.begin());
     temporal.breakerTime = scene.waterReflection[3] - 1.f;
+    temporal.shoreRunup = scene.shoreRunup;
     std::memcpy(temporal.foliageContacts, scene.foliageContacts, sizeof scene.foliageContacts);
     temporal.motion.lastUsedFrame = frameNumber;
     Transition(cmd, temporal.motion, RESOURCE_STATE_SHADER_RESOURCE);
 }
 
 bool WriteTemporalConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
-                            const std::array<float, 2>& jitter, uint64_t frame, bool water) {
+                            const std::array<float, 2>& jitter, uint64_t frame, bool water,
+                            bool* validView = nullptr) {
     auto& temporal = device->temporal;
     std::array<double, 3> displacement{};
     double distanceSquared = 0, alignment = 0;
@@ -365,6 +369,8 @@ bool WriteTemporalConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
     values[29] = float(device->height);
     values[30] = jitter[0];
     values[31] = jitter[1];
+    if (validView)
+        *validView = history;
     const bool taaHistory = history && temporal.taaFrame + 1 == frame;
     values[32] = taaHistory ? 1.f : 0.f;
     values[33] = water ? 1.f : 0.f;
@@ -435,7 +441,8 @@ Texture* ResolveTemporal(LuxForgeDevice* device, Cmd* cmd, LuxForgeDevice::Scene
         targets.mRenderTargets[i].mStoreAction = STORE_ACTION_STORE;
     }
     if (composite && composite->lastUsedFrame != 0)
-        targets.mRenderTargets[2].mLoadAction = LOAD_ACTION_DONTCARE;
+        targets.mRenderTargets[2].mLoadAction =
+            composite->lastUsedFrame ? LOAD_ACTION_DONTCARE : LOAD_ACTION_CLEAR;
     cmdBindRenderTargets(cmd, &targets);
     cmdSetViewport(cmd, 0, 0, float(device->width), float(device->height), 0, 1);
     cmdSetScissor(cmd, 0, 0, device->width, device->height);
@@ -496,7 +503,8 @@ Texture* BlurMotion(LuxForgeDevice* device, Cmd* cmd, Texture* source,
         BindRenderTargetsDesc targets{};
         targets.mRenderTargetCount = 1;
         targets.mRenderTargets[0].pRenderTarget = target.target;
-        targets.mRenderTargets[0].mLoadAction = LOAD_ACTION_DONTCARE;
+        targets.mRenderTargets[0].mLoadAction =
+            target.lastUsedFrame ? LOAD_ACTION_DONTCARE : LOAD_ACTION_CLEAR;
         targets.mRenderTargets[0].mStoreAction = STORE_ACTION_STORE;
         cmdBindRenderTargets(cmd, &targets);
         cmdSetViewport(cmd, 0, 0, float(target.target->mWidth), float(target.target->mHeight), 0,

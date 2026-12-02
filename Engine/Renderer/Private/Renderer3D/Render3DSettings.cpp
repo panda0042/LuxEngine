@@ -75,12 +75,18 @@ bool ValidateRender3DSettings(const Render3DSettings& s) {
            bounded(s.fog.heightFalloff, 0, 10) && std::isfinite(s.fog.baseHeight) &&
            bounded(s.fog.anisotropy, -.9f, .9f) && bounded(s.fog.densityVariation, 0, 1) &&
            bounded(s.fog.multipleScattering, 0, 1) && bounded(s.fog.historyWeight, 0, .98f) &&
-           s.fog.volumes.size() <= 4 &&
+           s.fog.volumes.size() <= 8 &&
            std::all_of(s.fog.volumes.begin(), s.fog.volumes.end(),
                        [&](const LocalFogVolume& v) {
                            return std::all_of(v.center.begin(), v.center.end(),
                                               [](double x) { return std::isfinite(x); }) &&
-                                  bounded(v.radius, .01, 100000) && bounded(v.density, 0, 10);
+                                  bounded(v.radius, .01, 100000) && bounded(v.density, 0, 10) &&
+                                  bounded(v.axisScale.x, .01, 100000) &&
+                                  bounded(v.axisScale.y, .01, 100000) &&
+                                  bounded(v.axisScale.z, .01, 100000) &&
+                                  (!v.albedo ||
+                                   std::all_of(v.albedo->begin(), v.albedo->end(),
+                                               [&](double c) { return bounded(c, 0, 1); }));
                        }) &&
            Utf8(s.waterReflection.environmentPath) &&
            s.waterReflection.environmentPath.size() <= 4096 &&

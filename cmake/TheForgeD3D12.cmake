@@ -150,6 +150,22 @@ lux_patch_d3d12([[        if (!AddDevice(pDesc, pRenderer))
             return;
         }]])
 
+lux_patch_d3d12([[        swprintf(pipelineName, MAX_DEBUG_NAME_LENGTH + 32, L"%S_S%zuR%zu", (pMainDesc->pName ? pMainDesc->pName : "GRAPHICSPSO"),]]
+                [[        if (pMainDesc->pName && strncmp(pMainDesc->pName, "LuxCachedMaterial", sizeof("LuxCachedMaterial") - 1) == 0)
+            psoRenderHash = 0;
+        swprintf(pipelineName, MAX_DEBUG_NAME_LENGTH + 32, L"%S_S%zuR%zu", (pMainDesc->pName ? pMainDesc->pName : "GRAPHICSPSO"),]])
+
+string(APPEND _forge_d3d12 [[
+
+void luxForgeRestoreD3D12Bindings(Cmd* pCmd)
+{
+    ID3D12DescriptorHeap* heaps[] = { pCmd->mDx.pBoundHeaps[0]->pHeap, pCmd->mDx.pBoundHeaps[1]->pHeap };
+    hook_SetDescriptorHeaps(pCmd->mDx.pCmdList, 2, heaps);
+    hook_SetGraphicsRootSignature(pCmd->mDx.pCmdList, pCmd->pRenderer->mDx.pGraphicsRootSignature);
+    hook_SetComputeRootSignature(pCmd->mDx.pCmdList, pCmd->pRenderer->mDx.pComputeRootSignature);
+    memset(pCmd->mDx.mBoundDescriptorSets, 0, sizeof(pCmd->mDx.mBoundDescriptorSets));
+}
+]])
 file(WRITE "${LUX_FORGE_CONFIG_DIR}/Direct3D12.c.tmp" "${_forge_d3d12}")
 configure_file("${LUX_FORGE_CONFIG_DIR}/Direct3D12.c.tmp" "${LUX_FORGE_CONFIG_DIR}/Direct3D12.c" COPYONLY)
 list(REMOVE_ITEM LUX_FORGE_SOURCES "${TF}/Graphics/Direct3D12/Direct3D12.c")

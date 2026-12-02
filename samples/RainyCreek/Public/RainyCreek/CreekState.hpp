@@ -31,7 +31,7 @@ struct Instance {
 
 class CreekState {
 public:
-    CreekState();
+    explicit CreekState(Lighting initialLighting = Lighting::Night, bool lamps = true);
     void Update(double dt);
     void Apply(Command command);
     void AdjustExposure(float amount);
@@ -41,6 +41,7 @@ public:
     const std::vector<Instance>& Instances() const;
 
 private:
+    Settings initialSettings_;
     Settings settings_;
     double time_ = 0;
     std::vector<Instance> instances_;

@@ -152,6 +152,14 @@
       "files": 4,
       "version": "2K Rock 3",
       "manifest_sha256": "f710e9bb455672c6a59ebfb578dfc51ad838c5d2e184e47c14f829488624c274"
+    },
+    {
+      "name": "TropicalCoast",
+      "source": "https://polyhaven.com/",
+      "license": "CC0-1.0",
+      "files": 14,
+      "version": "2K Boulder 01, Rock 07, and Damp Beach Sand",
+      "manifest_sha256": "21af37ea62c240eace583efee0b16363186932548573f6a813e379cea84c75e9"
     }
   ],
   "admission": "Existing CC0 graphics/audio plus the official Public Domain DungGeunMo Korean font; source grants, archive CRC/SHA-256 and copied-byte roster verified manually."

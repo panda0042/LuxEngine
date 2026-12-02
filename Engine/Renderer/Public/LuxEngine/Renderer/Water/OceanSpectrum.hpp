@@ -27,6 +27,7 @@ struct OceanSpectrumSettings {
     double foamSoftness = 0.35;
     uint32 seed = 1;
     std::array<OceanSwell, 3> swells{};
+    double foamHalfLifeSeconds = 0;
 };
 
 struct OceanSample {
@@ -39,6 +40,9 @@ struct OceanSample {
 
 LUX_API OceanSample SampleCoastalBreaker(Vec2 xz, double time, float height);
 LUX_API double SampleCoastalBreakerHorizontal(Vec2 xz, double time, float height);
+LUX_API OceanSample SampleCoastalSpillingBreaker(Vec2 xz, double time, float height);
+LUX_API double SampleCoastalSpillingBreakerHorizontal(Vec2 xz, double time, float height);
+LUX_API std::optional<double> CoastalSpillingCrestX(double z, double time, float height);
 
 // Periodic spectral ocean reference. Initialization seeds the wind spectrum and
 // allocates the transform workspace. Update uses a separable inverse FFT on the CPU.

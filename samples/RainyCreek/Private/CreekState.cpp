@@ -20,7 +20,8 @@ private:
 };
 } // namespace
 
-CreekState::CreekState() {
+CreekState::CreekState(Lighting initialLighting, bool lamps)
+    : initialSettings_{.lighting = initialLighting, .lamps = lamps}, settings_(initialSettings_) {
     Sequence random;
     const auto add = [&](std::string model, float x, float z, float size, bool vegetation) {
         instances_.push_back({std::move(model),
@@ -64,7 +65,7 @@ void CreekState::Apply(Command command) {
         settings_.paused = !settings_.paused;
         break;
     case Command::Reset:
-        settings_ = Settings{};
+        settings_ = initialSettings_;
         // 설정 초기화는 시뮬레이션 시간을 되감지 않습니다.
         break;
     case Command::Lighting:

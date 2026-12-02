@@ -67,6 +67,24 @@ void TestSpectrum() {
     Check(velocityError.Dot(velocityError) < 1e-10,
           "spectral velocity does not match temporal displacement");
 
+    settings.foamHalfLifeSeconds = .6;
+    Check(ocean.Initialize(settings) && ocean.Update(time), "initialize persistent whitecaps");
+    std::vector<double> coverage;
+    for (const auto& cell : ocean.Grid())
+        coverage.push_back(cell.foam);
+    Check(ocean.Update(time + .6), "advance one foam half-life");
+    bool foundResidue = false;
+    for (size_t i = 0; i < coverage.size(); ++i) {
+        const auto& cell = ocean.Grid()[i];
+        const double source =
+            std::clamp((settings.foamThreshold - cell.jacobian) / settings.foamSoftness, 0., 1.);
+        Check(std::abs(cell.foam - std::max(source, .5 * coverage[i])) < 1e-9,
+              "passive coverage follows elapsed simulation time");
+        foundResidue |= cell.foam > source + .01;
+    }
+    Check(foundResidue && ocean.Update(time), "releasing whitecaps and rewinding the ocean");
+    for (size_t i = 0; i < coverage.size(); ++i)
+        Check(std::abs(ocean.Grid()[i].foam - coverage[i]) < 1e-9, "seek clears foam history");
     settings.choppiness = 0;
     Check(ocean.Initialize(settings) && ocean.Update(time), "initialize height-only spectrum");
     for (const auto& p : ocean.Grid())
@@ -198,12 +216,64 @@ void TestCoastalBreaker() {
                           "the position-only query must match full breaker deformation");
 }
 
+void TestCoastalSpillingBreaker() {
+    constexpr float coastHeight = 1.12f;
+    const auto crestX = CoastalSpillingCrestX(0, 2, coastHeight);
+    const auto spillingX = CoastalSpillingCrestX(0, 2.9, coastHeight);
+    const auto alongshoreX = CoastalSpillingCrestX(8, 2, coastHeight);
+    Check(crestX && spillingX && alongshoreX && *spillingX < *crestX - 3 &&
+              std::abs(*alongshoreX - *crestX) > 1,
+          "the beach crest must travel shoreward and vary along the shoreline");
+    const auto crest = SampleCoastalSpillingBreaker({*crestX, 0}, 2, coastHeight);
+    const auto shoulder = SampleCoastalSpillingBreaker({*crestX + 2, 0}, 2, coastHeight);
+    const auto trailing = SampleCoastalSpillingBreaker({*crestX + 4.5, 0}, 2, coastHeight);
+    const auto apron = SampleCoastalSpillingBreaker({*spillingX - 4, 0}, 2.9, coastHeight);
+    Check(crest.displacement.y > .6 && crest.foam > .55 &&
+              shoulder.displacement.y > .6 * crest.displacement.y && apron.foam > .35 &&
+              apron.displacement.y < .25,
+          "a broad shoulder must spill into a low shoreward foam apron");
+    Check(trailing.displacement.y > .28 * crest.displacement.y &&
+              trailing.displacement.y < .70 * crest.displacement.y && trailing.foam < .20,
+          "the following swell must stay low and mostly clear before it breaks");
+    const auto repeated = SampleCoastalSpillingBreaker({*crestX, 0}, 258, coastHeight);
+    Check((repeated.displacement - crest.displacement)
+                      .Dot(repeated.displacement - crest.displacement) < 1e-8 &&
+              std::abs(repeated.foam - crest.foam) < 1e-4,
+          "spilling wave groups must repeat at the render clock wrap");
+    Check(!CoastalSpillingCrestX(31, 2, coastHeight) && !CoastalSpillingCrestX(0, 2, 0) &&
+              SampleCoastalSpillingBreaker({16, 0}, 2, coastHeight).foam == 0,
+          "the beach profile must fade out at the coastal strip limits");
+
+    constexpr double dx = .125;
+    constexpr float roughSeaHeight = 1.48f;
+    for (float height : {coastHeight, roughSeaHeight, 4.f})
+        for (double time : {-253.28, 0., 1.5, 2., 2.72, 3.1, 7.25, 13.75})
+            for (double z : {-31., -23.5, -8., 0., 12., 30., 31.}) {
+                auto previous = SampleCoastalSpillingBreaker({-14.5, z}, time, height);
+                for (double x = -14.5 + dx; x <= 16.5; x += dx) {
+                    const auto wave = SampleCoastalSpillingBreaker({x, z}, time, height);
+                    const double spacing = dx + wave.displacement.x - previous.displacement.x;
+                    Check(spacing > .60 * dx && SampleCoastalSpillingBreakerHorizontal(
+                                                    {x, z}, time, height) == wave.displacement.x,
+                          "beach breakers must not fold and position queries must agree");
+                    if (height <= roughSeaHeight) {
+                        const double slopeLimit = height == coastHeight ? .80 : 1.10;
+                        Check(std::abs(wave.displacement.y - previous.displacement.y) <
+                                  slopeLimit * spacing,
+                              "cinematic and rough surf must not form a vertical face");
+                    }
+                    previous = wave;
+                }
+            }
+}
+
 } // namespace
 
 int main() {
     try {
         TestSpectrum();
         TestCoastalBreaker();
+        TestCoastalSpillingBreaker();
         TestBuoyancy();
         std::cout << "Ocean FFT, surface queries, Jacobian foam and Jolt buoyancy verified\n";
         return 0;

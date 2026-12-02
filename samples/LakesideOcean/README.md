@@ -30,8 +30,9 @@ Run `SampleLakesideOcean --benchmark --rt on` and `--benchmark --rt off` on a ba
 
 `--beach`를 선택하면 밝은 모래, 젖은 해안 띠, 화강암, 야자수가 있는 열대 해안을 렌더링합니다. 얕은 수심에 맞춰 굴절 광로를 줄이고, 포말과 해저 카우스틱을 월드 좌표에 고정합니다. 바다의 쇄파와 해안선의 포말을 함께 표현합니다. Jolt의 정적 해저 콜라이더는 화면에 보이는 해안과 같은 높이 함수를 사용합니다. 부표가 움직이는 수면으로 진입하는 위치와 상대 속도로 물보라와 잔거품을 발생시킵니다.
 
-- `WASD`는 기본 시점에서 이동하고, 마우스 오른쪽 버튼을 드래그하면 시점을 돌립니다.
-- `V`는 해안 시점과 기본 시점을 전환합니다. `P`는 앞쪽 부표에 위쪽 임펄스를 주어 재입수 반응을 볼 수 있게 합니다.
+- 기본 시점에서는 `WASD`로 해안을 걷고, 낮은 쇄파 시점(`--view breakers`)에서는 `WASD`로 자유롭게 이동합니다. 마우스 오른쪽 버튼을 누른 채 드래그하면 시점을 돌립니다.
+- 낮은 쇄파 시점에서 `Q`는 하강, `E`는 상승, `Shift`는 빠른 이동, `Ctrl`은 느린 이동입니다. `Home`을 누르면 처음 구도로 돌아갑니다.
+- `V`는 기본, 해안, 낮은 쇄파, 수직 항공 시점을 순환합니다. `P`는 앞쪽 부표에 위쪽 임펄스를 주어 재입수 반응을 볼 수 있게 합니다.
 - `--ocean-grid 128|256`으로 FFT 격자를 선택합니다. 기본 해변 모드는 256을 사용합니다. `R`은 수면 반사·굴절과 방향광의 하드웨어 그림자를 전환합니다.
 
 가까운 해안 바위는 2K 촬영 기반 PBR 맵을 1.5m 길이로 삼면 투영합니다. 배포 폴더에서 맵을 찾을 수 없으면 절차 재질을 사용합니다. [Rock 3 · Rob Tuytel · CC0](https://polyhaven.com/a/rock_3)
@@ -39,10 +40,34 @@ Run `SampleLakesideOcean --benchmark --rt on` and `--benchmark --rt off` on a ba
 ```powershell
 .\SampleLakesideOcean.exe --beach --size 1920x1080
 .\SampleLakesideOcean.exe --beach --size 1920x1080 --view waterline --capture beach.ppm --tick 120
+.\SampleLakesideOcean.exe --cinematic --view aerial --capture surf.ppm --tick 120
+.\SampleLakesideOcean.exe --cinematic --view aerial --sequence surf-frames --frames 180
+.\SampleLakesideOcean.exe --cinematic --view breakers --size 1920x1080 --dlss quality
 .\SampleLakesideOcean.exe --beach --size 1920x1080 --benchmark --ocean-grid 128
 .\SampleLakesideOcean.exe --beach --size 1920x1080 --benchmark --ocean-grid 256
 .\SampleLakesideOcean.exe --beach --smoke-test
 ```
+
+## 황혼의 해안
+
+`--view shallows`는 수면과 바닥 무늬를 함께 검사하는 근접 시점입니다. 실행 중에는 쇄파 자유 카메라와 같은 이동·회전 조작을 사용합니다. 같은 구도의 캡처는 `--cinematic --view shallows --tick 190 --capture shallows.ppm`으로 재현할 수 있습니다.
+
+해변의 잔물결은 2048×2048 선형 RGBA 텍스처를 사용합니다. RGB에는 방향 분포가 다른 세 파장 대역의 노멀을, 알파에는 기포 피복률을 저장합니다. 모래·암석과 함께 배포되는 원본 PBR 이미지와 이 노멀 맵은 빌드 시 샘플 자산 폴더로 복사됩니다. 잔물결 텍스처를 다시 만들려면 NumPy와 Pillow가 있는 환경에서 저장소 루트 기준 `python samples/LakesideOcean/BakeCapillaryMap.py samples/Assets/LakesideOcean/coastal-capillary.png`를 실행합니다.
+
+시네마틱 모드의 미세 물보라는 최대 8개 국소 안개 볼륨으로도 조명을 받습니다. `M`은 국소 해무, `F`는 전체 안개를 전환합니다. `--sea-mist off`로 동일한 구도에서 해무를 비교할 수 있습니다. FFT 거품의 반감기는 `--foam-half-life 1.35`초가 기본이며 0을 주면 순간 압축으로 생성된 백파만 남습니다. [연구 근거와 엔진 API](../../docs/WaterSurface.md#해무와-잔류-백파)
+
+`--cinematic`은 촬영한 4K HDR 하늘의 태양 위치에 방향광을 맞춥니다. 해변에는 사진으로 스캔한 암석과 2K 모래 알베도·노멀·거칠기 맵을 사용합니다. GPU FFT 파도 위로 하늘과 지형을 레이 트레이싱하고, 수면 반사의 시간 필터와 다중 해상도 블룸, 색보정을 적용합니다.
+
+```powershell
+.\SampleLakesideOcean.exe --cinematic --size 2560x1440
+.\SampleLakesideOcean.exe --cinematic --size 3840x2160 --capture coast.ppm --dlss on
+.\SampleLakesideOcean.exe --cinematic --size 3840x2160 --capture coast-quality.ppm --dlss quality
+.\SampleLakesideOcean.exe --cinematic --size 3840x2160 --capture coast-taa.ppm --dlss off
+```
+
+Windows D3D12에서는 작업공간의 SDK를 사용하는 빌드에서 출력 해상도의 NVIDIA DLAA를 우선 선택합니다. `--dlss quality`는 장면을 SDK가 선택한 낮은 내부 해상도로 렌더링하고 출력 해상도로 업스케일합니다. SDK를 준비하려면 저장소 루트에서 `python Tools/SetupDlss.py`를 실행한 뒤 CMake 구성을 갱신합니다. 지원 장치가 없으면 엔진의 TAA로 렌더링합니다. 캡처와 벤치마크에서 `--dlss on` 또는 `--dlss quality`를 명시하면 DLSS 패스가 실행되어야 성공합니다. `--post off`는 블룸과 색보정을, `--rt off`는 레이 트레이싱을 끕니다.
+
+하늘과 해안 재질은 Poly Haven의 CC0 자료입니다. [하늘](https://polyhaven.com/a/wasteland_clouds_puresky) · [암석과 모래의 출처 및 해시](../Assets/TropicalCoast/source-manifest.json)
 
 ## 해랑이 수영
 

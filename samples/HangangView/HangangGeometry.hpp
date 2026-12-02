@@ -15,6 +15,7 @@ private:
     struct Surface {
         LuxEngine::Mesh3D mesh;
         LuxEngine::Material3D material;
+        LuxEngine::uint64 motionId = 0;
     };
 
     std::vector<Surface> surfaces_;

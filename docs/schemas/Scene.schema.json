@@ -451,6 +451,7 @@
           "minimum": 0,
           "maximum": 16
         },
+        "specular_antialiasing": { "type": "boolean" },
         "occlusion_strength": {
           "type": "number",
           "minimum": 0,

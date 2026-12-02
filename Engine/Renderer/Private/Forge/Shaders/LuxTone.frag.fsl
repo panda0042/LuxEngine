@@ -14,8 +14,7 @@ float3 NeighborColor(int2 pixel, int2 upper, float3 fallback, float aces) {
 }
 
 // Contrast-adaptive filtering along the steepest local luminance gradient.
-float3 EdgeAA(int2 pixel, float3 center, float aces) {
-    const int2 upper = int2(gScene.frameSize.xy) - 1;
+float3 EdgeAA(int2 pixel, int2 upper, float3 center, float aces) {
     const float3 north = NeighborColor(pixel - int2(0, 1), upper, center, aces);
     const float3 south = NeighborColor(pixel + int2(0, 1), upper, center, aces);
     const float3 west = NeighborColor(pixel - int2(1, 0), upper, center, aces);
@@ -40,7 +39,14 @@ ROOT_SIGNATURE(DefaultRootSignature)
 float4 PS_MAIN(FullscreenOutput In)
 {
     INIT_MAIN;
-    const int2 pixel = int2(In.position.xy);
+    int2 pixel = int2(In.position.xy);
+    int2 upper = int2(gScene.frameSize.xy) - 1;
+#if defined(DIRECT3D12)
+    uint width, height;
+    gHdrImage.GetDimensions(width, height);
+    upper = int2(width, height) - 1;
+    pixel = clamp(int2(float2(In.uv.x, 1.0f - In.uv.y) * float2(width, height)), int2(0, 0), upper);
+#endif
     float4 color = LoadTex2D(gHdrImage, NO_SAMPLER, pixel, 0);
     if (color.a <= 0.0f)
         discard;
@@ -48,6 +54,6 @@ float4 PS_MAIN(FullscreenOutput In)
     const float aces = float(flags & 1u);
     color.rgb = ToneMapSdr(color.rgb / max(color.a, 1e-6f), gScene.camera.w, aces);
     if ((flags & 2u) != 0u)
-        color.rgb = EdgeAA(pixel, color.rgb, aces);
+        color.rgb = EdgeAA(pixel, upper, color.rgb, aces);
     RETURN(color);
 }

@@ -1,6 +1,6 @@
 // Compiled inside LuxForge.cpp alongside the scene and device resource helpers.
 
-constexpr uint32_t kFogUniformStride = 1024;
+constexpr uint32_t kFogUniformStride = 1536;
 constexpr ResourceState kFogVolumeSample = RESOURCE_STATE_SHADER_RESOURCE;
 constexpr ResourceState kFogVolumeWrite = RESOURCE_STATE_UNORDERED_ACCESS;
 
@@ -17,12 +17,12 @@ struct FogConstants {
     float shadowOptions[4];
     float composite[4];
     uint32_t virtualShadowPages[4];
-    float media[4], local[4][4], localDensity[4], noiseOrigin[4];
+    float media[4], local[8][4], localInverseRadii[8][4], localAlbedo[8][4], noiseOrigin[4];
     float cloud[4], previousViewProjection[16], displacement[4];
     float pointPosition[16][4], pointRadiance[16][4];
 };
 
-static_assert(sizeof(FogConstants) == 960 && sizeof(FogConstants) <= kFogUniformStride);
+static_assert(sizeof(FogConstants) == 1264 && sizeof(FogConstants) <= kFogUniformStride);
 
 void ShutdownFog(LuxForgeDevice* device) {
     auto* fog = device->fog;
@@ -177,7 +177,8 @@ void FillFogConstants(LuxForgeDevice* device, const LuxForgeScene& scene, bool s
     std::memcpy(fog.options, scene.fogOptions, sizeof(fog.options));
     std::memcpy(fog.media, scene.fogMedia, sizeof(fog.media));
     std::memcpy(fog.local, scene.fogLocal, sizeof(fog.local));
-    std::memcpy(fog.localDensity, scene.fogLocalDensity, sizeof(fog.localDensity));
+    std::memcpy(fog.localInverseRadii, scene.fogLocalInverseRadii, sizeof(fog.localInverseRadii));
+    std::memcpy(fog.localAlbedo, scene.fogLocalAlbedo, sizeof(fog.localAlbedo));
     for (uint32_t axis = 0; axis < 3; ++axis)
         fog.noiseOrigin[axis] =
             static_cast<float>(std::remainder(scene.temporalOrigin[axis], 512.));
