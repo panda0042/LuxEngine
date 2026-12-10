@@ -1,6 +1,7 @@
 #include <LuxEngine/EntryPoint.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/SceneManager.hpp>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -162,6 +163,7 @@ void TestInheritanceAndInstances(const fs::path& directory) {
     localSettings.render3D.sun.color.x = .4f;
     localSettings.render3D.sun.direction.x = 0;
     localSettings.render3D.shadows = false;
+    localSettings.render3D.fog.densityVariation = .25f;
     Check(target.SetSettings(localSettings), "local rendering settings override configures");
     target.DestroyEntity(Entity(deletedLocal, &target));
     source.GetComponent<TransformComponent>(changed).position.x = 8;
@@ -176,7 +178,19 @@ void TestInheritanceAndInstances(const fs::path& directory) {
     settings.render3D.showSkybox = true;
     settings.render3D.screenSpaceAntialiasing = true;
     settings.render3D.temporalAntialiasing = true;
+    settings.render3D.temporalSharpness = .75f;
+    settings.render3D.temporalDebugView = TemporalDebugView::Velocity;
+    settings.render3D.motionBlurShutter = .5f;
+    settings.render3D.physicalCamera.motionBlur = true;
+    settings.render3D.cascadedShadows = true;
     settings.render3D.rayTracing.waterReflections = true;
+    settings.render3D.foliageInteractions[0] = {{2, 3}, 4, .5f};
+    auto& fog = settings.render3D.fog;
+    fog.densityVariation = .5f;
+    fog.multipleScattering = .25f;
+    fog.historyWeight = .75f;
+    fog.volumes.push_back(
+        {.center = {1, 2, 3}, .axisScale = {2, 1, 3}, .albedo = std::array{.25, .5, .75}});
     Check(source.SetSettings(settings), "updated settings are valid");
     Save(source, file);
     Check(manager.RefreshInstances(target, error), "inheritance refresh succeeds: " + error);
@@ -196,17 +210,31 @@ void TestInheritanceAndInstances(const fs::path& directory) {
     Check(render.screenSpaceAntialiasing && render.temporalAntialiasing &&
               render.rayTracing.waterReflections,
           "inherited antialiasing and water reflections follow source changes");
+    Check(render.temporalSharpness == .75f &&
+              render.temporalDebugView == TemporalDebugView::Velocity &&
+              render.motionBlurShutter == .5f && render.physicalCamera.motionBlur &&
+              render.cascadedShadows,
+          "inherited temporal, motion blur, and shadow settings follow source changes");
+    Check(render.foliageInteractions == settings.render3D.foliageInteractions &&
+              render.fog.densityVariation == .25f && render.fog.multipleScattering == .25f &&
+              render.fog.historyWeight == .75f && render.fog.volumes == fog.volumes,
+          "inherited foliage and fog settings update while preserving a local fog override");
     auto overriddenSettings = target.GetSettings();
     overriddenSettings.exposure = .3f;
     overriddenSettings.render3D.screenSpaceAntialiasing = false;
     overriddenSettings.render3D.temporalAntialiasing = false;
     overriddenSettings.render3D.rayTracing.waterReflections = false;
+    overriddenSettings.render3D.temporalSharpness = .875f;
+    overriddenSettings.render3D.fog.volumes.front().axisScale.x = 4;
     Check(target.SetSettings(overriddenSettings), "local settings override configures");
     const auto savedTarget = directory / "Scenes/derived.lux";
     Save(target, savedTarget);
     Check(target.Deserialize(Utf8(savedTarget)), "saved inherited scene reloads");
     settings.exposure = 2.5f;
     settings.clearColor.x = .7f;
+    settings.render3D.temporalSharpness = .5f;
+    fog.volumes.front().axisScale.x = 3;
+    fog.historyWeight = .5f;
     Check(source.SetSettings(settings), "source updates an independent settings field");
     Save(source, file);
     Check(manager.RefreshInstances(target, error) && target.GetSettings().exposure == .3f &&
@@ -216,6 +244,10 @@ void TestInheritanceAndInstances(const fs::path& directory) {
     Check(!refreshedRender.screenSpaceAntialiasing && !refreshedRender.temporalAntialiasing &&
               !refreshedRender.rayTracing.waterReflections,
           "local antialiasing and water reflection overrides survive save, reload, and refresh");
+    Check(refreshedRender.temporalSharpness == .875f && refreshedRender.fog.historyWeight == .5f &&
+              refreshedRender.fog.volumes.size() == 1 &&
+              refreshedRender.fog.volumes.front().axisScale.x == 4,
+          "local sharpness and fog volume overrides survive save, reload, and refresh");
     const auto group = target.CreateEntity("editor group").GetId();
     Check(target.SetParent(root, group, false), "an inherited root can be organized into a group");
     settings.clearColor.y = .6f;
@@ -276,6 +308,86 @@ void TestInheritancePreservesDescendants(const fs::path& directory) {
     Check(Mapped(target, root, leaf) == 0 &&
               !target.HasComponent<InstanceSourceComponent>(localLeaf),
           "preserved descendants of deleted source entities become local entities");
+}
+
+void TestInheritedSettingsConflict(const fs::path& directory) {
+    Scene source;
+    const auto actor = AddSprite(source, "source actor", 1);
+    const auto file = directory / "Scenes/settings-conflict.lux";
+    Save(source, file);
+    SceneManager manager;
+    Scene target;
+    std::string error;
+    const auto root = manager.AddSceneInstance(target, file, SceneReferenceMode::Inherited, error);
+    Check(root != 0, "conflict fixture instantiates: " + error);
+    const auto localId = Mapped(target, root, actor);
+    Check(localId != 0, "conflict fixture maps the source entity");
+
+    auto local = target.GetSettings();
+    local.render3D.metering.minEV = 2;
+    Check(target.SetSettings(local), "local exposure limits are valid");
+    const auto before = Snapshot(target);
+    const Entity handle(localId, &target);
+
+    auto updated = source.GetSettings();
+    updated.render3D.metering.maxEV = 1;
+    updated.render3D.temporalSharpness = .75f;
+    source.GetComponent<TransformComponent>(actor).position.x = 3;
+    Check(source.SetSettings(updated), "updated source exposure limits are valid");
+    Save(source, file);
+    Check(!manager.RefreshInstances(target, error) &&
+              error.find(Utf8(file.filename())) != std::string::npos &&
+              Snapshot(target) == before && handle &&
+              handle.GetComponent<TransformComponent>().position.x == 1,
+          "incompatible exposure limits preserve the live scene and entity handles");
+
+    updated.render3D.metering.maxEV = 3;
+    Check(source.SetSettings(updated), "repaired source exposure limits are valid");
+    Save(source, file);
+    Check(manager.RefreshInstances(target, error) && error.empty(),
+          "repaired source can be retried");
+    const auto& render = target.GetSettings().render3D;
+    Check(render.metering.minEV == 2 && render.metering.maxEV == 3 &&
+              render.temporalSharpness == .75f &&
+              target.GetComponent<TransformComponent>(localId).position.x == 3,
+          "retry merges source changes and retains the local exposure override");
+}
+
+void TestRefreshAfterExternalReplacement(const fs::path& directory) {
+    Scene source;
+    const auto actor = AddSprite(source, "older", 1);
+    const auto file = directory / "Scenes/replaced.lux";
+    Save(source, file);
+    const auto originalSize = fs::file_size(file);
+    const auto originalTime = fs::last_write_time(file);
+    SceneManager manager;
+    Scene target;
+    std::string error;
+    const auto root = manager.AddSceneInstance(target, file, SceneReferenceMode::Inherited, error);
+    Check(root != 0, "replacement fixture instantiates: " + error);
+    const auto localId = Mapped(target, root, actor);
+    Check(localId != 0, "replacement fixture maps the source entity");
+
+    const auto replaceWithoutStampChange = [&](const char* tag) {
+        source.GetComponent<TagComponent>(actor).tag = tag;
+        Save(source, file);
+        fs::last_write_time(file, originalTime);
+        Check(fs::file_size(file) == originalSize && fs::last_write_time(file) == originalTime,
+              "external replacement keeps both cached file stamps");
+    };
+    replaceWithoutStampChange("newer");
+    Check(manager.RefreshInstances(target, error) &&
+              target.GetComponent<TagComponent>(localId).tag == "newer",
+          "explicit refresh-all reads files even if their stamps are unchanged");
+    replaceWithoutStampChange("third");
+    Check(manager.RefreshInstance(target, root, error) &&
+              target.GetComponent<TagComponent>(localId).tag == "third",
+          "explicit single refresh reads files even if their stamps are unchanged");
+    replaceWithoutStampChange("final");
+    target.GetComponent<TagComponent>(localId).tag = "local";
+    Check(manager.RevertInstance(target, root, error) &&
+              target.GetComponent<TagComponent>(localId).tag == "final",
+          "reverting local edits reads the current source with unchanged stamps");
 }
 
 void TestNestedAndPortablePaths(const fs::path& directory) {
@@ -915,20 +1027,37 @@ void TestCyclesAndFailurePreservation(const fs::path& directory) {
               Snapshot(source) == stateBefore,
           "failed composed saves preserve live state, path context and original file bytes");
     Scene target;
+    Scene healthy;
+    const auto healthyActor = AddSprite(healthy, "healthy actor", 2);
+    const auto healthyFile = directory / "Scenes/healthy.lux";
+    Save(healthy, healthyFile);
+    const auto healthyRoot =
+        manager.AddSceneInstance(target, healthyFile, SceneReferenceMode::Nested, error);
+    Check(healthyRoot != 0, "healthy dependency is composed first");
     const auto root =
         manager.AddSceneInstance(target, sourceFile, SceneReferenceMode::Nested, error);
     Check(root != 0, "failure-preservation target creates");
     const auto before = Snapshot(target);
+    const auto healthyLocal = Mapped(target, healthyRoot, healthyActor);
+    Check(healthyLocal != 0, "healthy fixture maps the source entity");
+    const Entity healthyHandle(healthyLocal, &target);
+    healthy.GetComponent<TransformComponent>(healthyActor).position.x = 5;
+    Save(healthy, healthyFile);
     {
         std::ofstream broken(sourceFile, std::ios::binary | std::ios::trunc);
         broken << "not a scene";
     }
-    Check(!manager.RefreshInstances(target, error) && Snapshot(target) == before,
-          "a corrupt dependency cannot partially replace a live scene");
+    Check(!manager.RefreshInstances(target, error) && Snapshot(target) == before && healthyHandle &&
+              healthyHandle.GetComponent<TransformComponent>().position.x == 2,
+          "a corrupt later dependency rolls back an earlier staged change");
     Check(
         !manager.AddSceneInstance(target, sourceFile, static_cast<SceneReferenceMode>(42), error) &&
             Snapshot(target) == before,
         "invalid reference modes fail without changing authored data");
+    Save(source, sourceFile);
+    Check(manager.RefreshInstances(target, error) &&
+              target.GetComponent<TransformComponent>(healthyLocal).position.x == 5,
+          "repairing a corrupt dependency allows the full staged refresh to be retried");
 }
 
 void TestReferenceLimits(const fs::path& directory) {
@@ -991,6 +1120,8 @@ int RunSceneManagerTests(int, char**) {
             Files files;
             TestInheritanceAndInstances(files.root);
             TestInheritancePreservesDescendants(files.root);
+            TestInheritedSettingsConflict(files.root);
+            TestRefreshAfterExternalReplacement(files.root);
         }
         {
             Files files;

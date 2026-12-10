@@ -197,6 +197,9 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
             newRender.screenSpaceAntialiasing);
     inherit(render.temporalAntialiasing, oldRender.temporalAntialiasing,
             newRender.temporalAntialiasing);
+    inherit(render.temporalDebugView, oldRender.temporalDebugView, newRender.temporalDebugView);
+    inherit(render.temporalSharpness, oldRender.temporalSharpness, newRender.temporalSharpness);
+    inherit(render.motionBlurShutter, oldRender.motionBlurShutter, newRender.motionBlurShutter);
     inherit(render.gtaoRadius, oldRender.gtaoRadius, newRender.gtaoRadius);
     inherit(render.contactShadowDistance, oldRender.contactShadowDistance,
             newRender.contactShadowDistance);
@@ -252,6 +255,8 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
     inherit(render.physicalCamera.iso, oldRender.physicalCamera.iso, newRender.physicalCamera.iso);
     inherit(render.physicalCamera.shutterSeconds, oldRender.physicalCamera.shutterSeconds,
             newRender.physicalCamera.shutterSeconds);
+    inherit(render.physicalCamera.motionBlur, oldRender.physicalCamera.motionBlur,
+            newRender.physicalCamera.motionBlur);
     inherit(render.physicalCamera.fNumber, oldRender.physicalCamera.fNumber,
             newRender.physicalCamera.fNumber);
     inherit(render.physicalCamera.sensorHeightMm, oldRender.physicalCamera.sensorHeightMm,
@@ -284,6 +289,8 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
     inherit(render.lensDistortion, oldRender.lensDistortion, newRender.lensDistortion);
     inherit(render.lensFlareStrength, oldRender.lensFlareStrength, newRender.lensFlareStrength);
     inherit(render.cloudCoverage, oldRender.cloudCoverage, newRender.cloudCoverage);
+    inherit(render.foliageInteractions, oldRender.foliageInteractions,
+            newRender.foliageInteractions);
     inherit(render.rainfall, oldRender.rainfall, newRender.rainfall);
     inherit(render.surfaceWetness, oldRender.surfaceWetness, newRender.surfaceWetness);
     inherit(render.weatherTime, oldRender.weatherTime, newRender.weatherTime);
@@ -291,6 +298,7 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
     inherit(render.windVelocity.y, oldRender.windVelocity.y, newRender.windVelocity.y);
     inherit(render.shadows, oldRender.shadows, newRender.shadows);
     inherit(render.virtualShadows, oldRender.virtualShadows, newRender.virtualShadows);
+    inherit(render.cascadedShadows, oldRender.cascadedShadows, newRender.cascadedShadows);
     inherit(render.shadowResolution, oldRender.shadowResolution, newRender.shadowResolution);
     inherit(render.shadowRange, oldRender.shadowRange, newRender.shadowRange);
     inherit(render.shadowDepthBias, oldRender.shadowDepthBias, newRender.shadowDepthBias);
@@ -335,6 +343,10 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
     inherit(fog.baseHeight, oldFog.baseHeight, newFog.baseHeight);
     inherit(fog.anisotropy, oldFog.anisotropy, newFog.anisotropy);
     inherit(fog.rayTracedShadows, oldFog.rayTracedShadows, newFog.rayTracedShadows);
+    inherit(fog.densityVariation, oldFog.densityVariation, newFog.densityVariation);
+    inherit(fog.multipleScattering, oldFog.multipleScattering, newFog.multipleScattering);
+    inherit(fog.historyWeight, oldFog.historyWeight, newFog.historyWeight);
+    inherit(fog.volumes, oldFog.volumes, newFog.volumes);
     return result;
 }
 
@@ -996,7 +1008,8 @@ void SceneManager::State::RefreshOne(Scene& target, uint32 root, Scene& source, 
                                                                 previous.GetSettings(),
                                                                 source.GetSettings())
                                             : source.GetSettings()))
-            throw std::runtime_error("상속된 씬 설정을 적용할 수 없습니다.");
+            throw std::runtime_error("원본 씬과 로컬 씬의 설정을 함께 적용할 수 없습니다: " +
+                                     reference.path);
     if (!source.SerializeToString(reference.baseline))
         throw std::runtime_error("참조된 씬의 기준 상태를 저장할 수 없습니다.");
     reference.loaded = true;

@@ -4,6 +4,7 @@
 #include <LuxEngine/Platform/Window.hpp>
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <cmath>
 #include <unordered_map>
 #include <vector>
 
@@ -214,8 +215,9 @@ void Window::ProcessEvent(const SDL_Event& event) {
             (*callback)(e);
         }
     } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
-        if (callback) {
-            MouseScrolledEvent e(event.wheel.x, event.wheel.y);
+        if (callback && std::isfinite(event.wheel.x) && std::isfinite(event.wheel.y)) {
+            const float sign = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.f : 1.f;
+            MouseScrolledEvent e(event.wheel.x * sign, event.wheel.y * sign);
             (*callback)(e);
         }
     } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
