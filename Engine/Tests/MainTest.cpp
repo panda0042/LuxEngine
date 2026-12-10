@@ -22,6 +22,7 @@
 #include <string_view>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1500,6 +1501,30 @@ void WindowEvents() {
         Check(window.GetWidth() == 400 && window.GetHeight() == 300,
               "window dimensions stay current");
 
+        std::vector<std::pair<float, float>> scrolls;
+        window.SetEventCallback([&](Event& event) {
+            EventDispatcher dispatcher(event);
+            dispatcher.Dispatch<MouseScrolledEvent>([&](const MouseScrolledEvent& scroll) {
+                scrolls.emplace_back(scroll.GetXOffset(), scroll.GetYOffset());
+                return true;
+            });
+        });
+        SDL_Event wheel{};
+        wheel.type = SDL_EVENT_MOUSE_WHEEL;
+        wheel.wheel.windowID = SDL_GetWindowID(handle);
+        wheel.wheel.x = .5f;
+        wheel.wheel.y = -1.25f;
+        Check(SDL_PushEvent(&wheel), "normal mouse wheel event queued");
+        wheel.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+        wheel.wheel.x = -.5f;
+        wheel.wheel.y = 1.25f;
+        Check(SDL_PushEvent(&wheel), "flipped mouse wheel event queued");
+        window.PollEvents();
+        Check(scrolls.size() == 2 && scrolls[0] == std::pair{.5f, -1.25f} &&
+                  scrolls[1] == scrolls[0],
+              "mouse wheel offsets are consistent for normal and flipped SDL events");
+        window.SetEventCallback({});
+
         SDL_Event event{};
         event.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
         event.window.windowID = SDL_GetWindowID(handle) + 1;
@@ -1864,13 +1889,23 @@ void WindowEvents() {
         first.PollEvents();
         SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
         int firstEvents = 0, keys = 0, clicks = 0, focus = 0, closes = 0;
+        std::vector<std::pair<float, float>> wheelOffsets;
         first.SetEventCallback([&](Event&) { ++firstEvents; });
         second.SetEventCallback([&](Event& event) {
             keys += event.GetEventType() == EventType::KeyPressed;
             clicks += event.GetEventType() == EventType::MouseButtonPressed;
             focus += event.GetEventType() == EventType::WindowLostFocus;
             closes += event.GetEventType() == EventType::WindowClose;
+            EventDispatcher dispatcher(event);
+            dispatcher.Dispatch<MouseScrolledEvent>([&](const MouseScrolledEvent& wheel) {
+                wheelOffsets.emplace_back(wheel.GetXOffset(), wheel.GetYOffset());
+                return true;
+            });
         });
+        Window closed;
+        Check(closed.Initialize(props), "window for a stale event initializes");
+        const auto closedId = SDL_GetWindowID(closed.GetNativeHandle());
+        closed.Shutdown();
         const auto target = SDL_GetWindowID(second.GetNativeHandle());
         SDL_Event event{};
         event.type = SDL_EVENT_KEY_DOWN;
@@ -1882,6 +1917,22 @@ void WindowEvents() {
         event.button.windowID = target;
         event.button.button = SDL_BUTTON_LEFT;
         Check(SDL_PushEvent(&event), "routed click queued");
+        event = {};
+        event.type = SDL_EVENT_MOUSE_WHEEL;
+        event.wheel.windowID = closedId;
+        event.wheel.y = 1;
+        Check(SDL_PushEvent(&event), "wheel event for a closed window queued");
+        event.wheel.windowID = target;
+        event.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+        event.wheel.x = std::numeric_limits<float>::quiet_NaN();
+        event.wheel.y = 0;
+        Check(SDL_PushEvent(&event), "invalid horizontal wheel event queued");
+        event.wheel.x = 0;
+        event.wheel.y = std::numeric_limits<float>::infinity();
+        Check(SDL_PushEvent(&event), "invalid vertical wheel event queued");
+        event.wheel.x = -.25f;
+        event.wheel.y = 0;
+        Check(SDL_PushEvent(&event), "horizontal wheel event queued for the second window");
         for (const auto type : {SDL_EVENT_WINDOW_FOCUS_LOST, SDL_EVENT_WINDOW_CLOSE_REQUESTED}) {
             event = {};
             event.type = type;
@@ -1894,6 +1945,8 @@ void WindowEvents() {
         Check(first.IsRunning() && !second.IsRunning() && firstEvents == 0 && keys == 1 &&
                   clicks == 1 && focus == 1 && closes == 1,
               "poll order does not lose or misroute another window's input and close events");
+        Check(wheelOffsets.size() == 1 && wheelOffsets[0] == std::pair{.25f, 0.f},
+              "only valid wheel offsets from the addressed live window are delivered");
     }
     Input::Shutdown();
     SDL_Quit();
