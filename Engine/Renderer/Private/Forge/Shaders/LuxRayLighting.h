@@ -438,10 +438,10 @@ float3 DecodeRayNormal(float2 encoded) {
 float4 PreviousDiffuse(float3 position, float3 objectPosition, float3 normal, uint drawIndex) {
     if (gScene.diffuseTemporal.x < 0.5f)
         return float4(0, 0, 0, 0);
-    const float tag = InstanceField(drawIndex, previousWind.y);
-    const float4 clip = tag > 0.0f
-                            ? mul(InstanceField(drawIndex, previousMvp), float4(objectPosition, 1))
-                            : mul(gScene.previousDiffuseViewProjection, float4(position, 1));
+    const float tag = InstanceField(float, drawIndex, previousWind.y);
+    const float4 clip =
+        tag > 0.0f ? mul(InstanceField(float4x4, drawIndex, previousMvp), float4(objectPosition, 1))
+                   : mul(gScene.previousDiffuseViewProjection, float4(position, 1));
     if (clip.w <= 0.0f || clip.w > 65504.0f)
         return float4(0, 0, 0, 0);
     const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
@@ -460,7 +460,7 @@ float3 TemporalDiffuse(float3 position, float3 objectPosition, float3 normal, ui
     const float4 previous = PreviousDiffuse(position, objectPosition, normal, drawIndex);
     const float depth = dot(position - gScene.camera.xyz, gScene.forward.xyz);
     guide = float4(EncodeRayNormal(normal), min(depth, 65504.0f),
-                   InstanceField(drawIndex, previousWind.y));
+                   InstanceField(float, drawIndex, previousWind.y));
     const uint phase = uint(gScene.rayOptions.x) >> 11u;
     // A negative weight forces a fresh sample even if reprojection follows the same parity.
     [branch] if (previous.w > 0.0f && (((pixel.x >> 1u) ^ (pixel.y >> 1u) ^ phase) & 1u) != 0u) {

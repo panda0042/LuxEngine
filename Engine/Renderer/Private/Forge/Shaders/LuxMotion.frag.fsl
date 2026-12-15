@@ -18,7 +18,7 @@ float4 PS_MAIN(MotionVertex In)
         BelowAlphaCutoff(SampleMaterial(gTexture, In.uvAlpha.xy).a, In.uvAlpha.z, In.uvAlpha.xy, In.position.xy, In.drawIndex))
         discard;
     if (In.previousClip.w <= 0.0f || In.previousClip.w > 65504.0f)
-        RETURN(float4(0.0f, 0.0f, 0.0f, -InstanceField(In.drawIndex, previousWind.y)));
+        RETURN(float4(0.0f, 0.0f, 0.0f, -InstanceField(float, In.drawIndex, previousWind.y)));
     const float2 delta = In.previousClip.xy / In.previousClip.w - In.currentClip.xy / In.currentClip.w;
-    RETURN(float4(delta * float2(0.5f, -0.5f), In.previousClip.w, InstanceField(In.drawIndex, previousWind.y)));
+    RETURN(float4(delta * float2(0.5f, -0.5f), In.previousClip.w, InstanceField(float, In.drawIndex, previousWind.y)));
 }

@@ -20,7 +20,8 @@ uint SceneDrawIndex(uint instanceId, float compactBase) {
 }
 #endif
 
-#define InstanceField(index, field) ((index) == 0u ? gDraw.field : gSceneDraws[index].field)
+#define InstanceField(type, index, field)                                                          \
+    ((index) == 0u ? type(gDraw.field) : type(gSceneDraws[index].field))
 #define MaterialSampleGrad(tex, sampler, uv)                                                       \
     SampleGradTex2D(tex, sampler, uv, ddx(uv) * gScene.skyLighting.z,                              \
                     ddy(uv) * gScene.skyLighting.z)
@@ -81,7 +82,7 @@ float SpatialMaskThreshold(int2 pixel, uint seed) {
 }
 
 bool BelowLodCoverage(float2 position, uint drawIndex) {
-    const float transition = InstanceField(drawIndex, lod.x);
+    const float transition = InstanceField(float, drawIndex, lod.x);
     if (transition == 0.0f)
         return false;
     const float sampleValue = SpatialMaskThreshold(int2(position), 0u);
@@ -101,7 +102,7 @@ bool BelowAlphaCutoff(float alpha, float tintAlpha, float2 uv, float2 position, 
         }
         const float lod = log2(max(footprint * gScene.skyLighting.z, 1.0f));
         const float coverageWeight = saturate(lod);
-        const uint seed = uint(InstanceField(drawIndex, lod.w));
+        const uint seed = uint(InstanceField(float, drawIndex, lod.w));
         const float threshold = gDraw.textureOptions.z > 1.5f && lod > 0.0f
                                     ? FilteredMaskThreshold(uv * gDraw.textureOptions.xy, lod, seed)
                                     : SpatialMaskThreshold(int2(position), seed);

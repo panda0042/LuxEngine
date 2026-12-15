@@ -26,7 +26,7 @@ ShadowOutput VS_MAIN(VSInput In, SV_InstanceID(uint) instanceId)
     ShadowOutput Out;
     const uint drawIndex = SceneDrawIndex(instanceId, gDraw.visibility.y);
     Out.drawIndex = drawIndex;
-    const float4x4 model = InstanceField(drawIndex, model);
+    const float4x4 model = InstanceField(float4x4, drawIndex, model);
     float4 world = mul(model, float4(In.position, 1.0f));
     if (In.vertexData.x < 0.0f) {
         const float dy = TerrainHeightOffset(In.vertexData, world.xz - gScene.camera.xz);
@@ -34,7 +34,7 @@ ShadowOutput VS_MAIN(VSInput In, SV_InstanceID(uint) instanceId)
     }
     world.xyz += WindOffset(world.xyz, In.vertexData.x, gScene.wind.z);
     Out.position = mul(gScene.shadowMatrix, world);
-    Out.color = In.color * InstanceField(drawIndex, albedo);
+    Out.color = In.color * InstanceField(float4, drawIndex, albedo);
     Out.uv = In.uv;
     RETURN(Out);
 }

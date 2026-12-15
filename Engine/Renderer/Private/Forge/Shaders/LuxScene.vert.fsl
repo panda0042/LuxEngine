@@ -44,13 +44,13 @@ MeshOutput VS_MAIN(VSInput In, SV_InstanceID(uint) instanceId)
     MeshOutput Out;
     const uint drawIndex = SceneDrawIndex(instanceId, gDraw.visibility.x);
     Out.drawIndex = drawIndex;
-    const float4x4 model = InstanceField(drawIndex, model);
+    const float4x4 model = InstanceField(float4x4, drawIndex, model);
     float4 world = mul(model, float4(In.position, 1.0f));
     if (In.vertexData.x < 0.0f) {
         const float dy = TerrainHeightOffset(In.vertexData, world.xz - gScene.camera.xz);
         world += mul(model, float4(0, dy, 0, 0));
     }
-    Out.color = In.color * InstanceField(drawIndex, albedo);
+    Out.color = In.color * InstanceField(float4, drawIndex, albedo);
     if (gDraw.water.w > 1.0f)
         Out.color.a = In.color.a;
     Out.uv = In.uv;
