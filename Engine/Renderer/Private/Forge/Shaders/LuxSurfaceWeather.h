@@ -1,25 +1,56 @@
 #ifndef LUX_SURFACE_WEATHER_H
 #define LUX_SURFACE_WEATHER_H
 
-// Integer spatial and temporal periods keep the phase continuous through large-world
-// camera rebases and the wrapped weather clock. Frequencies approximate gravity-capillary
-// dispersion on a deep freshwater surface. Each wavelength is represented by a wave pair.
+// Periodic complex amplitudes decorrelate the wave trains without jumps at world rebases.
+float2 RippleAmplitude(uint2 cell, uint mask, uint seed) {
+    uint h = (cell.x & mask) * 0x9e3779b9u ^ (cell.y & mask) * 0x85ebca6bu ^ seed;
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    h ^= h >> 16u;
+    return float2(float(h & 65535u), float(h >> 16u)) * (2.0f / 65535.0f) - 1.0f;
+}
+
+float2 RipplePacket(float2 pos, uint cells, uint seed) {
+    const float2 p = frac(pos) * float(cells);
+    const uint2 cell = uint2(p);
+    const float2 fraction = frac(p);
+    const float2 w = fraction * fraction * (3.0f - 2.0f * fraction);
+    const uint mask = cells - 1u;
+    const float2 a = lerp(RippleAmplitude(cell, mask, seed),
+                          RippleAmplitude(cell + uint2(1, 0), mask, seed), w.x);
+    const float2 b = lerp(RippleAmplitude(cell + uint2(0, 1), mask, seed),
+                          RippleAmplitude(cell + uint2(1, 1), mask, seed), w.x);
+    const float2 energy = 1.0f - 2.0f * w * (1.0f - w);
+    return lerp(a, b, w.y) * rsqrt(energy.x * energy.y * (2.0f / 3.0f));
+}
+
 void AddRippleBand(float2 position, float2 dx, float2 dy, float2 windDir, float time, float2 cycles,
-                   float frequency, float phase, float slope, inout(float2) gradient,
+                   float frequency, uint cells, float slope, inout(float2) gradient,
                    inout(float) lostVariance) {
     const float tau = 6.2831853f;
     const float2 direction = normalize(cycles);
     const float alignment = dot(direction, windDir);
     const float amplitude = slope * (.38f + .62f * alignment * alignment);
-    const float pixelPhase = tau * max(abs(dot(dx, cycles)), abs(dot(dy, cycles)));
-    const float resolved = 1.0f - smoothstep(1.1f, 3.14159f, pixelPhase);
+    const float2 carrier = abs(float2(dot(dx, cycles), dot(dy, cycles)));
+    const float2 envelope = float(cells) * .55f * float2(length(dx), length(dy));
+    const float2 footprint = carrier + envelope;
+    const float pixelPhase = tau * max(footprint.x, footprint.y);
+    const float resolved = 1.0f - smoothstep(.85f, 3.14159f, pixelPhase);
     // Unresolved capillary waves still roughen the specular lobe.
     lostVariance += .5f * amplitude * amplitude * (1.0f - resolved * resolved);
     if (resolved > .001f) {
-        const float place = tau * frac(dot(position, cycles) + phase);
-        const float travel = tau * frac(time * frequency);
-        const float pair = cos(place) * cos(travel) + alignment * sin(place) * sin(travel);
-        gradient += direction * (resolved * amplitude * pair);
+        const float2 packet = RipplePacket(position, cells, uint(frequency));
+        const float heading = alignment < 0.0f ? -1.0f : 1.0f;
+        const float travel = heading * frac(time * frequency);
+        const float place = dot(position, cycles);
+        const float phase = tau * frac(place - travel);
+        float wave = dot(packet, float2(cos(phase), sin(phase)));
+        if (abs(alignment) < .2f) {
+            const float opposite = tau * frac(place + travel);
+            const float reverse = dot(packet, float2(cos(opposite), sin(opposite)));
+            wave = lerp(reverse, wave, .5f + .5f * smoothstep(0.0f, .2f, abs(alignment)));
+        }
+        gradient += direction * (resolved * amplitude * wave);
     }
 }
 
@@ -59,36 +90,58 @@ float3 RippleNormal(float3 world, float3 n, out(float) variance) {
     const float strength = gDraw.surfaceWeather.y;
     if (strength <= 0.0f)
         return n;
-    const float2 dx = ddx(world.xz) / 256.0f, dy = ddy(world.xz) / 256.0f;
+    const float2 worldDx = ddx(world.xz), worldDy = ddy(world.xz);
     const float2 pos0 = (world.xz + gScene.weatherOrigin.xy) / 256.0f;
     const float2 cycle = 6.2831853f * pos0;
     const float2 pos = pos0 + .007f * float2(sin(cycle.y * 3.0f + sin(cycle.x)),
                                              sin(cycle.x * 2.0f + cos(cycle.y * 3.0f)));
-    // Different wave packets occupy different patches instead of drawing parallel
-    // sinusoidal stripes across the full lake. Warp is periodic through origin rebases.
+    const float2 dx = ddx(pos), dy = ddy(pos);
     const float time = gScene.wind.z / 4096.0f;
     const float speed = length(gScene.wind.xy);
     const float2 windDir = speed > .001f ? gScene.wind.xy / speed : float2(1, 0);
     float2 gradient = float2(0, 0);
-    AddRippleBand(pos, dx, dy, windDir, time, float2(81, 46), 3087, .21f, .090f, gradient,
+    AddRippleBand(pos, dx, dy, windDir, time, float2(41, -38), 2390, 64u, .051f, gradient,
                   variance);
-    AddRippleBand(pos, dx, dy, windDir, time, float2(57, 114), 3612, .70f, .065f, gradient,
+    AddRippleBand(pos, dx, dy, windDir, time, float2(81, 46), 3087, 128u, .061f, gradient,
                   variance);
-    AddRippleBand(pos, dx, dy, windDir, time, float2(349, -71), 6038, .37f, .080f, gradient,
+    AddRippleBand(pos, dx, dy, windDir, time, float2(57, 114), 3612, 128u, .062f, gradient,
                   variance);
-    AddRippleBand(pos, dx, dy, windDir, time, float2(174, 443), 6982, .63f, .075f, gradient,
+    AddRippleBand(pos, dx, dy, windDir, time, float2(199, -89), 4691, 256u, .055f, gradient,
                   variance);
-    AddRippleBand(pos, dx, dy, windDir, time, float2(1703, 986), 14320, .83f, .068f, gradient,
+    AddRippleBand(pos, dx, dy, windDir, time, float2(349, -71), 6038, 256u, .080f, gradient,
                   variance);
-    AddRippleBand(pos, dx, dy, windDir, time, float2(1129, -2153), 15966, .09f, .052f, gradient,
+    AddRippleBand(pos, dx, dy, windDir, time, float2(174, 443), 6982, 512u, .075f, gradient,
+                  variance);
+    AddRippleBand(pos, dx, dy, windDir, time, float2(1703, 986), 14320, 2048u, .068f, gradient,
+                  variance);
+    AddRippleBand(pos, dx, dy, windDir, time, float2(1129, -2153), 15966, 2048u, .052f, gradient,
                   variance);
     const float gain = strength * (.18f + .82f * saturate(speed / 6.0f));
-    variance *= gain * gain;
-    gradient *= .66f + .34f * sin(cycle.x * 5.0f + cos(cycle.y * 3.0f));
+    const float patchGain = .86f + .14f * sin(cycle.x * 5.0f + cos(cycle.y * 3.0f));
+    variance *= gain * gain * patchGain * patchGain;
+    gradient *= patchGain;
     gradient += RainSlopes(pos0 * 1024.0f, gScene.wind.z, gDraw.surfaceWeather.z,
-                           max(length(dx), length(dy)) * 1024.0f);
+                           max(length(worldDx), length(worldDy)) * 4.0f);
     const float3 worldSlope = float3(gradient.x, 0, gradient.y);
     return SafeDirection(n - gain * (worldSlope - n * dot(n, worldSlope)), n);
+}
+
+float ApplyFoliageSnow(float3 objectPosition, float3 authored, float3 geometric,
+                       inout(float3) albedo, inout(float3) normal, inout(float) roughness) {
+    const float amount = gDraw.surfaceWeather.w;
+    if (amount <= 0.0f)
+        return 0.0f;
+    const float drift = sin(dot(objectPosition, float3(2.7f, 4.1f, -1.8f))) *
+                        sin(dot(objectPosition, float3(-3.1f, 1.3f, 5.7f)));
+    const float facing = lerp(authored.y, normal.y * dot(authored, geometric), 0.25f);
+    const float value = dot(saturate(albedo), float3(0.2126f, 0.7152f, 0.0722f));
+    const float detail = lerp(0.36f, 1.0f, smoothstep(0.012f, 0.054f, value));
+    const float cover = amount * detail * smoothstep(-0.52f, 0.60f, facing + drift * 0.28f);
+    const float3 snow = float3(0.76f, 0.82f, 0.90f) * (0.96f + 0.04f * drift);
+    albedo = lerp(albedo, snow, cover);
+    normal = SafeDirection(lerp(normal, geometric, 0.30f * cover), geometric);
+    roughness = lerp(roughness, 0.88f, cover);
+    return cover;
 }
 
 void ApplySurfaceWetness(float3 pos, float3 geometric, float metal, inout(float3) albedo,

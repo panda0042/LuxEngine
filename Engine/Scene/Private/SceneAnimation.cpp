@@ -12,7 +12,39 @@
 namespace LuxEngine {
 class Scene::AnimationBindings {
 public:
-    explicit AnimationBindings(Scene& scene, bool shared = true) : scene_(scene), shared_(shared) {}
+    AnimationBindings(Scene& scene, FrameModels& models, bool shared = true)
+        : scene_(scene), shared_(shared), models_(models) {}
+
+    void TrackPose(ModelAnimationComponent& model) {
+        if (model.poseOwner && model.mixedPose)
+            poses_[model.poseOwner].push_back(&model);
+    }
+
+    void ReleasePoses(uint32 owner) {
+        auto found = poses_.find(owner);
+        if (found == poses_.end())
+            return;
+        for (auto* model : found->second) {
+            if (model->poseOwner == owner) {
+                model->mixedPose.reset();
+                model->poseOwner = 0;
+            }
+        }
+        found->second.clear();
+    }
+
+    const ChildIndex& Descendants() {
+        if (!descendants_)
+            descendants_ = scene_.BuildChildIndex();
+        return *descendants_;
+    }
+
+    Ref<ModelAsset> LoadModel(const std::string& path, std::string& error) {
+        auto& model = models_[path];
+        if (!model)
+            model = ModelAsset::LoadFbx(path, error);
+        return model;
+    }
 
     uint32 Resolve(uint32 owner, std::string_view path) {
         if (path.empty())
@@ -68,6 +100,9 @@ private:
     Scene& scene_;
     bool shared_;
     bool indexed_ = false;
+    std::optional<ChildIndex> descendants_;
+    std::unordered_map<uint32, std::vector<ModelAnimationComponent*>> poses_;
+    FrameModels& models_;
     std::unordered_map<uint32, std::unordered_map<std::string_view, uint32>> children_;
 };
 
@@ -124,73 +159,23 @@ std::optional<std::array<double, 4>> ReadAnimatedValue(Scene& scene, uint32 id,
     return std::nullopt;
 }
 
+bool FiniteValues(const auto& values) {
+    return std::ranges::all_of(values, [](double value) { return std::isfinite(value); });
+}
+
 void Fail(const std::string& error) {
     Log::Warn("애니메이션을 적용하지 못했습니다: " + error);
 }
 } // namespace
 
-void Scene::ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, double dt,
-                                bool rootMotion) {
-    AnimationBindings bindings(*this, false);
-    ApplyAnimationFrame(owner, frame, dt, rootMotion, bindings, nullptr);
-}
-
-void Scene::ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, double dt,
-                                bool rootMotion, AnimationBindings& bindings,
-                                RootMotionDeltas* physicsMotion) {
-    if (!IsAlive(owner))
-        return;
-    const auto finite = [](Vec3 value) {
-        return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
-    };
-    const auto finiteValues = [](const auto& values) {
-        return std::ranges::all_of(values, [](double value) { return std::isfinite(value); });
-    };
+void Scene::ApplyAnimationTracks(uint32 owner, const AnimationFrame& frame, bool rootMotion,
+                                 AnimationBindings& bindings) {
     const auto fitsFloat = [](double value) {
         return std::abs(value) <= std::numeric_limits<float>::max();
     };
-    for (auto id : GetComponentEntityIds<ModelAnimationComponent>()) {
-        auto& model = GetComponent<ModelAnimationComponent>(id);
-        if (model.poseOwner == owner)
-            model.mixedPose.reset();
-    }
-    auto applyMotion = [&](Vec3 delta) {
-        auto* transform = TryGetComponent<TransformComponent>(owner);
-        if (!rootMotion || !transform || dt <= 0 || !finite(delta))
-            return;
-        auto* body2D = TryGetComponent<Rigidbody2DComponent>(owner);
-        auto* body3D = TryGetComponent<Rigidbody3DComponent>(owner);
-        const auto collider = GetPhysicsCollider(owner);
-        const bool dynamic2D =
-            collider == PhysicsCollider::PlanarBox && body2D && body2D->type == BodyType::Dynamic;
-        const bool dynamic3D =
-            (collider == PhysicsCollider::SpatialBox || collider == PhysicsCollider::Capsule) &&
-            body3D && body3D->type == BodyType::Dynamic;
-        if (dynamic2D || dynamic3D || (collider == PhysicsCollider::Character && physicsMotion)) {
-            const auto worldDelta = GetWorldMatrix(owner).TransformDirection(delta);
-            if (!finite(worldDelta))
-                return;
-            if (physicsMotion)
-                (*physicsMotion)[owner] = worldDelta;
-            else {
-                const Vec3 velocity{worldDelta.x / dt, worldDelta.y / dt, worldDelta.z / dt};
-                if (!finite(velocity))
-                    return;
-                if (dynamic2D)
-                    body2D->velocity = {velocity.x, velocity.y};
-                else
-                    body3D->velocity = velocity;
-            }
-        } else {
-            const auto position =
-                transform->position + transform->GetTransform().TransformDirection(delta);
-            if (finite(position))
-                transform->position = position;
-        }
-    };
     for (const auto& sample : frame.samples) {
         const uint32 target = bindings.Resolve(owner, sample.target);
-        if (!target || !finiteValues(sample.value))
+        if (!target || !FiniteValues(sample.value))
             continue;
         const auto& v = sample.value;
         auto* transform = TryGetComponent<TransformComponent>(target);
@@ -263,6 +248,59 @@ void Scene::ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, doubl
             }
         }
     }
+}
+
+void Scene::ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, double dt,
+                                bool rootMotion) {
+    FrameModels models;
+    AnimationBindings bindings(*this, models, false);
+    for (const auto id : GetComponentEntityIds<ModelAnimationComponent>())
+        bindings.TrackPose(GetComponent<ModelAnimationComponent>(id));
+    ApplyAnimationFrame(owner, frame, dt, rootMotion, bindings, nullptr);
+}
+
+bool Scene::ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, double dt,
+                                bool rootMotion, AnimationBindings& bindings,
+                                RootMotionDeltas* physicsMotion) {
+    if (!IsAlive(owner))
+        return false;
+    const auto finite = [](Vec3 value) {
+        return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+    };
+    auto applyMotion = [&](Vec3 delta) {
+        auto* transform = TryGetComponent<TransformComponent>(owner);
+        if (!rootMotion || !transform || dt <= 0 || !finite(delta))
+            return;
+        auto* body2D = TryGetComponent<Rigidbody2DComponent>(owner);
+        auto* body3D = TryGetComponent<Rigidbody3DComponent>(owner);
+        const auto collider = GetPhysicsCollider(owner);
+        const bool dynamic2D =
+            collider == PhysicsCollider::PlanarBox && body2D && body2D->type == BodyType::Dynamic;
+        const bool dynamic3D =
+            (collider == PhysicsCollider::SpatialBox || collider == PhysicsCollider::Capsule) &&
+            body3D && body3D->type == BodyType::Dynamic;
+        if (dynamic2D || dynamic3D || (collider == PhysicsCollider::Character && physicsMotion)) {
+            const auto worldDelta = GetWorldMatrix(owner).TransformDirection(delta);
+            if (!finite(worldDelta))
+                return;
+            if (physicsMotion)
+                (*physicsMotion)[owner] = worldDelta;
+            else {
+                const Vec3 velocity{worldDelta.x / dt, worldDelta.y / dt, worldDelta.z / dt};
+                if (!finite(velocity))
+                    return;
+                if (dynamic2D)
+                    body2D->velocity = {velocity.x, velocity.y};
+                else
+                    body3D->velocity = velocity;
+            }
+        } else {
+            const auto position =
+                transform->position + transform->GetTransform().TransformDirection(delta);
+            if (finite(position))
+                transform->position = position;
+        }
+    };
     auto rootDelta = frame.rootDelta;
     if (rootMotion && rootDelta) {
         bool allBindingsMissing = !frame.childRootMotion.empty();
@@ -276,6 +314,19 @@ void Scene::ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, doubl
                 continue;
             }
             allBindingsMissing = false;
+        }
+        if (allBindingsMissing && rootDelta->x == 0 && rootDelta->y == 0 && rootDelta->z == 0)
+            rootDelta.reset();
+    }
+    const auto commitTracks = [&] {
+        ApplyAnimationTracks(owner, frame, rootMotion, bindings);
+        if (!rootMotion || !rootDelta)
+            return;
+        Vec3 movement = *rootDelta;
+        for (const auto& sample : frame.childRootMotion) {
+            const auto target = bindings.Resolve(owner, sample.target);
+            if (!target || !HasComponent<TransformComponent>(target))
+                continue;
             if (target == owner)
                 continue;
             auto delta = sample.delta;
@@ -283,53 +334,53 @@ void Scene::ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, doubl
                  parent = GetParent(parent))
                 if (const auto* transform = TryGetComponent<TransformComponent>(parent))
                     delta = transform->GetTransform().TransformDirection(delta);
-            *rootDelta += delta - sample.delta;
+            movement += delta - sample.delta;
         }
-        if (allBindingsMissing && rootDelta->x == 0 && rootDelta->y == 0 && rootDelta->z == 0)
-            rootDelta.reset();
-    }
+        applyMotion(movement);
+    };
     if (frame.models.empty()) {
-        if (rootDelta)
-            applyMotion(*rootDelta);
-        return;
+        commitTracks();
+        bindings.ReleasePoses(owner);
+        return true;
     }
     const auto& path = frame.models.front().path;
     std::string error;
-    auto model = ModelAsset::LoadFbx(ResolveAssetPath(path), error);
+    const auto modelPath = ResolveAssetPath(path);
+    const auto model = bindings.LoadModel(modelPath, error);
     if (!model) {
         Fail(error);
-        return;
+        return false;
     }
-    std::vector<ModelPose> poses;
+    std::vector<Ref<const ModelPose>> poses;
     poses.reserve(frame.models.size());
     std::vector<const AnimationModelSample*> evaluated;
     std::vector<ModelPoseLayer> layers;
     for (const auto& sample : frame.models) {
         if (sample.path != path || sample.weight <= 0)
             continue;
-        ModelPose pose;
-        if (!model->Evaluate(sample.time, sample.clip, pose, error)) {
+        auto pose = model->EvaluateShared(sample.time, sample.clip, error);
+        if (!pose) {
             Fail(error);
-            return;
+            return false;
         }
         poses.push_back(std::move(pose));
         evaluated.push_back(&sample);
         layers.push_back(
-            {&poses.back(), sample.weight, sample.layer, sample.additive, sample.mask});
+            {poses.back().get(), sample.weight, sample.layer, sample.additive, sample.mask});
     }
     std::vector<ModelPoseOverride> overrides;
     for (const auto& sample : frame.samples) {
-        if (sample.target.empty() || int(sample.property) > 2 || !finiteValues(sample.value))
+        if (sample.target.empty() || int(sample.property) > 2 || !FiniteValues(sample.value))
             continue;
         std::optional<uint32> match;
         for (uint32 node = 0; node < model->nodes.size(); ++node) {
-            std::string path = model->nodes[node].name;
+            std::string nodePath = model->nodes[node].name;
             auto parent = model->nodes[node].parent;
             while (parent >= 0) {
-                path = model->nodes[parent].name + "/" + path;
+                nodePath = model->nodes[parent].name + "/" + nodePath;
                 parent = model->nodes[parent].parent;
             }
-            if (path == sample.target || path.ends_with("/" + sample.target)) {
+            if (nodePath == sample.target || nodePath.ends_with("/" + sample.target)) {
                 if (match) {
                     match.reset();
                     break;
@@ -376,25 +427,28 @@ void Scene::ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, doubl
             if (!model->NodeMatchesMask(root, sample.mask))
                 continue;
             if (!rootDelta) {
-                ModelPose previous;
-                if (!model->Evaluate(sample.previousTime, sample.clip, previous, error)) {
+                const auto previous =
+                    model->EvaluateShared(sample.previousTime, sample.clip, error);
+                if (!previous) {
                     Fail(error);
-                    return;
+                    return false;
                 }
                 auto position = [&](const ModelPose& pose) {
                     const auto* m = pose.nodeWorldTransforms.at(root).elements;
                     return Vec3{m[12], m[13], m[14]};
                 };
-                Vec3 movement = position(poses[index]) - position(previous);
+                Vec3 movement = position(*poses[index]) - position(*previous);
                 if (sample.cycles != 0 && sample.clip >= 0) {
-                    ModelPose start, end;
-                    if (!model->Evaluate(0, sample.clip, start, error) ||
-                        !model->Evaluate(model->animations[sample.clip].duration, sample.clip, end,
-                                         error)) {
+                    const auto start = model->EvaluateShared(0, sample.clip, error);
+                    const auto end =
+                        start ? model->EvaluateShared(model->animations[sample.clip].duration,
+                                                      sample.clip, error)
+                              : nullptr;
+                    if (!end) {
                         Fail(error);
-                        return;
+                        return false;
                     }
-                    movement += (position(end) - position(start)) * sample.cycles;
+                    movement += (position(*end) - position(*start)) * sample.cycles;
                 }
                 delta += movement * sample.weight;
                 total += sample.weight;
@@ -407,25 +461,29 @@ void Scene::ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, doubl
         if (!rootDelta && total > 1)
             delta = delta * (1 / total);
         if (rootDelta || total > 0)
-            applyMotion(delta);
+            rootDelta = delta;
     }
     auto mixed = CreateRef<ModelPose>();
     if (!model->MixPoses(layers, *mixed, error, overrides)) {
         Fail(error);
-        return;
+        return false;
     }
+    const auto& childIndex = bindings.Descendants();
     std::vector<uint32> pending{owner};
+    commitTracks();
+    bindings.ReleasePoses(owner);
     while (!pending.empty()) {
         auto id = pending.back();
         pending.pop_back();
-        const auto children = GetChildren(id);
-        pending.insert(pending.end(), children.begin(), children.end());
+        if (const auto it = childIndex.find(id); it != childIndex.end())
+            pending.insert(pending.end(), it->second.begin(), it->second.end());
         auto* animation = TryGetComponent<ModelAnimationComponent>(id);
-        if (!animation || ResolveAssetPath(animation->modelPath) != ResolveAssetPath(path) ||
+        if (!animation || ResolveAssetPath(animation->modelPath) != modelPath ||
             animation->nodeIndex >= mixed->nodeLocalTransforms.size())
             continue;
         animation->mixedPose = mixed;
         animation->poseOwner = owner;
+        bindings.TrackPose(*animation);
         animation->playing = false;
         ++animation->poseRevision;
         if (animation->applyNodeTransform && id != owner) {
@@ -437,14 +495,80 @@ void Scene::ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, doubl
             }
         }
     }
+    return true;
+}
+
+bool Scene::PrepareAnimationAssets(std::string& error) {
+    error.clear();
+
+    struct Pending {
+        AnimationComponent* component;
+        std::string path;
+        Ref<AnimationClip> clip;
+    };
+
+    std::vector<Pending> pending;
+    std::unordered_map<std::string, Ref<AnimationClip>> clips;
+    for (const auto id : GetComponentEntityIds<AnimationComponent>()) {
+        auto& component = GetComponent<AnimationComponent>(id);
+        if (!component.playing || component.assetPath.empty())
+            continue;
+        auto path = ResolveAssetPath(component.assetPath);
+        if (component.asset && component.loadedPath == path)
+            continue;
+        auto& clip = clips[path];
+        if (!clip)
+            clip = AnimationClip::Load(path, error);
+        if (!clip)
+            return false;
+        pending.push_back({&component, std::move(path), clip});
+    }
+
+    struct PreparedPlayer {
+        AnimatorComponent* component;
+        std::string path;
+        Ref<AnimatorPlayer> player;
+    };
+
+    std::vector<PreparedPlayer> players;
+    std::unordered_map<std::string, Ref<AnimatorController>> controllers;
+    for (const auto id : GetComponentEntityIds<AnimatorComponent>()) {
+        auto& component = GetComponent<AnimatorComponent>(id);
+        if (!component.playing || component.controllerPath.empty() || component.rootMotion)
+            continue;
+        auto path = ResolveAssetPath(component.controllerPath);
+        if (component.player && component.loadedPath == path)
+            continue;
+        auto& controller = controllers[path];
+        if (!controller)
+            controller = AnimatorController::Load(path, error);
+        auto player = CreateRef<AnimatorPlayer>();
+        if (!controller || !player->SetController(controller, error))
+            return false;
+        for (const auto& parameter : component.parameters)
+            player->SetParameter(parameter.name, parameter.value);
+        players.push_back({&component, std::move(path), std::move(player)});
+    }
+    for (auto& item : pending) {
+        item.component->asset = std::move(item.clip);
+        item.component->loadedPath = std::move(item.path);
+    }
+    for (auto& item : players) {
+        item.component->player = std::move(item.player);
+        item.component->loadedPath = std::move(item.path);
+    }
+    return true;
 }
 
 void Scene::UpdateAnimations(double dt, bool emitEvents) {
-    UpdateAnimations(dt, emitEvents, nullptr);
+    FrameModels models;
+    UpdateAnimations(dt, emitEvents, nullptr, models);
+    RetainModels(models);
 }
 
-void Scene::UpdateAnimations(double dt, bool emitEvents, RootMotionDeltas* physicsMotion) {
-    AnimationBindings bindings(*this);
+void Scene::UpdateAnimations(double dt, bool emitEvents, RootMotionDeltas* physicsMotion,
+                             FrameModels& models) {
+    AnimationBindings bindings(*this, models);
     for (auto id : GetComponentEntityIds<ModelAnimationComponent>()) {
         auto& model = GetComponent<ModelAnimationComponent>(id);
         if (model.poseOwner && !HasComponent<AnimationComponent>(model.poseOwner) &&
@@ -452,6 +576,7 @@ void Scene::UpdateAnimations(double dt, bool emitEvents, RootMotionDeltas* physi
             model.mixedPose.reset();
             model.poseOwner = 0;
         }
+        bindings.TrackPose(model);
     }
     for (auto id : GetComponentEntityIds<AnimationComponent>()) {
         auto* animation = TryGetComponent<AnimationComponent>(id);
@@ -499,9 +624,6 @@ void Scene::UpdateAnimations(double dt, bool emitEvents, RootMotionDeltas* physi
                 events.swap(startingEvents);
             }
         }
-        animation->playbackStarted |= advanced;
-        animation->currentTime = playback.cursor;
-        animation->playing = playback.playing;
         AnimationFrame frame;
         frame.rootDelta = clip.RootDelta(playback.previousCursor, playback.cursor);
         if (frame.rootDelta && !clip.rootMotionTarget.empty())
@@ -524,7 +646,11 @@ void Scene::UpdateAnimations(double dt, bool emitEvents, RootMotionDeltas* physi
             sample.rootMotionTarget = clip.rootMotionTarget;
             frame.models.push_back(sample);
         }
-        ApplyAnimationFrame(id, frame, dt, animation->rootMotion, bindings, physicsMotion);
+        if (!ApplyAnimationFrame(id, frame, dt, animation->rootMotion, bindings, physicsMotion))
+            continue;
+        animation->playbackStarted |= advanced;
+        animation->currentTime = playback.cursor;
+        animation->playing = playback.playing;
         if (emitEvents)
             animation->pendingEvents = std::move(events);
     }
@@ -559,8 +685,11 @@ void Scene::UpdateAnimations(double dt, bool emitEvents, RootMotionDeltas* physi
             [&](const auto& sample) {
                 return ReadAnimatedValue(*this, bindings.Resolve(id, sample.target), sample);
             },
-            animation->rootMotion);
-        ApplyAnimationFrame(id, frame, dt, animation->rootMotion, bindings, physicsMotion);
+            animation->rootMotion,
+            [&](const AnimationFrame& candidate) {
+                return ApplyAnimationFrame(id, candidate, dt, animation->rootMotion, bindings,
+                                           physicsMotion);
+            });
         if (emitEvents)
             animation->pendingEvents = std::move(frame.events);
     }

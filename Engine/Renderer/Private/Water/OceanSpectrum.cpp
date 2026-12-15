@@ -293,13 +293,8 @@ struct OceanSpectrum::State {
 OceanSpectrum::OceanSpectrum() = default;
 
 namespace {
-template <auto Evaluate> OceanSample SampleBreaker(Vec2 xz, double time, float height) {
-    if (!ValidCoastalBreakerInput(xz, time, height))
-        return {};
-    const auto evaluate = [&](double x, double z, double at) {
-        return Evaluate(static_cast<float>(x), static_cast<float>(z),
-                        static_cast<float>(std::remainder(at, 256.)), height, false);
-    };
+template <class Evaluate>
+OceanSample BreakerDifferentials(Vec2 xz, double time, const Evaluate& evaluate) {
     constexpr double delta = .025;
     const auto wave = evaluate(xz.x, xz.y, time);
     const auto x = evaluate(xz.x + delta, xz.y, time);
@@ -313,6 +308,16 @@ template <auto Evaluate> OceanSample SampleBreaker(Vec2 xz, double time, float h
         {(future.horizontal - wave.horizontal) / delta, (future.height - wave.height) / delta, 0},
         1,
         wave.foam};
+}
+
+template <auto Evaluate> OceanSample SampleBreaker(Vec2 xz, double time, float height) {
+    if (!ValidCoastalBreakerInput(xz, time, height))
+        return {};
+    const auto evaluate = [&](double x, double z, double at) {
+        return Evaluate(static_cast<float>(x), static_cast<float>(z),
+                        static_cast<float>(std::remainder(at, 256.)), height, false);
+    };
+    return BreakerDifferentials(xz, time, evaluate);
 }
 
 template <auto Evaluate> double SampleBreakerHorizontal(Vec2 xz, double time, float height) {
@@ -353,6 +358,59 @@ std::optional<double> CoastalSpillingCrestX(double z, double time, float height)
     if (crest.foam < .22f || crest.height < .11f)
         return std::nullopt;
     return profile.crestX;
+}
+
+bool CoastalArc::IsValid() const {
+    return InRange(center.x, -1.e6, 1.e6) && InRange(center.y, -1.e6, 1.e6) &&
+           InRange(halfLength, 4., 100000.) && InRange(sagitta, -halfLength, halfLength) &&
+           InRange(periodSeconds, 1., 30.);
+}
+
+double CoastalArc::ShoreX(double z) const {
+    const double u = (z - center.y) / halfLength;
+    return center.x + sagitta * u * u;
+}
+
+float CoastalArc::WaveTime(double seconds) const {
+    const double repeat = periodSeconds * 64.;
+    double wrapped = std::fmod(seconds, repeat);
+    if (wrapped < 0)
+        wrapped += repeat;
+    return static_cast<float>(wrapped * 4. / periodSeconds);
+}
+
+std::optional<OceanSample> CoastalArc::Sample(Vec2 xz, double seconds, float height) const {
+    if (!IsValid() || !ValidCoastalBreakerInput(xz, seconds, height))
+        return std::nullopt;
+    if (std::abs(xz.y - center.y) >= halfLength || std::abs(xz.x - ShoreX(xz.y)) >= 21.)
+        return OceanSample{};
+    return BreakerDifferentials(xz, seconds, [&](double x, double z, double time) {
+        return CoastalBreakerDetail::EvaluateArcBreaker(
+            float(x - ShoreX(z)), float(z - center.y), WaveTime(time), height, halfLength);
+    });
+}
+
+std::optional<double> CoastalArc::CrestX(double z, double seconds, float height) const {
+    if (!IsValid() || !ValidCoastalBreakerInput({0, z}, seconds, height) ||
+        height == 0 || std::abs(z - center.y) >= halfLength)
+        return std::nullopt;
+    const auto local = float(z - center.y);
+    auto p = CoastalBreakerDetail::SpillingProfileAt(local, WaveTime(seconds));
+    p.alongShore = CoastalBreakerDetail::ArcAttenuation(local, halfLength);
+    const auto crest = CoastalBreakerDetail::EvaluateCoastalSpillingProfile(p.crestX, height, p, false);
+    if (crest.foam <= .08f || crest.height <= .09f)
+        return std::nullopt;
+    return ShoreX(z) + 4. + p.crestX;
+}
+
+std::optional<float> CoastalArc::Wetness(Vec2 xz, double seconds, float height) const {
+    if (!IsValid() || !ValidCoastalBreakerInput(xz, seconds, height))
+        return std::nullopt;
+    if (std::abs(xz.y - center.y) >= halfLength)
+        return 0.f;
+    return CoastalBreakerDetail::CoastalFilm(
+        float(std::clamp(xz.x - ShoreX(xz.y), -10., 1.)), float(xz.y - center.y),
+        WaveTime(seconds), height, halfLength);
 }
 
 OceanSpectrum::~OceanSpectrum() = default;

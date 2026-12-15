@@ -38,6 +38,20 @@ struct OceanSample {
     double foam = 0;
 };
 
+struct LUX_API CoastalArc {
+    Vec2 center{};
+    float halfLength = 100;
+    float sagitta = 0;
+    float periodSeconds = 4;
+
+    bool IsValid() const;
+    double ShoreX(double z) const;
+    float WaveTime(double seconds) const;
+    std::optional<OceanSample> Sample(Vec2 xz, double seconds, float height) const;
+    std::optional<double> CrestX(double z, double seconds, float height) const;
+    std::optional<float> Wetness(Vec2 xz, double seconds, float height) const;
+};
+
 LUX_API OceanSample SampleCoastalBreaker(Vec2 xz, double time, float height);
 LUX_API double SampleCoastalBreakerHorizontal(Vec2 xz, double time, float height);
 LUX_API OceanSample SampleCoastalSpillingBreaker(Vec2 xz, double time, float height);

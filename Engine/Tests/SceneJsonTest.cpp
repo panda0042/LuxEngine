@@ -1,6 +1,10 @@
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
+#include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <iostream>
 #include <limits>
 #include <nlohmann/json.hpp>
@@ -9,10 +13,42 @@
 using namespace LuxEngine;
 using Json = nlohmann::ordered_json;
 
+struct SessionCache {
+    int count;
+};
+
+template <> inline constexpr bool LuxEngine::RuntimeOnlyComponent<SessionCache> = true;
+
 namespace {
 void Check(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
+}
+
+void CharacterCollisionValidation() {
+    Scene scene;
+    auto actor = scene.CreateEntity("Character");
+    actor.AddComponent<CharacterController3DComponent>();
+    std::string data;
+    Check(scene.SerializeToString(data), "default character save");
+    auto legacy = Json::parse(data);
+    auto& json = legacy["entities"][0]["components"]["character_controller3d"];
+    Check(!json.contains("collide_with_characters"), "the default retains the old scene format");
+    Scene loaded;
+    Check(loaded.DeserializeFromString(data) &&
+              !loaded.GetComponent<CharacterController3DComponent>(actor.GetId())
+                   .collideWithCharacters,
+          "old scenes preserve character movement");
+    json["collide_with_characters"] = "invalid";
+    std::string after;
+    Check(!scene.DeserializeFromString(legacy.dump()) && actor.IsValid() &&
+              scene.SerializeToString(after) && after == data,
+          "malformed character collision settings leave the live scene intact");
+    json["collide_with_characters"] = true;
+    const auto id = actor.GetId();
+    Check(scene.DeserializeFromString(legacy.dump()) &&
+              scene.GetComponent<CharacterController3DComponent>(id).collideWithCharacters,
+          "the corrected character setting loads on retry");
 }
 
 void CapsuleValidation() {
@@ -64,7 +100,249 @@ void TerrainValidation() {
           "invalid terrain indices leave the existing scene unchanged");
 }
 
+void PhysicsSaveValidation() {
+    Scene scene;
+    auto box = scene.CreateEntity("Box");
+    auto& body = box.AddComponent<Rigidbody3DComponent>();
+    auto& collider = box.AddComponent<BoxCollider3DComponent>();
+    auto& transform = box.GetComponent<TransformComponent>();
+
+    struct File {
+        std::filesystem::path path = "lux-physics-save-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".lux";
+
+        ~File() {
+            std::error_code error;
+            std::filesystem::remove(path, error);
+        }
+    } file;
+    const auto bytes = [&] {
+        std::ifstream stream(file.path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(stream), {});
+    };
+    std::string original;
+    Check(scene.Serialize(file.path.string(), &original) && original == bytes(),
+          "Valid body must be saved");
+    const auto check = [&](auto& field, auto invalidValue) {
+        const auto valid = field;
+        field = invalidValue;
+        auto output = original;
+        Check(!scene.Serialize(file.path.string(), &output) && output == original &&
+                  bytes() == original,
+              "An unsimulatable body must fail to save without replacing the existing file");
+        Check(scene.GetLastSerializationError().find("Entity #") != std::string::npos,
+              "An unsimulatable body must identify the entity");
+        field = valid;
+        Check(scene.Serialize(file.path.string(), &output) && output == original &&
+                  bytes() == original,
+              "Correcting the invalid input must allow the same scene to be saved again");
+    };
+    check(body.mass, .0001f);
+    check(body.mass, 1000001.f);
+    check(body.gravityScale, 10001.f);
+    check(body.velocity.x, 200001.);
+    check(collider.size.x, 1e-8);
+    check(collider.size.x, 10001.);
+    check(transform.scale.x, 0.);
+
+    auto legacy = Json::parse(original);
+    legacy["entities"][0]["components"]["rigidbody3d"]["mass"] = .0001f;
+    Scene recovered;
+    Check(recovered.DeserializeFromString(legacy.dump()),
+          "Previously saved scenes must remain openable");
+    auto& loadedBody = recovered.GetComponent<Rigidbody3DComponent>(box.GetId());
+    Check(loadedBody.mass == .0001f, "Loading a legacy scene must preserve the authored value");
+    loadedBody.mass = 1;
+    Check(recovered.Serialize(file.path.string()), "An opened legacy scene must be repairable");
+
+    auto rig = scene.CreateEntity("Rig");
+    auto actor = scene.CreateEntity("Controller");
+    auto& controller = actor.AddComponent<CharacterController3DComponent>();
+    Check(scene.SetParent(actor.GetId(), rig.GetId(), false), "parent controller");
+    auto& parentScale = rig.GetComponent<TransformComponent>().scale;
+    parentScale = {2, 2, 2};
+    Check(scene.Serialize(file.path.string(), &original), "valid scaled controller");
+    check(parentScale.y, 1.0);
+    check(controller.radius, 1e-8);
+    check(controller.halfHeight, 3000.);
+    check(controller.stepHeight, 6000.);
+    parentScale.y = 1;
+    std::string draft;
+    Check(scene.SerializeToString(draft) && recovered.DeserializeFromString(draft),
+          "an old file with invalid world scale can be opened to repair it");
+    Check(!recovered.Serialize(file.path.string()) && bytes() == original &&
+              recovered.GetComponent<TransformComponent>(rig.GetId()).scale.y == 1,
+          "failed save retains both the invalid draft and the last saved scene");
+    recovered.GetComponent<TransformComponent>(rig.GetId()).scale.y = 2;
+    Check(recovered.Serialize(file.path.string()) && bytes() == original,
+          "repaired controller retries without losing any data");
+}
+
+void RenderOptionsRoundTrip() {
+    {
+        Scene scene;
+        auto options = scene.GetSettings();
+        options.render3D.gpuFrustumCulling = true;
+        Check(scene.SetSettings(options), "enable GPU visibility");
+        auto tree = scene.CreateEntity("Spruce");
+        auto& leaf = tree.AddComponent<MeshRendererComponent>().material.surface.emplace();
+        tree.GetComponent<MeshRendererComponent>().material.gpuInstancing = true;
+        leaf.model = SurfaceModel::Foliage;
+        leaf.foliageSnow = .75f;
+        std::string data;
+        Scene loaded;
+        Check(scene.SerializeToString(data) && loaded.DeserializeFromString(data),
+              "snowy foliage scene loads");
+        const auto coverage = [&] {
+            return loaded.GetComponent<MeshRendererComponent>(tree.GetId())
+                .material.surface->foliageSnow;
+        };
+        Check(coverage() == .75f, "foliage snow survives serialization");
+        Check(loaded.GetComponent<MeshRendererComponent>(tree.GetId()).material.gpuInstancing,
+              "GPU instancing survives a scene round trip");
+        auto bad = Json::parse(data);
+        auto& render = bad["settings"]["render3d"];
+        render["gpu_frustum_culling"] = 1;
+        std::string preserved;
+        Check(!loaded.DeserializeFromString(bad.dump()) && loaded.SerializeToString(preserved) &&
+                  preserved == data && loaded.GetSettings().render3D.gpuFrustumCulling,
+              "invalid visibility option preserves the entire loaded scene");
+        render.erase("gpu_frustum_culling");
+        Check(loaded.DeserializeFromString(bad.dump()) &&
+                  !loaded.GetSettings().render3D.gpuFrustumCulling &&
+                  loaded.DeserializeFromString(data) && loaded.GetSettings().render3D.gpuFrustumCulling,
+              "legacy scene uses CPU visibility and valid retry restores the option");
+        auto& mesh = bad["entities"][0]["components"]["mesh"];
+        mesh["gpu_instancing"] = 1;
+        Check(!loaded.DeserializeFromString(bad.dump()) && coverage() == .75f,
+              "invalid instancing preserves the loaded scene");
+        mesh.erase("gpu_instancing");
+        auto& layer = bad["entities"][0]["components"]["mesh"]["principled_surface"];
+        for (float invalid : {-.01f, 1.01f}) {
+            layer["foliage_snow"] = invalid;
+            Check(!loaded.DeserializeFromString(bad.dump()) && coverage() == .75f,
+                  "out-of-range snow preserves the loaded scene");
+        }
+        layer["model"] = static_cast<uint32>(SurfaceModel::Standard);
+        layer["foliage_snow"] = .5;
+        Check(!loaded.DeserializeFromString(bad.dump()) && coverage() == .75f,
+              "other surface models reject foliage snow without replacing the scene");
+        layer["model"] = static_cast<uint32>(SurfaceModel::Foliage);
+        layer.erase("foliage_snow");
+        Check(loaded.DeserializeFromString(bad.dump()) && coverage() == 0 &&
+                  !loaded.GetComponent<MeshRendererComponent>(tree.GetId()).material.gpuInstancing &&
+                  loaded.DeserializeFromString(data) && coverage() == .75f,
+              "legacy foliage is bare and valid snow can be reloaded");
+        leaf.foliageSnow = std::numeric_limits<float>::quiet_NaN();
+        auto output = data;
+        Check(!scene.SerializeToString(output) && output == data, "invalid snow preserves output");
+        leaf.foliageSnow = .75f;
+        Check(scene.SerializeToString(output) && output == data, "corrected snow saves losslessly");
+    }
+    Scene scene;
+    {
+        Scene layers;
+        std::string original, saved;
+        Check(layers.SerializeToString(original) && original.find("render_layer") == std::string::npos,
+              "ordinary scenes do not depend on a registered layer");
+        auto config = layers.GetSettings();
+        config.renderLayer = "test.ocean";
+        Check(layers.SetSettings(config) && layers.SerializeToString(saved) &&
+                  layers.DeserializeFromString(saved) && layers.GetSettings().renderLayer == "test.ocean",
+              "render layer survives a round trip");
+        config.renderLayer = "../invalid";
+        Check(!layers.SetSettings(config) && layers.GetSettings().renderLayer == "test.ocean",
+              "reject path-like layer names without replacing live state");
+        auto invalid = nlohmann::json::parse(saved);
+        invalid["settings"]["render_layer"] = 42;
+        Check(!layers.DeserializeFromString(invalid.dump()) &&
+                  layers.GetSettings().renderLayer == "test.ocean" &&
+                  layers.DeserializeFromString(original) && layers.GetSettings().renderLayer.empty(),
+              "invalid layer leaves document intact, retry clears the previous layer");
+    }
+    auto surface = scene.CreateEntity("Projected");
+    surface.AddComponent<MeshRendererComponent>().material.triplanarScale = 2.5f;
+    auto settings = scene.GetSettings();
+    settings.render3D.dlss = true;
+    settings.render3D.dlssQuality = true;
+    Check(scene.SetSettings(settings), "DLSS scene settings are valid");
+
+    std::string encoded;
+    Scene loaded;
+    Check(scene.SerializeToString(encoded) && loaded.DeserializeFromString(encoded),
+          "Render options scene round trip failed");
+    const auto& restored = loaded.GetSettings().render3D;
+    Check(restored.dlss && restored.dlssQuality, "DLSS options must survive a scene round trip");
+    Check(loaded.GetComponent<MeshRendererComponent>(surface.GetId()).material.triplanarScale == 2.5f,
+          "Triplanar scale must survive a scene round trip");
+
+    Check(restored.dlssPreset == DlssPreset::Quality, "legacy DLSS Quality keeps the same scale");
+    for (auto mode : {DlssPreset::Performance, DlssPreset::UltraPerformance}) {
+        settings.render3D.dlssPreset = mode;
+        Check(scene.SetSettings(settings) && scene.SerializeToString(encoded) &&
+                  loaded.DeserializeFromString(encoded) && loaded.GetSettings().render3D.dlssPreset == mode,
+              "DLSS speed preset round trip");
+        auto bad = Json::parse(encoded);
+        bad["settings"]["render3d"]["dlss_preset"] = 99;
+        Check(!loaded.DeserializeFromString(bad.dump()) &&
+                  loaded.GetSettings().render3D.dlssPreset == mode &&
+                  loaded.DeserializeFromString(encoded), "invalid DLSS mode preserves scene and recovers");
+    }
+    Render3DSettings changed;
+    Check(IsDefaultRender3DSettings(changed), "Default render settings must compare equal");
+    changed.dlss = true;
+    Check(!IsDefaultRender3DSettings(changed), "DLSS must participate in default comparison");
+    changed = {};
+    changed.dlssQuality = true;
+    Check(!IsDefaultRender3DSettings(changed), "DLSS Quality must participate in default comparison");
+    changed = {};
+    changed.waterReflection.temporalAntialiasing = true;
+    Check(!IsDefaultRender3DSettings(changed), "Water history must participate in default comparison");
+    changed = {};
+    changed.rayTracing.inheritWaterReflections = false;
+    Check(!IsDefaultRender3DSettings(changed), "Water reflection inheritance must compare correctly");
+}
+
 void Test() {
+    {
+        Scene authored, restored;
+        auto entity = authored.CreateEntity();
+        entity.AddComponent<SessionCache>(42);
+        std::string data;
+        Check(authored.SerializeToString(data) && restored.DeserializeFromString(data) &&
+                  restored.IsAlive(entity.GetId()) &&
+                  !restored.HasComponent<SessionCache>(entity.GetId()),
+              "explicit runtime-only data stays out of saved scenes");
+        Check(!restored.DeserializeFromString("{}") &&
+                  !restored.GetLastSerializationError().empty(),
+              "JSON loading preserves a diagnostic");
+        const auto jsonError = restored.GetLastSerializationError();
+        Check(!restored.Deserialize("") && !restored.GetLastSerializationError().empty() &&
+                  restored.GetLastSerializationError() != jsonError,
+              "file failures cannot report a previous JSON diagnostic");
+        Check(!restored.DeserializeFromString("") && !restored.GetLastSerializationError().empty(),
+              "empty input reports its cause");
+        Check(restored.DeserializeFromString(data) && restored.GetLastSerializationError().empty(),
+              "successful load clears previous diagnostics");
+        auto& position = authored.GetComponent<TransformComponent>(entity.GetId()).position;
+        position.x = std::numeric_limits<double>::quiet_NaN();
+        const auto saved = data;
+        Check(!authored.SerializeToString(data) && data == saved &&
+                  authored.GetLastSerializationError().find("TransformComponent") !=
+                      std::string::npos &&
+                  authored.GetLastSerializationError().find("#1") != std::string::npos,
+              "invalid transform identifies entity and component and preserves the output");
+        position.x = 0;
+        Check(authored.SerializeToString(data) && data == saved &&
+                  authored.GetLastSerializationError().empty(),
+              "retry after repairing transform");
+        auto unknown = Json::parse(data);
+        unknown["entities"][0]["components"]["lostComponent"] = Json::object();
+        Check(!restored.DeserializeFromString(unknown.dump()) &&
+                  restored.GetLastSerializationError().find("lostComponent") != std::string::npos &&
+                  restored.IsAlive(entity.GetId()),
+              "unknown component is diagnosed without replacing the scene");
+    }
     Scene scene;
     auto root = scene.CreateEntity("한국어 \"이름\"\n둘째 줄");
     auto child = scene.CreateEntity("자식");
@@ -461,7 +739,10 @@ void Test() {
 
 int main() {
     try {
+        PhysicsSaveValidation();
+        RenderOptionsRoundTrip();
         Test();
+        CharacterCollisionValidation();
         CapsuleValidation();
         TerrainValidation();
         return 0;

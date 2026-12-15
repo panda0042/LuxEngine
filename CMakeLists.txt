@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.24)
 
 project(LuxEngine VERSION 0.1.0 LANGUAGES CXX C)
 
+if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_GENERATOR MATCHES "^Ninja")
+    include(cmake/LuxMsvcNinjaDeps.cmake)
+endif()
+
 # -------------------------------------------------------------
 # C++20 Standard Configuration
 # -------------------------------------------------------------
@@ -50,6 +54,7 @@ include(Shaders)
 include(Models)
 include(Branding)
 include(Dotnet)
+option(LUX_BUILD_SAMPLES "Build standalone samples" ON)
 option(LUX_BUILD_TESTS "Build engine tests" ON)
 option(LUX_BUILD_TOOLS "Build development tools" ON)
 option(LUX_BUILD_EDITOR "Build the separate Qt 6 editor" OFF)
@@ -71,7 +76,9 @@ endif()
 # -------------------------------------------------------------
 set(LUX_FORGE_ROOT "${CMAKE_SOURCE_DIR}/Engine/ThirdParty/TheForge" CACHE PATH "The Forge source checkout")
 add_subdirectory(Engine)
-add_subdirectory(samples)
+if(LUX_BUILD_SAMPLES)
+    add_subdirectory(samples)
+endif()
 if(LUX_BUILD_TOOLS)
     add_subdirectory(tools)
 endif()

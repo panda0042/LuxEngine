@@ -38,17 +38,27 @@ foreach(_lux_target LuxEngine::Engine LuxEngine::Runtime Jolt::Jolt)
     endif()
 endforeach()
 function(lux_copy_shaders target)
-    if(EXISTS "${LuxEngine_SHADER_DIR}")
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory "${LuxEngine_SHADER_DIR}" "$<TARGET_FILE_DIR:${target}>")
+    if(EXISTS "${LuxEngine_SHADER_DIR}" AND NOT TARGET ${target}_LuxShaders)
+        add_custom_target(${target}_LuxShaders
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${LuxEngine_SHADER_DIR}" "$<TARGET_FILE_DIR:${target}>"
+            VERBATIM)
+        add_dependencies(${target} ${target}_LuxShaders)
     endif()
 endfunction()
 
 function(lux_copy_runtime target)
     lux_copy_shaders(${target})
+    if(TARGET ${target}_LuxRuntime)
+        return()
+    endif()
+    add_custom_target(${target}_LuxRuntime
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>"
+        VERBATIM)
+    add_dependencies(${target} ${target}_LuxRuntime)
     get_target_property(_lux_jolt_library_type Jolt::Jolt TYPE)
     if(_lux_jolt_library_type STREQUAL "SHARED_LIBRARY")
-        add_custom_command(TARGET ${target} POST_BUILD
+        add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE:Jolt::Jolt>" "$<TARGET_FILE_DIR:${target}>"
             VERBATIM)
@@ -66,7 +76,7 @@ function(lux_copy_runtime target)
     else()
         set(_lux_nethost "libnethost.so")
     endif()
-    add_custom_command(TARGET ${target} POST_BUILD
+    add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${LuxEngine_MANAGED_DIR}" "$<TARGET_FILE_DIR:${target}>/managed"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LuxEngine_RUNTIME_DIR}/${_lux_nethost}" "$<TARGET_FILE_DIR:${target}>")
     if(WIN32)
@@ -76,13 +86,13 @@ function(lux_copy_runtime target)
     else()
         set(_lux_renderer_name "libLuxForge.so")
     endif()
-    add_custom_command(TARGET ${target} POST_BUILD
+    add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LuxEngine_RUNTIME_DIR}/${_lux_renderer_name}" "$<TARGET_FILE_DIR:${target}>"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${LuxEngine_RENDERER_DATA_DIR}" "$<TARGET_FILE_DIR:${target}>")
     if(WIN32)
-        foreach(_lux_renderer_dependency amd_ags_x64.dll dxcompiler.dll WinPixEventRuntime.dll dxil.dll)
+        foreach(_lux_renderer_dependency IN ITEMS @LUX_FORGE_RUNTIME_DLL_NAMES@)
             if(EXISTS "${LuxEngine_RUNTIME_DIR}/${_lux_renderer_dependency}")
-                add_custom_command(TARGET ${target} POST_BUILD
+                add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
                     COMMAND ${CMAKE_COMMAND} -E copy_if_different
                         "${LuxEngine_RUNTIME_DIR}/${_lux_renderer_dependency}" "$<TARGET_FILE_DIR:${target}>"
                     VERBATIM)
@@ -137,13 +147,13 @@ function(lux_copy_runtime target)
     endif()
     if(WIN32)
         if(TARGET SDL3::SDL3-shared)
-            add_custom_command(TARGET ${target} POST_BUILD
+            add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     $<TARGET_FILE:SDL3::SDL3-shared>
                     "$<TARGET_FILE_DIR:${target}>"
             )
         elseif(EXISTS "${LuxEngine_RUNTIME_DIR}/SDL3.dll")
-            add_custom_command(TARGET ${target} POST_BUILD
+            add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${LuxEngine_RUNTIME_DIR}/SDL3.dll"
                     "$<TARGET_FILE_DIR:${target}>"
@@ -152,7 +162,7 @@ function(lux_copy_runtime target)
         if(TARGET LuxEngine::Engine)
             get_target_property(_lux_type LuxEngine::Engine TYPE)
             if(_lux_type STREQUAL "SHARED_LIBRARY")
-                add_custom_command(TARGET ${target} POST_BUILD
+                add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
                     COMMAND ${CMAKE_COMMAND} -E copy_if_different
                         $<TARGET_FILE:LuxEngine::Engine>
                         "$<TARGET_FILE_DIR:${target}>"

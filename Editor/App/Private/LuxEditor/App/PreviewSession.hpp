@@ -14,6 +14,7 @@ public:
     struct Update {
         std::string streamingError;
         std::optional<std::string> failure;
+        double streamingMs = 0;
     };
 
     using UpdateObserver = std::function<void(const Update&)>;
@@ -35,6 +36,7 @@ public:
     LuxEngine::Scene* GetScene() noexcept;
     const LuxEngine::Scene* GetScene() const noexcept;
     std::uint64_t Frame() const noexcept;
+    double DroppedSeconds() const noexcept;
     std::uint64_t LogStartSequence() const noexcept;
     double LastUpdateMs() const noexcept;
 

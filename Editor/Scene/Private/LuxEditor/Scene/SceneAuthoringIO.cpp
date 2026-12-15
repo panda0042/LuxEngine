@@ -138,8 +138,12 @@ void RebaseSceneReferences(LuxEngine::Scene& scene, const fs::path& owner,
 std::shared_ptr<LuxEngine::Scene> CloneAuthoredScene(LuxEngine::Scene& scene) {
     std::string data;
     auto copy = std::make_shared<LuxEngine::Scene>();
-    if (!scene.SerializeToString(data) || !copy->DeserializeFromString(data))
-        throw std::runtime_error("씬 상태를 복사할 수 없습니다.");
+    if (!scene.SerializeToString(data))
+        throw std::runtime_error("씬 상태를 복사할 수 없습니다: " +
+                                 scene.GetLastSerializationError());
+    if (!copy->DeserializeFromString(data))
+        throw std::runtime_error("씬 상태를 복원할 수 없습니다: " +
+                                 copy->GetLastSerializationError());
     return copy;
 }
 } // namespace
@@ -177,7 +181,7 @@ std::shared_ptr<LuxEngine::Scene> ReadAuthoredScene(const fs::path& path, std::s
         const auto origin = CanonicalPath(path);
         auto authored = std::make_shared<LuxEngine::Scene>();
         if (!authored->Deserialize(GenericPathUtf8(origin))) {
-            error = "씬 파일 형식이 올바르지 않거나 파일을 읽을 수 없습니다.";
+            error = "씬 파일을 읽을 수 없습니다: " + authored->GetLastSerializationError();
             return {};
         }
         try {

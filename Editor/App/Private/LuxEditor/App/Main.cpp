@@ -1,4 +1,5 @@
 #include <LuxEditor/App/EditorWindow.hpp>
+#include <LuxEditor/Project/PathEncoding.hpp>
 #include <LuxEditor/Viewport/EngineSceneRenderer.hpp>
 #include <LuxEngine/Core/Log.hpp>
 #include <LuxUI/Widgets.hpp>
@@ -45,6 +46,8 @@ int main(int argc, char** argv) {
             std::cout << "LuxEditor " << LUX_EDITOR_ENGINE_VERSION
                       << " - 2D/3D Game Editor\nUsage: LuxEditor.exe [options]\n"
                       << "  --version, -v   Display version information\n"
+                      << "  --scene FILE   Open a .lux scene in a new document\n"
+                      << "  --game-view    Start in the game viewport\n"
                       << "  --smoke-test    Run offscreen initialization check\n"
                       << "  --help, -h      Display this help\n";
             return 0;
@@ -79,7 +82,27 @@ int main(int argc, char** argv) {
     LuxUI::Application app(argc, argv);
     app.SetIdentity("LuxEngine", "LuxEditor", LUX_EDITOR_ENGINE_VERSION);
 
+    const auto args = LuxUI::CoreApplication::arguments();
+    const auto index = args.indexOf(LUX_UI_TEXT("--scene"));
+    std::filesystem::path scene;
+    if (index >= 0) {
+        if (index + 1 >= args.size())
+            return 2;
+        std::error_code error;
+        scene = std::filesystem::absolute(LuxEditor::PathFromUtf8(
+            args.at(index + 1).toUtf8().toStdString()), error);
+        if (error || !std::filesystem::is_regular_file(scene, error))
+            return 2;
+    }
     LuxEditor::EditorWindow window;
-    window.show();
+    if (!scene.empty() && !window.OpenSceneDocument(scene))
+        return 3;
+    if (args.contains(LUX_UI_TEXT("--game-view")))
+        if (auto* views = window.findChild<LuxUI::TabWidget*>(LUX_UI_TEXT("sceneGameViews")))
+            views->setCurrentIndex(2);
+    if (scene.empty())
+        window.show();
+    else
+        window.showMaximized();
     return app.Run();
 }

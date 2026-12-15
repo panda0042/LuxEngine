@@ -10,7 +10,7 @@ namespace Rhi {
 class RenderBackend;
 }
 
-enum class BufferType { Vertex, Index, Uniform, Storage };
+enum class BufferType { Vertex, Index, Uniform, Storage, StreamVertex };
 
 class LUX_API GpuBuffer {
 public:

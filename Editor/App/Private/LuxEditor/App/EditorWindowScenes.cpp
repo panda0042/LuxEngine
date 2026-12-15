@@ -5,6 +5,7 @@
 #include <LuxEditor/Scene/SceneDependencies.hpp>
 #include <LuxEditor/Scene/SceneHistory.hpp>
 #include <LuxEditor/Scene/SceneSettingsDialog.hpp>
+#include <LuxEditor/Viewport/EngineSceneRenderer.hpp>
 #include <LuxEditor/Viewport/SceneViewport2D.hpp>
 #include <LuxEditor/Viewport/SceneViewport3D.hpp>
 #include <LuxUI/Widgets.hpp>
@@ -207,9 +208,10 @@ EditorDocument::TabId EditorWindow::NewSceneDocument() {
     StopPreview();
     EndTimelineEdit();
     CancelViewportEdit();
-    sceneProjects_[document_.GetActiveTabId()] = project_;
+    tabSessions_[document_.GetActiveTabId()].project = project_;
     const auto tab = document_.NewTab();
-    sceneProjects_[tab] = project_;
+    tabSessions_[tab].project = project_;
+    ApplyProjectPreferences();
     RememberSceneBaseline();
     RefreshAll();
     return tab;
@@ -233,11 +235,11 @@ bool EditorWindow::SwitchSceneDocument(EditorDocument::TabId id, bool animate) {
     canvas3D_->CancelInteraction();
     const LuxUI::Pixmap previous =
         animate && sceneTransitions_ && isVisible() ? viewportTabs_->grab() : LuxUI::Pixmap();
-    sceneProjects_[document_.GetActiveTabId()] = project_;
+    tabSessions_[document_.GetActiveTabId()].project = project_;
     if (!document_.ActivateTab(id))
         return false;
-    if (const auto context = sceneProjects_.find(id); context != sceneProjects_.end())
-        project_ = context->second;
+    if (const auto context = tabSessions_.find(id); context != tabSessions_.end())
+        project_ = context->second.project;
     ApplyProjectPreferences();
     RefreshAll();
     if (!previous.isNull())
@@ -263,16 +265,15 @@ bool EditorWindow::CloseSceneDocument(EditorDocument::TabId id, bool discardDirt
     if (!document_.CloseTab(id, discardDirty))
         return false;
     InvalidateSceneHistory(id);
-    cleanScenes_.erase(id);
-    autosavedAt_.erase(id);
-    sceneProjects_.erase(id);
+    tabSessions_[id].ClearRecovery();
+    tabSessions_.erase(id);
     if (!path.empty())
         sceneManager_.Unload(PathFromUtf8(path));
     const auto active = document_.GetActiveTabId();
-    if (const auto context = sceneProjects_.find(active); context != sceneProjects_.end())
-        project_ = context->second;
+    if (const auto context = tabSessions_.find(active); context != tabSessions_.end())
+        project_ = context->second.project;
     else {
-        sceneProjects_[active] = project_;
+        tabSessions_[active].project = project_;
         RememberSceneBaseline();
     }
     ApplyProjectPreferences();
@@ -300,9 +301,7 @@ bool EditorWindow::RequestCloseScene(EditorDocument::TabId id) {
 void EditorWindow::ResetSceneWorkspace() {
     ++sceneLoadGeneration_;
     undo_->clear();
-    cleanScenes_.clear();
-    autosavedAt_.clear();
-    sceneProjects_.clear();
+    tabSessions_.clear();
     const auto active = document_.GetActiveTabId();
     for (const auto& tab : document_.ListTabs())
         if (tab.id != active)
@@ -394,7 +393,8 @@ void EditorWindow::PollSceneLoads() {
             } else if (project_ && project_->GetFile() == request.project->GetFile()) {
                 request.project = project_;
             } else {
-                for (const auto& [tab, context] : sceneProjects_) {
+                for (const auto& [tab, session] : tabSessions_) {
+                    const auto& context = session.project;
                     (void)tab;
                     if (context && context->GetFile() == request.project->GetFile()) {
                         request.project = context;
@@ -416,7 +416,7 @@ void EditorWindow::PollSceneLoads() {
             EndTimelineEdit();
             CancelViewportEdit();
         }
-        sceneProjects_[document_.GetActiveTabId()] = project_;
+        tabSessions_[document_.GetActiveTabId()].project = project_;
         const auto previous = document_.GetActiveTabId();
         const auto id = document_.AdoptTab(PathUtf8(request.path), std::move(result.scene), false,
                                            std::move(warning), std::move(request.diskRevision));
@@ -425,13 +425,13 @@ void EditorWindow::PollSceneLoads() {
             continue;
         }
         project_ = request.project;
-        sceneProjects_[id] = project_;
+        tabSessions_[id].project = project_;
         if (!document_.GetLoadWarning().empty())
             Log(Q(document_.GetLoadWarning()), true);
         RememberSceneBaseline();
         if (!foreground) {
             document_.ActivateTab(previous);
-            project_ = sceneProjects_[previous];
+            project_ = tabSessions_[previous].project;
         }
         ApplyProjectPreferences();
         RefreshAll();
@@ -450,16 +450,15 @@ void EditorWindow::RememberSceneBaseline(EditorDocument::TabId tab, bool clean) 
     if (clean) {
         const auto snapshot = SnapshotScene(tab);
         if (!snapshot.isEmpty())
-            cleanScenes_[tab] = snapshot;
-        autosavedAt_[tab] = std::chrono::steady_clock::now();
+            tabSessions_[tab].clean = snapshot;
+        tabSessions_[tab].autosavedAt = std::chrono::steady_clock::now();
     } else
-        cleanScenes_.erase(tab);
+        tabSessions_[tab].clean.clear();
 }
 
 void EditorWindow::UpdateSceneDirty(EditorDocument::TabId id, const EditorSnapshot& snapshot) {
-    const auto baseline = cleanScenes_.find(id);
-    document_.SetDirty(id,
-                       baseline == cleanScenes_.end() || baseline->second.scene != snapshot.scene);
+    const auto& clean = tabSessions_[id].clean;
+    document_.SetDirty(id, clean.isEmpty() || clean.scene != snapshot.scene);
 }
 
 EditorSnapshot EditorWindow::SnapshotScene(EditorDocument::TabId id) {
@@ -471,9 +470,9 @@ EditorSnapshot EditorWindow::SnapshotScene(EditorDocument::TabId id) {
     snapshot.scene = LuxUI::ByteArray(serialized.data(), static_cast<qsizetype>(serialized.size()));
     snapshot.sourcePath = scene->GetSourcePath();
     snapshot.selection = document_.GetSelection(id);
-    for (const auto& entity : scene->GetEntities())
-        if (const auto* animation = entity.TryGetComponent<LuxEngine::AnimationComponent>())
-            snapshot.animationTimes.emplace_back(entity.GetId(), animation->currentTime);
+    for (const auto entity : scene->GetComponentEntityIds<LuxEngine::AnimationComponent>())
+        snapshot.animationTimes.emplace_back(
+            entity, scene->GetComponent<LuxEngine::AnimationComponent>(entity).currentTime);
     return snapshot;
 }
 
@@ -525,18 +524,38 @@ void EditorWindow::PushSceneCommand(SceneEditCommand* command) {
 }
 
 bool EditorWindow::SaveAllScenes(bool currentProjectOnly) {
+    EndTimelineEdit();
+    CancelViewportEdit();
     const auto selectedProject = project_;
+    std::vector<EditorDocument::TabId> pending;
     for (const auto& tab : document_.ListTabs()) {
         if (!tab.dirty)
             continue;
         if (currentProjectOnly) {
-            const auto context = sceneProjects_.find(tab.id);
-            if (!selectedProject || context == sceneProjects_.end() || !context->second ||
-                context->second->GetFile() != selectedProject->GetFile())
+            const auto context = tabSessions_.find(tab.id);
+            if (!selectedProject || context == tabSessions_.end() || !context->second.project ||
+                context->second.project->GetFile() != selectedProject->GetFile())
                 continue;
         }
-        if (!SaveSceneTab(tab.id, false))
-            return false;
+        pending.push_back(tab.id);
+    }
+    if (pending.size() > 1) {
+        std::string error;
+        for (auto id : pending)
+            if (!document_.CanSave(id, error)) {
+                ShowError(LUX_UI_TEXT("모두 저장 전 확인 실패"), Q(error));
+                return false;
+            }
+    }
+    for (size_t i = 0; i < pending.size(); ++i) {
+        if (SaveSceneTab(pending[i], false))
+            continue;
+        Log(LUX_UI_TEXT("모두 저장 중단 · 저장 완료 %1개 · 중단한 탭 %2 · 미시도 %3개")
+                .arg(static_cast<int>(i))
+                .arg(static_cast<unsigned long long>(pending[i]))
+                .arg(static_cast<int>(pending.size() - i - 1)),
+            true);
+        return false;
     }
     return true;
 }
@@ -559,7 +578,7 @@ void EditorWindow::DuplicateScene() {
     }
     project_ = context && context->ContainsScene(PathFromUtf8(document_.GetPath())) ? context
                                                                                     : std::nullopt;
-    sceneProjects_[id] = project_;
+    tabSessions_[id].project = project_;
     ApplyProjectPreferences();
     RememberSceneBaseline();
     RefreshAll();
@@ -605,9 +624,9 @@ void EditorWindow::SetStartupScene() {
         ShowError(LUX_UI_TEXT("시작 씬 지정 실패"), Q(error));
         return;
     }
-    for (auto& [id, context] : sceneProjects_)
-        if (context && context->GetFile() == project_->GetFile())
-            context = project_;
+    for (auto& [id, session] : tabSessions_)
+        if (session.project && session.project->GetFile() == project_->GetFile())
+            session.project = project_;
     for (auto& pending : pendingSceneLoads_)
         if (pending.project && pending.project->GetFile() == project_->GetFile())
             pending.project = project_;
@@ -730,13 +749,20 @@ void EditorWindow::ConfigureSceneStreaming() {
     auto* y =
         number(LUX_UI_TEXT("중심 Y"),
                reference.streamLoadRadius > 0 ? reference.streamCenter.y : position.y, -1e15, 1e15);
+    auto* spatial = new LuxUI::CheckBox(LUX_UI_TEXT("3D 거리 사용"), &dialog);
+    spatial->setChecked(reference.streamCenterZ.has_value());
+    layout->addRow(spatial);
+    auto* z =
+        number(LUX_UI_TEXT("중심 Z"), reference.streamCenterZ.value_or(position.z), -1e15, 1e15);
+    z->setEnabled(spatial->isChecked());
+    connect(spatial, &LuxUI::CheckBox::toggled, z, &LuxUI::DoubleSpinBox::setEnabled);
     auto* load =
         number(LUX_UI_TEXT("로드 반경"),
                reference.streamLoadRadius > 0 ? reference.streamLoadRadius : 30, .01, 1000000);
     auto* unload =
         number(LUX_UI_TEXT("언로드 반경"),
                reference.streamUnloadRadius > 0 ? reference.streamUnloadRadius : 40, .01, 1000000);
-    const auto initialX = x->value(), initialY = y->value();
+    const auto initialX = x->value(), initialY = y->value(), initialZ = z->value();
     const auto initialLoad = load->value(), initialUnload = unload->value();
     auto* buttons = new LuxUI::DialogButtonBox(
         LuxUI::DialogButtonBox::Ok | LuxUI::DialogButtonBox::Cancel, &dialog);
@@ -752,14 +778,20 @@ void EditorWindow::ConfigureSceneStreaming() {
     };
     const LuxEngine::Vec2 center{picked(x, initialX, reference.streamCenter.x),
                                  picked(y, initialY, reference.streamCenter.y)};
+    const auto centerZ = picked(z, initialZ, reference.streamCenterZ.value_or(position.z));
+    const bool use3D = spatial->isChecked();
     const float radius =
         enabled->isChecked() ? picked(load, initialLoad, reference.streamLoadRadius) : 0;
     const float outer =
         enabled->isChecked() ? picked(unload, initialUnload, reference.streamUnloadRadius) : 0;
-    RecordEdit(LUX_UI_TEXT("씬 스트리밍 설정"), [this, id, center, radius, outer] {
+    RecordEdit(LUX_UI_TEXT("씬 스트리밍 설정"), [this, id, center, centerZ, use3D, radius, outer] {
         std::string error;
-        if (!sceneManager_.ConfigureStreaming(document_.GetScene(), id, center, radius, outer,
-                                              error))
+        auto& scene = document_.GetScene();
+        const bool configured =
+            use3D ? sceneManager_.ConfigureStreaming3D(scene, id, {center.x, center.y, centerZ},
+                                                       radius, outer, error)
+                  : sceneManager_.ConfigureStreaming(scene, id, center, radius, outer, error);
+        if (!configured)
             throw std::runtime_error(error);
     });
     RefreshAll();
@@ -774,7 +806,20 @@ void EditorWindow::TickSceneStreaming() {
     canvas_->GetView(x, y, height);
     bool changed = false;
     std::string error;
-    if (!sceneManager_.UpdateStreaming(document_.GetScene(), {x, y}, error, &changed)) {
+    auto& scene = document_.GetScene();
+    const bool spatial = viewportTabs_->currentWidget() == canvas3D_;
+    const auto start = std::chrono::steady_clock::now();
+    const bool updated =
+        spatial ? sceneManager_.UpdateStreaming3D(scene, canvas3D_->GetViewCamera().GetPosition(),
+                                                  error, &changed)
+                : sceneManager_.UpdateStreaming(scene, {x, y}, error, &changed);
+    if (sceneManager_.GetStreamingStats().applyTimeMs > 0)
+        if (const auto renderer = canvas3D_->GetRenderer())
+            renderer->QueueProfileWork(
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                    .count(),
+                sceneManager_.GetStreamingStats().applyTimeMs);
+    if (!updated) {
         // A failing source is reported once for its current configuration, never once per frame.
         if (Q(error) != property("streamingError").toString()) {
             setProperty("streamingError", Q(error));
@@ -871,8 +916,8 @@ bool EditorWindow::MoveSelectionToScene(EditorDocument::TabId targetId) {
     const auto sourceBefore = SnapshotScene(sourceId), targetBefore = SnapshotScene(targetId);
     if (sourceBefore.isEmpty() || targetBefore.isEmpty())
         return false;
-    if (!cleanScenes_.contains(targetId) && !document_.IsDirty(targetId))
-        cleanScenes_[targetId] = targetBefore;
+    if (tabSessions_[targetId].clean.isEmpty() && !document_.IsDirty(targetId))
+        tabSessions_[targetId].clean = targetBefore;
     const auto sourceSelected = document_.GetSelectedId(sourceId),
                targetSelected = document_.GetSelectedId(targetId);
     const auto restore = [this, sourceId, targetId](const EditorSnapshot& source,

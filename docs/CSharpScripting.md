@@ -79,6 +79,24 @@ protected override void OnUpdate(double deltaTime) {
 }
 ```
 
+### 캐릭터 선택과 다중 대상 검색
+
+`Entity.Raycast3D`는 호출자를 제외하고 일반 충돌체와 캐릭터를 모두 검사한다. `PhysicsQueryTargets.Bodies`와 `PhysicsQueryTargets.Characters`로 검색 대상을 제한할 수 있다. 캐릭터 이동 차단은 씬의 `collide_with_characters` 옵션으로 설정한다.
+
+```csharp
+Span<uint> ids = stackalloc uint[16];
+int count = Entity.OverlapSphere3D(center, 5, ids, targets: PhysicsQueryTargets.Characters);
+if (count > ids.Length) {
+    ids = new uint[count];
+    count = Entity.OverlapSphere3D(center, 5, ids, targets: PhysicsQueryTargets.Characters);
+}
+if (count >= 0 && count <= ids.Length)
+    foreach (uint id in ids[..count])
+        SelectCharacter(id);
+```
+
+`OverlapSphere3D`, `OverlapBox3D`, `OverlapCapsule3D`는 호출자를 제외하고 겹치는 엔티티 ID를 오름차순으로 한 번씩 쓴다. 박스는 전체 크기, 캡슐은 반지름과 원통부의 반높이를 받는다. 박스와 캡슐의 회전은 월드 기준 라디안이다. `includeTriggers` 기본값은 false다. 반환값이 0이면 무검출, -1이면 잘못된 입력이나 사용할 수 없는 씬이다. 버퍼가 작으면 전체 개수를 반환하며, 이때와 오류 시에는 버퍼를 보존한다. `Span<uint>.Empty`로 필요한 크기를 먼저 조회할 수 있다.
+
 ## 회귀 테스트
 
 `Engine_csharp`은 실제 .NET 호스팅으로 관리 스크립트를 실행한다. 생성·업데이트·종료 콜백, Transform 변경, 활성 상태 변경, 엔티티 삭제, 예외 격리, 재시작, 씬 수명 종료, 잘못된 스레드 호출, ScriptComponent 저장·로드를 검사한다. `CMake_dotnet_host_discovery`는 배포판 RID와 플랫폼별 호스팅 팩 후보의 선택을 검사한다.
@@ -105,7 +123,11 @@ public sealed class Player : EntityScript {
 
 엔티티 참조는 씬 내부 ID로 저장하고 현재 런타임 세계의 Entity 핸들로 복원한다. 계층 가져오기와 프리팹 인스턴싱에서는 대상 ID로 재매핑하며 가져오기 범위 밖 참조는 0으로 비운다. 씬 참조 원본 갱신에서도 내부 참조를 재매핑하고, ID 차이만으로 사용자 재정의로 판단하지 않는다. 삭제된 대상의 핸들은 `IsValid`가 false를 반환한다.
 
-실행 중 C++에서 authored 필드 값을 바꾸면 다음 업데이트에 해당 스크립트 인스턴스를 종료하고 새 값으로 다시 생성한다. 관리 스크립트가 자신의 런타임 필드를 변경하는 동작은 매 프레임 authored 값으로 덮어쓰지 않는다. 필드 스키마 조회와 편집은 자동 컴파일이나 핫 리로드 기능을 의미하지 않는다. 네이티브/관리 브리지 ABI는 7이며 엔진과 ScriptCore를 함께 빌드한다.
+실행 중 C++에서 필드를 바꾸면 다음 업데이트에 기존 인스턴스에 변경분을 적용한다. 엔티티 참조는 현재 씬에서 다시 해석하며, 값이 같으면 직렬화를 생략한다. 관리 코드가 바꾼 런타임 값은 유지한다.
+
+필드명을 바꿀 때 이전 이름을 `[FormerlySerializedAs("OldAmount")]`로 지정할 수 있다. 실행 시 이전 이름을 해석하며 에디터에서 **어셈블리에서 필드 읽기**를 수행하면 호환되는 값을 새 이름으로 옮긴다. 알 수 없는 필드가 있거나 이전 이름과 새 이름이 중복되거나 타입이 다르면 기존 값을 유지하고 적용을 중단한다. 기본값과 기존 값을 합친 결과도 저장 한도를 검사한다. 이름으로 연결된 애니메이션 트랙은 별도로 확인한다.
+
+네이티브 엔진과 ScriptCore는 브리지 ABI 11로 함께 빌드하고 배포한다. 애니메이션 이벤트는 Animator와 클립 순서로 전달한다. 콜백에서 예외가 발생하면 호출을 시도한 이벤트까지 소비하고 아직 전달하지 않은 이벤트는 대기열에 남긴다. 각 레코드는 이름과 본문의 32비트 바이트 길이 두 개와 UTF-8 데이터로 구성된다. 종료 콜백 실패는 정리를 마친 뒤 `GetLastError()`로 조회한다. 게임 플레이어는 Update 예외를 해당 인스턴스에 격리하고 에디터 미리보기는 디버깅을 위해 일시정지한다.
 
 `Engine_csharp`은 실제 호스팅으로 필드 reflection, private 속성, OnCreate 이전 적용, 엔티티 참조, 씬 저장/로드, 가져오기 ID 재매핑과 형식 불일치 거부를 검사한다. `Editor_script_fields`는 실제 Qt 입력으로 정수·실수·벡터·엔티티 참조 편집, Undo/Redo와 저장·다시 열기를 검사한다.
 

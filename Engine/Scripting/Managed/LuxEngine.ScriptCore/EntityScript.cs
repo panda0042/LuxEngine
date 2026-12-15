@@ -70,6 +70,8 @@ public struct RaycastHit3D {
     public float Distance;
 }
 
+public enum PhysicsQueryTargets : uint { All, Bodies, Characters }
+
 /// <summary>A handle to an entity in the running scene.</summary>
 public sealed class Entity {
     private readonly ulong world;
@@ -125,7 +127,7 @@ public sealed class Entity {
         return NativeBridge.AddImpulse3D(world, Id, impulse);
     }
 
-    /// <summary>Whether the entity's 3D rigid body is grounded at the last physics step.</summary>
+    /// <summary>Whether the 3D character or rigid body was grounded at the last physics step.</summary>
     public bool IsGrounded3D {
         get { return NativeBridge.IsGrounded3D(world, Id); }
     }
@@ -133,8 +135,35 @@ public sealed class Entity {
     /// <summary>Casts a world-space ray in the entity's scene, ignoring the entity itself.</summary>
     public bool Raycast3D(Vector3d origin, Vector3d direction, float maxDistance, out RaycastHit3D hit,
                           bool includeTriggers = false) {
+        return Raycast3D(origin, direction, maxDistance, out hit, PhysicsQueryTargets.All,
+                         includeTriggers);
+    }
+
+    public bool Raycast3D(Vector3d origin, Vector3d direction, float maxDistance, out RaycastHit3D hit,
+                          PhysicsQueryTargets targets, bool includeTriggers = false) {
         return NativeBridge.Raycast3D(world, Id, origin, direction, maxDistance, includeTriggers,
-                                      out hit);
+                                      out hit, targets);
+    }
+
+    public int OverlapSphere3D(Vector3d center, double radius, Span<uint> ids,
+                               bool includeTriggers = false,
+                               PhysicsQueryTargets targets = PhysicsQueryTargets.All) {
+        return NativeBridge.Overlap3D(world, Id, center, 0, new(radius, 0, 0), default, ids,
+                                      includeTriggers, targets);
+    }
+
+    public int OverlapBox3D(Vector3d center, Vector3d size, Span<uint> ids,
+                            Vector3d rotation = default, bool includeTriggers = false,
+                            PhysicsQueryTargets targets = PhysicsQueryTargets.All) {
+        return NativeBridge.Overlap3D(world, Id, center, 1, size, rotation, ids, includeTriggers,
+                                      targets);
+    }
+
+    public int OverlapCapsule3D(Vector3d center, double radius, double halfHeight, Span<uint> ids,
+                                Vector3d rotation = default, bool includeTriggers = false,
+                                PhysicsQueryTargets targets = PhysicsQueryTargets.All) {
+        return NativeBridge.Overlap3D(world, Id, center, 2, new(radius, halfHeight, 0), rotation, ids,
+                                      includeTriggers, targets);
     }
 }
 

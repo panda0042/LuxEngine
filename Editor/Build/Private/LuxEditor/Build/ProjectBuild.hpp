@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -88,6 +89,8 @@ struct PackageResult {
 std::optional<PackageResult> CreateDistributionArchive(const std::filesystem::path& executable,
                                                        const std::filesystem::path& archive,
                                                        const std::string& rootName,
-                                                       std::string& error);
+                                                       std::string& error,
+                                                       std::filesystem::path manifest = {},
+                                                       std::stop_token cancel = {});
 
 } // namespace LuxEditor

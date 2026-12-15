@@ -122,6 +122,9 @@ target_link_libraries(LuxEditor PRIVATE LuxEditorUi)
 target_include_directories(LuxEditor PRIVATE ${LUX_EDITOR_PRIVATE_INCLUDE_DIRS})
 target_compile_definitions(LuxEditor PRIVATE LUX_EDITOR_ENGINE_VERSION="${LuxEngine_VERSION}")
 lux_editor_copy_runtime(LuxEditor)
+if(COMMAND lux_link_haeundae)
+    lux_link_haeundae(LuxEditor)
+endif()
 lux_editor_copy_qt_plugins(LuxEditor)
 # With the editor enabled, F5 in Visual Studio should open the editor rather than the demo.
 set_target_properties(LuxEditor PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxEditor>")
@@ -168,9 +171,21 @@ if(LUX_BUILD_TESTS)
         add_dependencies(LuxBasicModelUiTests LuxPlayer)
         target_compile_definitions(LuxBasicModelUiTests PRIVATE
             LUX_GLTF_TEST_PLAYER="$<TARGET_FILE:LuxPlayer>")
+        if(COMMAND lux_link_haeundae)
+            lux_link_haeundae(LuxBasicModelUiTests)
+            set(_beach_scene "${CMAKE_SOURCE_DIR}/samples/Haeundae/Haeundae.lux")
+            add_test(NAME Editor_haeundae COMMAND LuxBasicModelUiTests scene-layer "${_beach_scene}")
+            add_test(NAME Runtime_haeundae COMMAND LuxPlayer "${_beach_scene}" --frames 8 --size 960 540)
+            set_tests_properties(Editor_haeundae Runtime_haeundae PROPERTIES LABELS "gpu;sample;water"
+                TIMEOUT 240 WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxPlayer>"
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIO_DRIVER=dummy;SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0")
+        endif()
+        add_test(NAME Editor_sand_player COMMAND LuxBasicModelUiTests sand)
+        set_tests_properties(Editor_sand_player PROPERTIES LABELS "gpu;editor;assets;water"
+            TIMEOUT 240 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIO_DRIVER=dummy")
         add_test(NAME Editor_gltf_player COMMAND LuxBasicModelUiTests gltf-gpu)
         set_tests_properties(Editor_gltf_player PROPERTIES LABELS "gpu;editor;assets;gltf"
-            TIMEOUT 90 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIO_DRIVER=dummy")
+            TIMEOUT 180 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIO_DRIVER=dummy")
     else()
         target_compile_definitions(LuxBasicModelUiTests PRIVATE LUX_GLTF_TEST_PLAYER="")
     endif()

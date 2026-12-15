@@ -47,6 +47,29 @@ struct RaycastHit3D {
     float distance = 0;
 };
 
+enum class PhysicsQueryTargets : uint32 { All, Bodies, Characters };
+
+struct OverlapShape3D {
+    enum class Type : uint32 { Sphere, Box, Capsule };
+    Type type = Type::Sphere;
+    Vec3 dimensions;
+    Vec3 rotation;
+
+    static constexpr OverlapShape3D Sphere(double radius) {
+        return {Type::Sphere, {radius, 0, 0}, {}};
+    }
+
+    static constexpr OverlapShape3D Box(Vec3 size, Vec3 rotation = {}) {
+        return {Type::Box, size, rotation};
+    }
+
+    static constexpr OverlapShape3D Capsule(double radius, double halfHeight, Vec3 rotation = {}) {
+        return {Type::Capsule, {radius, halfHeight, 0}, rotation};
+    }
+
+    LUX_API bool IsValid(Vec3 center) const;
+};
+
 struct Collision3DEvent {
     uint32 entityA = 0;
     uint32 entityB = 0;
@@ -58,6 +81,7 @@ struct Collision3DEvent {
 // Scene-independent Jolt world. Planar worlds constrain motion to XY and rotation to Z.
 class LUX_API PhysicsWorld final {
 public:
+    static constexpr size_t MaxBodies = 16384;
     static constexpr double MinBodyExtent = 1e-6;
     static constexpr float MaxLinearVelocity = 200000.f;
     static constexpr size_t MaxTriangleMeshVertices = 65536;
@@ -73,6 +97,7 @@ public:
     const std::string& GetLastError() const;
     void Remove(uint32 entity);
     void Step(double dt, Vec3 gravity);
+    void ConfigureSimulation(uint32 workers, bool sleeping);
     bool MoveCharacter(uint32 entity, const CharacterController3DComponent& settings, Vec3 position,
                        Vec3 horizontalVelocity, double jumpSpeed, double dt, Vec3 gravity,
                        CharacterController3DState& state);
@@ -81,19 +106,28 @@ public:
     const std::vector<Collision3DEvent>& Contacts() const;
     const std::vector<Collision3DEvent>& BeganContacts() const;
     size_t BodyCount() const;
+    bool Overlap3D(Vec3 center, const OverlapShape3D& shape, std::vector<uint32>& results,
+                   uint32 ignoreEntity = 0, bool includeTriggers = false,
+                   PhysicsQueryTargets targets = PhysicsQueryTargets::All) const;
     bool Raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit3D& hit,
-                 uint32 ignoreEntity = 0, bool includeTriggers = false) const;
+                 uint32 ignoreEntity = 0, bool includeTriggers = false,
+                 PhysicsQueryTargets targets = PhysicsQueryTargets::All) const;
 
 private:
     friend class ScenePhysicsWorld;
+    static const char* BodyValidationError(const PhysicsBodyDescription& body);
+    static const char* CharacterValidationError(const CharacterController3DComponent& settings,
+                                                Vec3 position);
     bool Synchronize(std::span<const PhysicsBodyDescription> bodies, double step);
     void Step(double dt, Vec3 gravity, bool keepKinematicTargetVelocity);
     void RestoreKinematicVelocities();
-    bool MoveCharacter(uint32 entity, const CharacterController3DComponent& settings, Vec3 position,
-                       Vec3 horizontalVelocity, double jumpSpeed, double dt, Vec3 gravity,
-                       CharacterController3DState& state,
-                       const std::function<Vec3(uint32, const Vec3&)>& supportMotionFilter,
-                       bool preserveVerticalVelocity);
+    bool PrepareCharacter(uint32 entity, const CharacterController3DComponent& settings,
+                          Vec3 position, Vec3 horizontalVelocity, double jumpSpeed, double dt,
+                          Vec3 gravity, bool preserveVerticalVelocity);
+    CharacterController3DState
+    AdvanceCharacter(uint32 entity, Vec3 horizontalVelocity, double jumpSpeed, double dt,
+                     Vec3 gravity,
+                     const std::function<Vec3(uint32, const Vec3&)>& supportMotionFilter);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

@@ -78,6 +78,17 @@ int main(int argc, char** argv) {
     if (!values || !values->text().contains(LUX_UI_TEXT("측정 불가")) ||
         !values->text().contains(LUX_UI_TEXT("P95 5.00")))
         return 9;
+    profiler->Sample({.gpuMs = 5.0,
+                      .gpuTimingFrame = 7,
+                      .gpuShadowMs = .5,
+                      .gpuSceneColorMs = 1.25,
+                      .gpuCompositeMs = 0.,
+                      .gpuTemporalMs = .75,
+                      .gpuPostMs = 2.});
+    if (!values->text().contains(LUX_UI_TEXT("GPU 프레임 7")) ||
+        !values->text().contains(LUX_UI_TEXT("씬 색상 1.25 ms")) ||
+        !values->text().contains(LUX_UI_TEXT("표면 합성 0.00 ms")))
+        return 11;
     profiler->Sample({std::numeric_limits<double>::quiet_NaN(), 0});
     auto* reset = profiler->View()->findChild<LuxUI::PushButton*>(LUX_UI_TEXT("luxProfilerClear"));
     reset->click();

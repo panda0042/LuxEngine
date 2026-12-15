@@ -297,6 +297,18 @@ void Run(const fs::path& directory, const fs::path& primitives) {
               pose.nodeLocalTransforms.size() == old && !error.empty(),
           "Invalid sampling changed the caller's pose");
     Check(!model->Evaluate(0, 10, pose, error), "Invalid FBX clip index was accepted");
+    const auto shared = model->EvaluateShared(.5, 0, error);
+    Check(shared && model->EvaluateShared(.5, 0, error) == shared,
+          "identical FBX samples reuse an immutable pose");
+    const auto x = shared->nodeLocalTransforms.at(mesh.node).position.x;
+    Check(!model->EvaluateShared(.5, 42, error) && !error.empty() &&
+              model->EvaluateShared(.5, 0, error) == shared && error.empty(),
+          "a failed sample preserves the cached pose and can be retried");
+    Check(model->Evaluate(.5, 0, pose, error), "copy a shared sample");
+    pose.nodeLocalTransforms.at(mesh.node).position.x += 17;
+    Check(model->EvaluateShared(.1, 0, error) && model->EvaluateShared(.9, 0, error) &&
+              Near(shared->nodeLocalTransforms.at(mesh.node).position.x, x),
+          "a retained pose survives caller edits and cache eviction");
     Check(ModelAsset::LoadFbx(path.string(), error) == model,
           "FBX model cache missed unchanged file");
     Write(path, Fixture(false) + "\n; changed file\n");

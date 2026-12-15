@@ -69,6 +69,22 @@ Windows D3D12에서는 작업공간의 SDK를 사용하는 빌드에서 출력 �
 
 하늘과 해안 재질은 Poly Haven의 CC0 자료입니다. [하늘](https://polyhaven.com/a/wasteland_clouds_puresky) · [암석과 모래의 출처 및 해시](../Assets/TropicalCoast/source-manifest.json)
 
+## 황혼 해안 쇼케이스
+
+`--showcase`는 촬영 기반 2K 모래·암석 재질, HDR 하늘, GPU FFT 파도와 해안 쇄파, 백파와 볼류메트릭 해무를 함께 보여 줍니다. 부표는 Jolt 부력과 해저 충돌을 사용하며, 발광 렌즈와 점광원이 부표를 따라 움직입니다. 블룸, 로컬 노출, 색보정으로 해질녘 화면을 조정합니다.
+
+```powershell
+.\SampleLakesideOcean.exe --showcase
+.\SampleLakesideOcean.exe --showcase --view breakers --size 1920x1080 --tick 180 --capture twilight.ppm
+.\SampleLakesideOcean.exe --showcase --view shallows --size 1920x1080 --tick 190 --dlss off --capture native.ppm
+```
+
+기본값은 네이티브 1280×720, TAA, 128×128 FFT 격자이며 DLSS와 레이 트레이싱은 꺼져 있습니다. 기본 수면은 화면 공간 굴절과 환경 반사를 사용합니다. `R` 또는 `--rt on`으로 수면 반사·굴절에 레이 트레이싱을 켤 수 있습니다. `--size WIDTHxHEIGHT`와 `--ocean-grid 256`으로 해상도와 파도 격자를 바꿉니다. `--post off`는 블룸·로컬 노출·색보정을 끕니다. `--benchmark`는 GPU 시간, CPU 시뮬레이션, 업로드 대기와 프레임 제출 간격을 측정합니다.
+
+`--uncapped`는 자유 카메라에서도 VSync와 프레임 제한을 끕니다. 제한을 건 비교는 `--benchmark-paced`로 실행합니다.
+
+`--showcase --view breakers`로 해안과 수면 위를 자유롭게 움직이는 카메라를 엽니다. 마우스 오른쪽 버튼을 누른 채 시점을 돌리고 **WASD**로 이동합니다. **Q/E**는 하강·상승, **Shift/Ctrl**은 빠른·느린 이동입니다. **V**는 시점을 바꾸고 **P**는 첫 부표에 위쪽 힘을 가합니다. **N**은 해랑이 훈련소 샘플에서 제공하는 파도 소리의 반복 재생을 전환합니다. [오디오 출처](../HaerangBootCamp/Assets/CREDITS.txt)
+
 ## 해랑이 수영
 
 `--swimmer PATH.fbx`로 모델을 지정하거나 실행 파일 옆 `assets/HaerangSwim/swimmer.fbx`에 모델과 텍스처를 두면 지형이 없는 열린 바다와 캐릭터 카메라가 활성화됩니다. 카메라 주변에 FFT 수면 패치를 배치하며, 해랑이는 물 위에서 평영하거나 제자리에서 물을 밟습니다. 마우스 오른쪽 버튼을 누른 채 드래그하면 카메라가 회전합니다. 휠로 확대·축소하고 **Home**으로 카메라를 초기화합니다. **WASD**는 카메라 방향을 기준으로 이동합니다.

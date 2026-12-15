@@ -10,15 +10,20 @@
 #include <LuxEngine/Renderer/Water/OceanSpectrum.hpp>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cfloat>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -48,6 +53,28 @@ Mat4 ViewProjection(const Mat4& projection, const Mat4& view) {
     return matrix;
 }
 
+TextureSampling BaseColorSampling(const Material3D& material) {
+    auto sampling = material.textureSampling;
+    if (material.alphaMode == MaterialAlphaMode::Opaque &&
+        sampling.mipSemantic == TextureMipSemantic::Default && !sampling.normalMap)
+        sampling.mipSemantic = TextureMipSemantic::OpaqueColor;
+    return sampling;
+}
+
+bool IntersectsPointShadow(const GpuPointLight& light, const Mat4& model, Vec3 lower, Vec3 upper,
+                           Vec3 camera) {
+    const Vec3 half = (upper - lower) * .5;
+    const Vec3 center = model.TransformPoint(lower + half) - (light.position - camera);
+    const auto x = model.TransformDirection({half.x, 0, 0});
+    const auto y = model.TransformDirection({0, half.y, 0});
+    const auto z = model.TransformDirection({0, 0, half.z});
+    const Vec3 delta{
+        std::max(0., std::abs(center.x) - std::abs(x.x) - std::abs(y.x) - std::abs(z.x)),
+        std::max(0., std::abs(center.y) - std::abs(x.y) - std::abs(y.y) - std::abs(z.y)),
+        std::max(0., std::abs(center.z) - std::abs(x.z) - std::abs(y.z) - std::abs(z.z))};
+    return delta.Dot(delta) <= double(light.radius) * light.radius;
+}
+
 float AlphaMaskCutoff(const Material3D& material) {
     if (material.alphaMode != MaterialAlphaMode::Mask || material.alphaCutoff <= 0 ||
         material.albedoColor.w <= 0)
@@ -59,6 +86,8 @@ float AlphaMaskCutoff(const Material3D& material) {
 constexpr size_t MaxSceneSubmissions = 65536;
 constexpr size_t MaxShadowOnlySubmissions = 16384;
 constexpr size_t MaxPointLights = 16;
+constexpr std::array<Vec2, 6> CubeFaceUv{
+    {{0, 1}, {1, 1}, {1, 0}, {0, 1}, {1, 0}, {0, 0}}};
 
 void ExtendBounds(Vec3& minimum, Vec3& maximum, const Vec3& position) {
     minimum = {std::min(minimum.x, position.x), std::min(minimum.y, position.y),
@@ -67,27 +96,136 @@ void ExtendBounds(Vec3& minimum, Vec3& maximum, const Vec3& position) {
                std::max(maximum.z, position.z)};
 }
 
-bool OutsideClipVolume(const Mat4& clip, const Vec3& minimum, const Vec3& maximum) {
-    const Vec3 center = minimum * .5 + maximum * .5;
-    const Vec3 extent = maximum * .5 - minimum * .5;
-    const auto outside = [&](int row, double sign, double w) {
-        const auto& m = clip.elements;
-        const double x = sign * m[row] + w * m[3];
-        const double y = sign * m[row + 4] + w * m[7];
-        const double z = sign * m[row + 8] + w * m[11];
-        const double d = sign * m[row + 12] + w * m[15];
-        const double distance = x * center.x + y * center.y + z * center.z + d;
-        const double radius =
-            std::abs(x) * extent.x + std::abs(y) * extent.y + std::abs(z) * extent.z;
-        return distance + radius < -1e-6 * (std::abs(distance) + radius + 1);
-    };
-    return outside(0, 1, 1) || outside(0, -1, 1) || outside(1, 1, 1) || outside(1, -1, 1) ||
-           outside(2, 1, 0) || outside(2, -1, 1);
-}
-
 // Entry cap of the mesh and texture caches. The 256 MiB byte budgets do the real limiting; a
 // small cap (it was 32) made scenes with more unique assets evict and re-upload every frame (#35).
 constexpr size_t MaxCachedAssets = 4096;
+
+template <typename Cache>
+bool MakeCacheRoom(Cache& cache, typename Cache::iterator current, size_t& used, size_t bytes,
+                   size_t budget) {
+    if (bytes > budget)
+        return false;
+    const auto fits = [&] { return used - current->second.bytes <= budget - bytes; };
+    if (fits())
+        return true;
+    std::vector<typename Cache::iterator> candidates;
+    candidates.reserve(cache.size() - 1);
+    for (auto it = cache.begin(); it != cache.end(); ++it)
+        if (it != current)
+            candidates.push_back(it);
+    const auto newer = [](auto a, auto b) { return a->second.used > b->second.used; };
+    std::make_heap(candidates.begin(), candidates.end(), newer);
+    while (!fits() && !candidates.empty()) {
+        std::pop_heap(candidates.begin(), candidates.end(), newer);
+        auto oldest = candidates.back();
+        candidates.pop_back();
+        used -= oldest->second.bytes;
+        cache.erase(oldest);
+    }
+    return fits();
+}
+
+constexpr size_t MaterialTextureAsyncPixels = 1024ull * 1024;
+constexpr size_t MaxPendingMaterialTextures = 2;
+constexpr size_t PendingMaterialTextureBudget = 384ull * 1024 * 1024;
+
+bool DecodeMaterialPixels(const std::string& file, const ModelTexture* texture, size_t channel,
+                          int& width, int& height, std::vector<uint8>& pixels) {
+    const bool decoded =
+        texture && !texture->embedded.empty()
+            ? AssetManager::DecodeTextureCpu(texture->embedded, width, height, pixels)
+            : (texture || AssetManager::IsBaseColorTextureFile(file)) &&
+                  AssetManager::DecodeTextureCpu(file, width, height, pixels);
+    if (decoded && channel != 0)
+        for (size_t i = 0; i < pixels.size(); i += 4)
+            pixels[i] = pixels[i + channel];
+    return decoded;
+}
+
+struct MaterialTextureRequest {
+    std::string file;
+    Ref<ModelAsset> model;
+    int32 textureIndex = -1;
+    size_t channel = 0;
+    TextureSampling sampling;
+    TextureColorSpace colorSpace = TextureColorSpace::Linear;
+    float alphaMaskCutoff = 0;
+    uint64 revision = 0;
+    uint64 lastFrame = 0;
+    size_t reservedBytes = 0;
+    int width = 0, height = 0;
+    std::vector<uint8> pixels;
+    std::vector<TextureMipLevel> tail;
+    bool decoded = false;
+    bool prepared = false;
+    std::atomic<bool> ready{false};
+
+    void Prepare() {
+        const auto* source = model ? &model->textures[static_cast<size_t>(textureIndex)] : nullptr;
+        if (!(decoded = DecodeMaterialPixels(file, source, channel, width, height, pixels)))
+            return;
+        const auto layout = Rhi::GetTextureLayout(width, height, sampling.mipmaps);
+        if (!layout.mipCount || layout.bytes > reservedBytes)
+            return;
+        if (layout.mipCount > 1) {
+            if (!Rhi::BuildTextureMipTail(width, height, pixels, colorSpace, sampling.normalMap,
+                                          tail, alphaMaskCutoff, sampling.mipSemantic))
+                return;
+            if (sampling.mipSemantic == TextureMipSemantic::NormalVariance)
+                for (size_t i = 3; i < pixels.size(); i += 4)
+                    pixels[i] = 255;
+        }
+        prepared = true;
+    }
+};
+
+class MaterialTextureWorker {
+public:
+    bool Enqueue(const Ref<MaterialTextureRequest>& request) {
+        std::lock_guard lock(mutex_);
+        std::erase_if(queue_, [](const auto& entry) { return entry.expired(); });
+        if (queue_.size() >= 4)
+            return false;
+        if (!thread_.joinable())
+            thread_ = std::jthread([this](std::stop_token stop) { Run(stop); });
+        queue_.push_back(request);
+        wake_.notify_one();
+        return true;
+    }
+
+private:
+    void Run(std::stop_token stop) {
+        while (!stop.stop_requested()) {
+            Ref<MaterialTextureRequest> request;
+            {
+                std::unique_lock lock(mutex_);
+                if (!wake_.wait(lock, stop, [this] { return !queue_.empty(); }))
+                    return;
+                request = queue_.front().lock();
+                queue_.pop_front();
+            }
+            if (!request)
+                continue;
+            try {
+                request->Prepare();
+            } catch (const std::exception&) {
+                request->prepared = false;
+            }
+            request->ready.store(true, std::memory_order_release);
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable_any wake_;
+    std::deque<std::weak_ptr<MaterialTextureRequest>> queue_;
+    std::jthread thread_;
+};
+
+MaterialTextureWorker& TextureWorker() {
+    static MaterialTextureWorker worker;
+    return worker;
+}
+
 constexpr std::array<Vec3, 8> CubePositions{{{-0.5f, -0.5f, -0.5f},
                                              {0.5f, -0.5f, -0.5f},
                                              {0.5f, 0.5f, -0.5f},
@@ -119,6 +257,7 @@ struct Renderer3D::Context::Impl {
     std::weak_ptr<Rhi::RenderBackend> deviceOwner;
     Mat4 viewProjection;
     Renderer3D::Statistics stats;
+    size_t shadowDraws = 0;
     bool active = false;
     Vec3 camera;
     Render3DSettings settings;
@@ -126,6 +265,8 @@ struct Renderer3D::Context::Impl {
     float exposure = 1;
     PerspectiveCamera sceneCamera;
     std::optional<Mat4> shadowProjection;
+    std::array<GpuPointLight, MaxPointLights> shadowPoints;
+    size_t shadowPointCount = 0;
     std::unique_ptr<Rhi::Scene3DRenderer> modern;
 
     struct CachedMesh {
@@ -147,13 +288,27 @@ struct Renderer3D::Context::Impl {
     struct CachedTexture {
         Ref<GpuTexture> texture;
         std::weak_ptr<ModelAsset> model;
+        std::weak_ptr<ModelAsset> probedModel;
         uint64 attempted = std::numeric_limits<uint64>::max();
+        uint64 probedRevision = std::numeric_limits<uint64>::max();
         uint64 used = 0;
         size_t bytes = 0;
+        size_t preparationBytes = 0;
+        std::string error;
+    };
+
+    struct SceneGltf {
+        Ref<ModelAsset> model;
         std::string error;
     };
 
     std::unordered_map<std::string, CachedTexture> textures;
+    std::unordered_map<std::string, TextureAssetState> textureStates;
+    uint64 textureChangeSerial = 0;
+    std::unordered_map<std::string, SceneGltf> sceneGltfModels;
+    std::unordered_map<std::string, Ref<MaterialTextureRequest>> pendingMaterials;
+    uint64 lastMaterialUploadFrame = std::numeric_limits<uint64>::max();
+    bool materialTexturesPending = false;
     // Scene draws retain GPU IDs until Render() records them. Cache eviction must not retire
     // buffers or textures that a previously submitted draw in this scene still references.
     std::vector<Ref<GpuTexture>> frameTextures;
@@ -163,6 +318,40 @@ struct Renderer3D::Context::Impl {
     std::unordered_map<std::string, std::string> warnings;
     std::string lastError;
     size_t textureBytes = 0;
+
+    TextureAssetState TextureState(const std::string& path) {
+        if (path.empty())
+            return {};
+        const auto serial = AssetManager::GetTextureChangeSerial();
+        if (serial != textureChangeSerial) {
+            textureStates.clear();
+            textureChangeSerial = serial;
+        }
+        if (const auto found = textureStates.find(path); found != textureStates.end())
+            return found->second;
+        auto state = AssetManager::GetTextureState(path);
+        if (textureStates.size() < MaxCachedAssets) {
+            try {
+                const auto input = std::filesystem::path(
+                    std::u8string(reinterpret_cast<const char8_t*>(path.data()), path.size()));
+                if (input.is_absolute())
+                    textureStates.emplace(path, state);
+            } catch (const std::filesystem::filesystem_error&) {
+            }
+        }
+        return state;
+    }
+
+    Ref<ModelAsset> LoadSceneGltf(const std::string& path, std::string& error) {
+        if (const auto found = sceneGltfModels.find(path); found != sceneGltfModels.end()) {
+            error = found->second.error;
+            return found->second.model;
+        }
+        auto model = ModelAsset::Load(path, error);
+        if (sceneGltfModels.size() < MaxCachedAssets)
+            sceneGltfModels.emplace(path, SceneGltf{model, error});
+        return model;
+    }
 
     void Report(const std::string& key, const std::string& message) {
         if (message.empty()) {
@@ -233,6 +422,49 @@ void PerspectiveCamera::SetView(const Vec3& position, const Vec3& target, const 
     viewProjectionMatrix_ = combined;
 }
 
+std::optional<MeshLodSelection> SelectMeshLod(const PerspectiveCamera& camera, Vec3 center,
+                                              double diameter, uint32 viewportHeight,
+                                              std::span<const double> thresholds,
+                                              double fadeFraction) {
+    if (!viewportHeight || !std::isfinite(diameter) || diameter <= 0 ||
+        !(fadeFraction >= 0 && fadeFraction < 1) ||
+        thresholds.size() > std::numeric_limits<uint32>::max())
+        return std::nullopt;
+    double previous = std::numeric_limits<double>::infinity();
+    for (double threshold : thresholds) {
+        const double upper = threshold * (1 + fadeFraction);
+        if (!(threshold > 0 && upper < previous))
+            return std::nullopt;
+        previous = threshold * (1 - fadeFraction);
+    }
+    const auto delta = center - camera.GetPosition();
+    const auto& view = camera.GetViewMatrix().elements;
+    const double depth = -delta.Dot({view[2], view[6], view[10]});
+    const double scale = std::abs(camera.GetProjectionMatrix().elements[5]);
+    if (!std::isfinite(depth) || !(scale > 0))
+        return std::nullopt;
+    const double distance = std::max(depth, .5 * std::hypot(delta.x, delta.y, delta.z));
+    const double pixels =
+        viewportHeight * scale * (.5 * diameter / std::max(.5 * diameter, distance));
+    if (!std::isfinite(pixels))
+        return std::nullopt;
+    uint32 level = 0;
+    for (const double threshold : thresholds) {
+        const double upper = threshold * (1 + fadeFraction);
+        const double lower = threshold * (1 - fadeFraction);
+        if (pixels >= upper)
+            break;
+        if (pixels > lower) {
+            const double t = (upper - pixels) / (upper - lower);
+            const float blend = float(t * t * (3 - 2 * t));
+            if (blend < 1)
+                return MeshLodSelection{level, blend, pixels};
+        }
+        ++level;
+    }
+    return MeshLodSelection{level, 0, pixels};
+}
+
 bool Mesh3D::Upload(GpuDevice* gpu, std::span<const Vec3> positions,
                     std::span<const uint32> indices) {
     if (!gpu || positions.empty() || indices.empty() || indices.size() % 3 != 0 ||
@@ -248,6 +480,26 @@ bool Mesh3D::Upload(GpuDevice* gpu, std::span<const Vec3> positions,
 
 bool Mesh3D::Upload(GpuDevice* gpu, std::span<const Vertex3D> vertices,
                     std::span<const uint32> indices) {
+    return Upload(gpu, vertices, indices, BufferType::Vertex);
+}
+
+bool Mesh3D::UploadStreamed(GpuDevice* gpu, std::span<const Vertex3D> vertices,
+                            std::span<const uint32> indices) {
+    return Upload(gpu, vertices, indices, BufferType::StreamVertex);
+}
+
+bool Mesh3D::UploadTerrain(GpuDevice* gpu, std::span<const Vertex3D> vertices,
+                           std::span<const uint32> indices, std::span<const float> heightOffsets,
+                           float start, float end) {
+    if (heightOffsets.size() != vertices.size() || !(start >= 0 && end > start) ||
+        !std::isfinite(end))
+        return false;
+    return Upload(gpu, vertices, indices, BufferType::Vertex, heightOffsets, start, end);
+}
+
+bool Mesh3D::Upload(GpuDevice* gpu, std::span<const Vertex3D> vertices,
+                    std::span<const uint32> indices, BufferType vertexType,
+                    std::span<const float> heightOffsets, float start, float end) {
     if (!gpu || vertices.empty() || indices.empty() || indices.size() % 3 != 0 ||
         vertices.size() > std::numeric_limits<uint32>::max() / sizeof(RenderVertex) ||
         indices.size() > std::numeric_limits<uint32>::max() / sizeof(uint32))
@@ -272,14 +524,22 @@ bool Mesh3D::Upload(GpuDevice* gpu, std::span<const Vertex3D> vertices,
         if (!FitsGpuVector(relative))
             return false;
         ExtendBounds(minimum, maximum, relative);
-        data.push_back(
-            {relative, vertex.color, vertex.texCoords, normal, {vertex.windWeight, 0, 1, 1}});
+        Vec4 extra{vertex.windWeight, 0, 1, 1};
+        if (!heightOffsets.empty()) {
+            const auto delta = heightOffsets[data.size()];
+            const auto target = relative + Vec3{0, delta, 0};
+            if (vertex.windWeight != 0 || !std::isfinite(delta) || !FitsGpuVector(target))
+                return false;
+            ExtendBounds(minimum, maximum, target);
+            extra = {-1, delta, start, end};
+        }
+        data.push_back({relative, vertex.color, vertex.texCoords, normal, extra});
     }
     const auto vertexBytes = static_cast<uint32>(data.size() * sizeof(RenderVertex));
     const auto indexBytes = static_cast<uint32>(indices.size_bytes());
     auto verticesBuffer = CreateRef<GpuBuffer>();
     auto indicesBuffer = CreateRef<GpuBuffer>();
-    if (!verticesBuffer->Initialize(gpu, BufferType::Vertex, vertexBytes) ||
+    if (!verticesBuffer->Initialize(gpu, vertexType, vertexBytes) ||
         !verticesBuffer->SetData(data.data(), vertexBytes) ||
         !indicesBuffer->Initialize(gpu, BufferType::Index, indexBytes) ||
         !indicesBuffer->SetData(indices.data(), indexBytes)) {
@@ -335,7 +595,7 @@ bool Mesh3D::UpdateVertices(std::span<const Vertex3D> vertices) {
     const auto size = static_cast<uint32>(data.size() * sizeof(RenderVertex));
     if (vertices_.use_count() > 1) {
         auto next = CreateRef<GpuBuffer>();
-        if (!next->InitializeFromBackend(vertices_->owner_.lock(), BufferType::Vertex, size) ||
+        if (!next->InitializeFromBackend(vertices_->owner_.lock(), vertices_->GetType(), size) ||
             !next->SetData(data.data(), size))
             return false;
         vertices_ = std::move(next);
@@ -385,10 +645,60 @@ bool Mesh3D::UploadOcean(GpuDevice* gpu, const OceanSpectrum& spectrum) {
     mesh.vertices_->sizeBytes_ = stride * stride * sizeof(RenderVertex);
     mesh.indexCount_ = static_cast<uint32>(indices.size());
     mesh.ocean_ = true;
+    mesh.oceanResolution_ = n;
     const double halfPatch = settings.patchLength * .5;
     extent = extent * 1.001 + Vec3{halfPatch + .001, .001, halfPatch + .001};
     mesh.minimum_ = extent * -1;
     mesh.maximum_ = extent;
+    *this = std::move(mesh);
+    return true;
+}
+
+bool Mesh3D::ShareOceanGrid(GpuDevice* gpu, const Mesh3D& source, uint32 step) {
+    const auto n = source.oceanResolution_;
+    if (!gpu || !gpu->IsReady() || !source.ocean_ || !source.IsValid() ||
+        !source.vertices_->BelongsTo(*gpu) || step < 2 || step > n || (step & (step - 1)) ||
+        n % step)
+        return false;
+
+    std::vector<uint32> indices;
+    indices.reserve(6 * (n / step) * (n / step) + 36 * n);
+    const auto at = [n](uint32 x, uint32 z) { return z * (n + 1) + x; };
+    for (uint32 z = 0; z < n; z += step)
+        for (uint32 x = 0; x < n; x += step) {
+            const auto a = at(x, z), b = at(x, z + step);
+            const auto c = b + step, d = a + step;
+            if (x && z && x + step < n && z + step < n) {
+                indices.insert(indices.end(), {a, b, d, d, b, c});
+                continue;
+            }
+            const auto center = at(x + step / 2, z + step / 2);
+            const auto edge = [&](uint32 from, uint32 to, bool boundary) {
+                const uint32 segments = boundary ? step : 1;
+                for (uint32 i = 0; i < segments; ++i) {
+                    const auto lerp = [&](uint32 t) {
+                        return (from * (segments - t) + to * t) / segments;
+                    };
+                    indices.insert(indices.end(), {center, lerp(i), lerp(i + 1)});
+                }
+            };
+            edge(a, b, x == 0);
+            edge(b, c, z + step == n);
+            edge(c, d, x + step == n);
+            edge(d, a, z == 0);
+        }
+    Mesh3D mesh;
+    mesh.indices_ = CreateRef<GpuBuffer>();
+    const auto bytes = static_cast<uint32>(indices.size() * sizeof(uint32));
+    if (!mesh.indices_->Initialize(gpu, BufferType::Index, bytes) ||
+        !mesh.indices_->SetData(indices.data(), bytes))
+        return false;
+    mesh.vertices_ = source.vertices_;
+    mesh.indexCount_ = static_cast<uint32>(indices.size());
+    mesh.ocean_ = true;
+    mesh.oceanResolution_ = n;
+    mesh.minimum_ = source.minimum_;
+    mesh.maximum_ = source.maximum_;
     *this = std::move(mesh);
     return true;
 }
@@ -527,10 +837,15 @@ void Renderer3D::Context::Shutdown() {
         impl_->modern->ClearDraws();
     impl_->modern.reset();
     impl_->frameTextures.clear();
+    impl_->sceneGltfModels.clear();
     impl_->previousVertices.clear();
     impl_->submittedVertices.clear();
     impl_->meshes.clear();
     impl_->textures.clear();
+    impl_->textureStates.clear();
+    impl_->pendingMaterials.clear();
+    impl_->materialTexturesPending = false;
+    impl_->lastMaterialUploadFrame = std::numeric_limits<uint64>::max();
     impl_->warnings.clear();
     impl_->settings = {};
     impl_->coastalWater.reset();
@@ -549,6 +864,8 @@ void Renderer3D::Context::DetachDevice(const GpuDevice* gpu) {
         return;
     if (impl_->device == gpu) {
         AbortScene();
+        impl_->pendingMaterials.clear();
+        impl_->materialTexturesPending = false;
         impl_->device = nullptr;
         impl_->deviceOwner.reset();
     }
@@ -559,6 +876,32 @@ bool Renderer3D::Context::IsDeviceValid() const {
         return false;
     auto locked = impl_->deviceOwner.lock();
     return locked && locked->Usable();
+}
+
+std::vector<PointLight> Renderer3D::SelectPointLights(std::span<const PointLight> candidates,
+                                                      Vec3 observer) {
+    std::vector<std::pair<double, size_t>> ranked;
+    ranked.reserve(candidates.size());
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        const auto& light = candidates[i];
+        if (!std::isfinite(light.radius) || light.radius <= 0 || !std::isfinite(light.intensity) ||
+            light.intensity <= 0 || !std::isfinite(light.color.x) ||
+            !std::isfinite(light.color.y) || !std::isfinite(light.color.z))
+            continue;
+        const auto delta = light.position - observer;
+        const double radius = light.radius;
+        const double peak = std::max({light.color.x, light.color.y, light.color.z});
+        const double score = light.intensity * peak / (1 + delta.Dot(delta) / (radius * radius));
+        if (std::isfinite(score) && score > 0)
+            ranked.emplace_back(-score, i);
+    }
+    const auto count = std::min(MaxPointLights, ranked.size());
+    std::partial_sort(ranked.begin(), ranked.begin() + count, ranked.end());
+    std::vector<PointLight> result;
+    result.reserve(count);
+    for (size_t i = 0; i < count; ++i)
+        result.push_back(candidates[ranked[i].second]);
+    return result;
 }
 
 void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera, const DirectionalLight& sun) {
@@ -592,7 +935,10 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
     if (!ValidateRender3DSettings(settings) || !std::isfinite(exposure) || exposure < 0 ||
         exposure > 16)
         throw std::invalid_argument("Invalid 3D rendering settings");
-    if (coastalWater && !(coastalWater->timeSeconds >= 0 && coastalWater->timeSeconds <= 256 &&
+    if (coastalWater && !(coastalWater->timeSeconds >= 0 && coastalWater->timeSeconds <=
+                              (coastalWater->arc ? 64 * coastalWater->arc->periodSeconds : 256) &&
+                          (!coastalWater->arc ||
+                           (coastalWater->arc->IsValid() && coastalWater->shoreRunup > 0)) &&
                           coastalWater->breakerHeight >= 0 && coastalWater->breakerHeight <= 4 &&
                           coastalWater->shoreRunup >= 0 && coastalWater->shoreRunup <= 1))
         throw std::invalid_argument("Invalid coastal water frame");
@@ -623,13 +969,18 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
         impl_->modern->ClearDraws();
     impl_->lastError.clear();
 
-    if (points.size() > MaxPointLights)
+    impl_->stats = {};
+    impl_->shadowDraws = 0;
+    impl_->shadowPointCount = 0;
+    impl_->stats.droppedPointLights = points.size() - std::min(points.size(), MaxPointLights);
+    if (impl_->stats.droppedPointLights)
         Log::Warn("Renderer3D uses the first " + std::to_string(MaxPointLights) + " of " +
                   std::to_string(points.size()) + " point lights");
     if (impl_->LockValidState()) {
         const auto finite = [](Vec3 v) {
             return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
         };
+        const bool pointRaysSupported = impl_->device->GetInfo().rayTracing;
         std::array<GpuPointLight, MaxPointLights> gpuPoints{};
         const auto count = std::min(points.size(), MaxPointLights);
         for (size_t i = 0; i < count; ++i) {
@@ -639,12 +990,15 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
                             finite(p.color) ? p.color : Vec3{},
                             std::isfinite(p.intensity) ? std::max(0.f, p.intensity) : 0.f,
                             p.castsShadow};
+            if (pointRaysSupported && gpuPoints[i].castsShadow && gpuPoints[i].radius > 0 &&
+                gpuPoints[i].intensity > 0)
+                impl_->shadowPoints[impl_->shadowPointCount++] = gpuPoints[i];
         }
         impl_->device->SetLighting({settings.sun.direction, settings.sun.color,
                                     settings.sun.intensity, std::span(gpuPoints.data(), count),
                                     camera.GetPosition(), true});
     }
-    impl_->stats = {};
+    impl_->materialTexturesPending = false;
     impl_->submittedVertices.clear();
     impl_->frameTextures.clear();
     impl_->active = true;
@@ -664,6 +1018,14 @@ void Renderer3D::Context::EndScene() {
     if (!impl_ || !impl_->active)
         return;
     impl_->active = false;
+    impl_->sceneGltfModels.clear();
+    if (!impl_->pendingMaterials.empty() && impl_->LockValidState()) {
+        const auto frame = impl_->device->GetFrameStats().frameIndex;
+        std::erase_if(impl_->pendingMaterials, [frame](const auto& entry) {
+            const auto lastFrame = entry.second->lastFrame;
+            return frame > lastFrame && frame - lastFrame > 1;
+        });
+    }
     const auto coastalWater = std::exchange(impl_->coastalWater, std::nullopt);
     if ((!impl_->modern || !impl_->modern->DrawCount()) && !impl_->settings.showSkybox &&
         !impl_->settings.dynamicAtmosphere)
@@ -692,6 +1054,7 @@ void Renderer3D::Context::AbortScene() {
     if (impl_->modern)
         impl_->modern->ClearDraws();
     impl_->frameTextures.clear();
+    impl_->sceneGltfModels.clear();
 }
 
 void Renderer3D::Context::DrawMesh(std::span<const Vec3> positions, std::span<const uint32> indices,
@@ -715,7 +1078,7 @@ void Renderer3D::Context::DrawMesh(const Mat4& transform, const Material3D& mate
 
 void Renderer3D::Context::DrawMesh(const Mesh3D& mesh, const Mat4& transform,
                                    const Material3D& material) {
-    auto texture = ResolveTexture(material.baseColorTexture, material.textureSampling,
+    auto texture = ResolveTexture(material.baseColorTexture, BaseColorSampling(material),
                                   TextureColorSpace::Srgb, AlphaMaskCutoff(material));
     DrawMesh(mesh, transform, material, texture.get());
 }
@@ -745,7 +1108,12 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
         (textures.metallic && !textures.metallic->BelongsTo(*impl_->device)) ||
         (textures.occlusion && !textures.occlusion->BelongsTo(*impl_->device)) ||
         (textures.emissive && !textures.emissive->BelongsTo(*impl_->device)) ||
-        (textures.height && !textures.height->BelongsTo(*impl_->device)))
+        (textures.height && !textures.height->BelongsTo(*impl_->device)) ||
+        (textures.detailColor && !textures.detailColor->BelongsTo(*impl_->device)) ||
+        (textures.detailNormal && !textures.detailNormal->BelongsTo(*impl_->device)) ||
+        (textures.detailRoughness && !textures.detailRoughness->BelongsTo(*impl_->device)) ||
+        (!material.surface && (textures.detailColor || textures.detailNormal ||
+                               textures.detailRoughness)))
         return;
     const auto model = transform * Mat4::Translate(mesh.origin_);
     const auto relativeModel = Mat4::Translate(impl_->camera * -1) * model;
@@ -790,13 +1158,19 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
                               std::abs(x.y) + std::abs(y.y) + std::abs(z.y),
                               std::abs(x.z) + std::abs(y.z) + std::abs(z.z)};
     }
+    const bool deferVisibility = impl_->settings.gpuFrustumCulling && material.gpuInstancing &&
+                                 material.alphaMode != MaterialAlphaMode::Blend &&
+                                 !material.water && !mesh.ocean_ && !mesh.skinBones_ &&
+                                 material.triplanarScale == 0 &&
+                                 mesh.vertices_->GetType() == BufferType::Vertex;
     const bool shadowOnly =
-        OutsideClipVolume(impl_->viewProjection * relativeModel, mesh.minimum_ - breakerMargin,
-                          mesh.maximum_ + breakerMargin);
+        !deferVisibility &&
+        Rhi::OutsideClipVolume(impl_->viewProjection * relativeModel, mesh.minimum_ - breakerMargin,
+                               mesh.maximum_ + breakerMargin);
     const bool outsideShadow =
         impl_->shadowProjection &&
-        OutsideClipVolume(*impl_->shadowProjection * relativeModel, mesh.minimum_ - breakerMargin,
-                          mesh.maximum_ + breakerMargin);
+        Rhi::OutsideClipVolume(*impl_->shadowProjection * relativeModel,
+                               mesh.minimum_ - breakerMargin, mesh.maximum_ + breakerMargin);
     if (shadowOnly) {
         const bool opaqueCaster = !material.water && material.alphaMode != MaterialAlphaMode::Blend;
         const bool rasterCaster = opaqueCaster && impl_->shadowProjection && !outsideShadow;
@@ -806,7 +1180,15 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
                              ((settings.fog.density > 0 || !settings.fog.volumes.empty()) &&
                               settings.fog.rayTracedShadows);
         const bool rayCaster =
-            opaqueCaster && !mesh.ocean_ && useRays && impl_->device->GetInfo().rayTracing;
+            opaqueCaster && !mesh.ocean_ && (useRays || impl_->shadowPointCount) &&
+            impl_->device->GetInfo().rayTracing &&
+            (useRays ||
+             std::ranges::any_of(std::span(impl_->shadowPoints).first(impl_->shadowPointCount),
+                                 [&](const GpuPointLight& light) {
+                                     return IntersectsPointShadow(
+                                         light, relativeModel, mesh.minimum_ - breakerMargin,
+                                         mesh.maximum_ + breakerMargin, impl_->camera);
+                                 }));
         if (!rasterCaster && !rayCaster) {
             ++impl_->stats.meshCount;
             return;
@@ -814,9 +1196,12 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
     }
     if (!impl_->modern)
         impl_->modern = lockedState->CreateScene3DRenderer();
-    if (!impl_->modern || impl_->modern->DrawCount() >= MaxSceneSubmissions)
+    if (!impl_->modern || impl_->modern->DrawCount() >= MaxSceneSubmissions) {
+        ++impl_->stats.droppedDraws;
         return;
-    if (shadowOnly && impl_->modern->DrawCount() >= MaxShadowOnlySubmissions) {
+    }
+    if (shadowOnly && impl_->shadowDraws >= MaxShadowOnlySubmissions) {
+        ++impl_->stats.droppedShadowDraws;
         ++impl_->stats.meshCount;
         return;
     }
@@ -887,6 +1272,7 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
                                texture->alphaMaskCutoff_ == AlphaMaskCutoff(material);
     const auto* normalMap = textures.normal ? textures.normal : maps[0].get();
     const uint32 sampling =
+        (material.gpuInstancing ? LUX_FORGE_GPU_INSTANCING : 0u) |
         (normalMap && normalMap->normalVariance_ ? LUX_FORGE_NORMAL_VARIANCE : 0u) |
         (maps[4] && maps[4]->normalVariance_ ? LUX_FORGE_LAYER_NORMAL_VARIANCE : 0u) |
         (material.textureSampling.addressMode == TextureAddressMode::Repeat ? 1u : 0u) |
@@ -928,14 +1314,22 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
     Vec4 lobes{0, 0, 0, 0}, optics{0, 0, 0, 0}, specular{0, 0, 0, 0};
     std::array<uint64, 5> surfaceMaps{};
     if (const auto& surface = material.surface) {
-        maps[10] = ResolveTexture(surface->detailColorTexture, material.textureSampling,
-                                  TextureColorSpace::Srgb);
+        if (!textures.detailColor)
+            maps[10] = ResolveTexture(surface->detailColorTexture, material.textureSampling,
+                                      TextureColorSpace::Srgb);
         surfaceMaps = {map(8, surface->thicknessTexture, material.textureSampling),
                        map(9, surface->coatNormalTexture, normalSampling),
-                       maps[10] ? maps[10]->handle_ : 0,
-                       map(11, surface->detailNormalTexture, normalSampling),
-                       map(12, surface->detailRoughnessTexture, roughnessSampling)};
+                       textures.detailColor ? textures.detailColor->handle_
+                                            : (maps[10] ? maps[10]->handle_ : 0),
+                       textures.detailNormal ? textures.detailNormal->handle_
+                                             : map(11, surface->detailNormalTexture, normalSampling),
+                       textures.detailRoughness
+                           ? textures.detailRoughness->handle_
+                           : map(12, surface->detailRoughnessTexture, roughnessSampling)};
         uint32 flags = surface->impostorDepth ? 32u : 0u;
+        const auto* detail = textures.detailNormal ? textures.detailNormal : maps[11].get();
+        if (detail && detail->normalVariance_)
+            flags |= 64u;
         for (uint32 index = 0; index < surfaceMaps.size(); ++index)
             if (surfaceMaps[index])
                 flags |= 1u << index;
@@ -959,7 +1353,8 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
     Ref<GpuBuffer> prior;
     const bool needsVertices =
         !shadowOnly && !mesh.ocean_ && !mesh.skinBones_ && instance &&
-        (settings.temporalAntialiasing || settings.temporalDebugView != TemporalDebugView::Off ||
+        (settings.temporalAntialiasing || settings.dlss ||
+         settings.temporalDebugView != TemporalDebugView::Off ||
          settings.motionBlurShutter > 0.f || settings.physicalCamera.motionBlur);
     if (needsVertices) {
         const auto found = impl_->previousVertices.find(mesh.indices_->handle_);
@@ -1001,7 +1396,12 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
              instance,
              mesh.geometryRevision_,
              {material.wettingResponse * settings.surfaceWetness,
-              material.water ? material.water->rippleStrength : 0.f, impl_->settings.rainfall, 0},
+              material.water ? material.water->rippleStrength
+                             : (impl_->coastalWater && impl_->coastalWater->arc
+                                    ? material.wettingResponse
+                                    : 0.f),
+              impl_->settings.rainfall,
+              material.surface ? material.surface->foliageSnow : 0.f},
              {material.windAmplitude, float(scatter.x), float(scatter.y), float(scatter.z)},
              material.subsurfaceThickness,
              material.emissive,
@@ -1016,8 +1416,13 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
              specular,
              surfaceMaps,
              material.lodTransition,
-             projectionScale}))
+             projectionScale,
+             deferVisibility,
+             mesh.minimum_ - breakerMargin,
+             mesh.maximum_ + breakerMargin}))
         return;
+    if (shadowOnly)
+        ++impl_->shadowDraws;
     ++impl_->stats.meshCount;
     lockedState->RetainGeometry(mesh.vertices_, mesh.indices_);
     if (needsVertices) {
@@ -1036,7 +1441,7 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
     if (path.empty() || !impl_ || !impl_->LockValidState())
         return nullptr;
     const ModelTexture* modelTexture = nullptr;
-    std::string modelKey, modelLabel;
+    std::string modelKey;
     if (model) {
         if (modelTextureIndex < 0 ||
             static_cast<size_t>(modelTextureIndex) >= model->textures.size())
@@ -1045,11 +1450,9 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
         modelKey = model->sourcePath;
         modelKey.push_back('\0');
         modelKey += std::to_string(modelTextureIndex);
-        modelLabel = path + " / glTF 이미지 " + std::to_string(modelTextureIndex);
     }
     const auto& file = modelTexture ? modelTexture->path : path;
     const auto& sourceKey = modelTexture ? modelKey : path;
-    const auto& label = modelTexture ? modelLabel : path;
     if (!sampling.mipmaps)
         alphaMaskCutoff = 0;
     const std::string key =
@@ -1072,46 +1475,115 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
     }
     auto& cached = found->second;
     cached.used = ++impl_->sequence;
-    const auto revision = file.empty() ? uint64{0} : AssetManager::GetTextureRevision(file);
+    auto state = impl_->TextureState(file);
+    const auto revision = state.revision;
     if (cached.attempted != revision || (model && cached.model.lock() != model)) {
-        cached.attempted = revision;
-        cached.model = model;
-        try {
+        const auto label =
+            modelTexture ? path + " / glTF 이미지 " + std::to_string(modelTextureIndex) : path;
+        const auto refresh = [&] {
+            Ref<MaterialTextureRequest> ready;
+            auto request = impl_->pendingMaterials.find(key);
+            if (request != impl_->pendingMaterials.end() &&
+                (request->second->revision != revision || request->second->model != model)) {
+                impl_->pendingMaterials.erase(request);
+                request = impl_->pendingMaterials.end();
+            }
+            if (request != impl_->pendingMaterials.end()) {
+                auto& pending = *request->second;
+                pending.lastFrame = impl_->device->GetFrameStats().frameIndex;
+                if (!pending.ready.load(std::memory_order_acquire) ||
+                    (pending.prepared && impl_->lastMaterialUploadFrame == pending.lastFrame)) {
+                    impl_->materialTexturesPending = true;
+                    return;
+                }
+                ready = std::move(request->second);
+                impl_->pendingMaterials.erase(request);
+            } else {
+                if (cached.probedRevision != revision || cached.probedModel.lock() != model) {
+                    const bool embedded = modelTexture && !modelTexture->embedded.empty();
+                    int probeWidth = 0, probeHeight = 0;
+                    const bool knownSize =
+                        embedded ? AssetManager::ProbeTextureDimensions(modelTexture->embedded,
+                                                                        probeWidth, probeHeight)
+                                 : (modelTexture || AssetManager::IsBaseColorTextureFile(file)) &&
+                                       AssetManager::ProbeTextureDimensions(file, probeWidth,
+                                                                            probeHeight);
+                    cached.probedRevision = revision;
+                    cached.probedModel = model;
+                    cached.preparationBytes =
+                        knownSize && size_t(probeWidth) * probeHeight >= MaterialTextureAsyncPixels
+                            ? Rhi::GetTextureLayout(probeWidth, probeHeight, sampling.mipmaps).bytes
+                            : 0;
+                }
+                if (cached.preparationBytes &&
+                    cached.preparationBytes <= PendingMaterialTextureBudget) {
+                    impl_->materialTexturesPending = true;
+                    if (impl_->pendingMaterials.size() >= MaxPendingMaterialTextures)
+                        return;
+                    size_t reserved = cached.preparationBytes;
+                    for (const auto& entry : impl_->pendingMaterials)
+                        reserved += entry.second->reservedBytes;
+                    if (reserved > PendingMaterialTextureBudget)
+                        return;
+                    auto pending = CreateRef<MaterialTextureRequest>();
+                    pending->file = file;
+                    pending->model = model;
+                    pending->textureIndex = modelTextureIndex;
+                    pending->channel = static_cast<size_t>(channel);
+                    pending->sampling = sampling;
+                    pending->colorSpace = colorSpace;
+                    pending->alphaMaskCutoff = std::ceil(alphaMaskCutoff * 255.f) / 255.f;
+                    pending->revision = revision;
+                    pending->lastFrame = impl_->device->GetFrameStats().frameIndex;
+                    pending->reservedBytes = cached.preparationBytes;
+                    if (TextureWorker().Enqueue(pending))
+                        impl_->pendingMaterials.emplace(key, std::move(pending));
+                    return;
+                }
+            }
+            cached.attempted = revision;
+            cached.model = model;
             int width = 0, height = 0;
             std::vector<uint8> pixels;
             const bool decoded =
-                modelTexture && !modelTexture->embedded.empty()
-                    ? AssetManager::DecodeTextureCpu(modelTexture->embedded, width, height, pixels)
-                    : (modelTexture || AssetManager::IsBaseColorTextureFile(file)) &&
-                          AssetManager::DecodeTextureCpu(file, width, height, pixels);
-            if (decoded && channel != TextureChannel::Red) {
-                const auto offset = static_cast<size_t>(channel);
-                for (size_t i = 0; i < pixels.size(); i += 4)
-                    pixels[i] = pixels[i + offset];
+                ready ? ready->decoded
+                      : DecodeMaterialPixels(file, modelTexture, static_cast<size_t>(channel),
+                                             width, height, pixels);
+            if (ready) {
+                if (decoded && !ready->prepared) {
+                    cached.error = "텍스처 밉을 준비하지 못했습니다: " + label;
+                    return;
+                }
+                width = ready->width;
+                height = ready->height;
             }
             const size_t bytes = Rhi::GetTextureLayout(width, height, sampling.mipmaps).bytes;
             constexpr size_t Budget = 512ull * 1024 * 1024;
-            bool room = decoded && bytes && bytes <= Budget;
-            if (room) {
-                while (impl_->textureBytes - cached.bytes + bytes > Budget &&
-                       impl_->textures.size() > 1) {
-                    auto oldest = impl_->textures.end();
-                    for (auto item = impl_->textures.begin(); item != impl_->textures.end(); ++item)
-                        if (item != found && (oldest == impl_->textures.end() ||
-                                              item->second.used < oldest->second.used))
-                            oldest = item;
-                    if (oldest == impl_->textures.end())
-                        break;
-                    impl_->textureBytes -= oldest->second.bytes;
-                    impl_->textures.erase(oldest);
-                }
-                room = impl_->textureBytes - cached.bytes + bytes <= Budget;
-            }
+            const bool room =
+                decoded && bytes &&
+                MakeCacheRoom(impl_->textures, found, impl_->textureBytes, bytes, Budget);
             auto next = CreateRef<GpuTexture>();
-            if (room &&
-                next->Initialize(impl_->device, static_cast<uint32>(width),
-                                 static_cast<uint32>(height), pixels.data(), TextureFilter::Linear,
-                                 colorSpace, sampling, alphaMaskCutoff)) {
+            bool uploaded = false;
+            if (room && ready) {
+                if (!file.empty() && AssetManager::GetTextureRevision(file) != revision) {
+                    impl_->materialTexturesPending = true;
+                    return;
+                }
+                impl_->lastMaterialUploadFrame = impl_->device->GetFrameStats().frameIndex;
+                uploaded = next->Upload(impl_->device, width, height, ready->pixels.data(),
+                                        ready->tail, TextureFilter::Linear, colorSpace, sampling,
+                                        ready->alphaMaskCutoff);
+                if (uploaded && !file.empty() &&
+                    AssetManager::GetTextureRevision(file) != revision) {
+                    impl_->materialTexturesPending = true;
+                    return;
+                }
+            } else if (room) {
+                uploaded =
+                    next->Initialize(impl_->device, width, height, pixels.data(),
+                                     TextureFilter::Linear, colorSpace, sampling, alphaMaskCutoff);
+            }
+            if (uploaded) {
                 impl_->textureBytes = impl_->textureBytes - cached.bytes + bytes;
                 cached.texture = std::move(next);
                 cached.bytes = bytes;
@@ -1123,11 +1595,16 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
                                    : "GPU 텍스처 업로드 실패: " + impl_->device->GetLastError() +
                                          " / " + label;
             }
+        };
+        try {
+            refresh();
         } catch (const std::exception&) {
+            cached.attempted = revision;
+            cached.model = model;
             cached.error = "기본 색상 텍스처 갱신에 실패했습니다: " + label;
         }
     }
-    auto error = file.empty() ? std::string{} : AssetManager::GetAssetError(file, true);
+    auto error = std::move(state.error);
     if (error.empty())
         error = cached.error;
     if (!error.empty() && cached.texture)
@@ -1178,14 +1655,17 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
     }
     auto& cached = found->second;
     cached.used = ++impl_->sequence;
-    const auto revision = path.empty() ? uint64{1} : AssetManager::GetMeshRevision(path);
+    const auto revision =
+        path.empty() || modelSubmesh >= 0 ? uint64{1} : AssetManager::GetMeshRevision(path);
     const auto paths = MaterialTexturePaths(material);
     const bool requiresUv =
         material.terrainLayer.has_value() ||
         std::any_of(paths.begin(), paths.end(), [](const auto* path) { return !path->empty(); });
     if (modelSubmesh >= 0) {
         std::string error = gltfModel ? gltfError : std::string{};
-        auto model = gltfModel ? *gltfModel : ModelAsset::Load(path, error);
+        auto model = gltfModel ? *gltfModel
+                     : gltf    ? impl_->LoadSceneGltf(path, error)
+                               : ModelAsset::Load(path, error);
         const auto loadWarning = gltf && model ? std::exchange(error, {}) : std::string{};
         if ((!overridePose && !std::isfinite(time)) || clip < -1) {
             model.reset();
@@ -1210,7 +1690,7 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
                 material.gpuSkinning && instance && part.skinned && !part.morphTargets &&
                 !part.bones.empty() && part.bones.size() <= 1024 &&
                 !(renderSettings.rayTracing.Enabled() ||
-                  renderSettings.radianceCascades.strength > 0.f ||
+                  impl_->shadowPointCount != 0 || renderSettings.radianceCascades.strength > 0.f ||
                   (renderSettings.fog.density > 0.f && renderSettings.fog.rayTracedShadows));
             const bool ownsPose = overridePose && poseOwner.get() == overridePose;
             const bool poseMatches = overridePose ? ownsPose && cached.usesOverride &&
@@ -1221,14 +1701,11 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
                 error = "텍스처를 적용할 UV 좌표가 없는 모델입니다: " + path;
             } else if (cached.model != model || cached.clip != clip || !poseMatches ||
                        (cached.mesh && cached.mesh->skinBones_ && !skinOnGpu)) {
-                ModelPose pose;
-                const std::vector<ModelVertex>* source = &part.vertices;
-                if (overridePose) {
-                    source = &overridePose->submeshes[index];
-                } else if (clip >= 0 || part.skinned || part.morphTargets) {
-                    if (model->Evaluate(time, clip, pose, error))
-                        source = &pose.submeshes[static_cast<size_t>(modelSubmesh)];
-                }
+                Ref<const ModelPose> evaluated;
+                if (!overridePose && (clip >= 0 || part.skinned || part.morphTargets))
+                    evaluated = model->EvaluateShared(time, clip, error);
+                const auto* pose = overridePose ? overridePose : evaluated.get();
+                const auto* source = pose ? &pose->submeshes[index] : &part.vertices;
                 if (error.empty()) {
                     std::vector<Vertex3D> vertices;
                     vertices.reserve(source->size());
@@ -1237,24 +1714,11 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
                     const size_t bytes = vertices.size() * sizeof(RenderVertex) +
                                          part.indices.size() * sizeof(uint32);
                     constexpr size_t Budget = 256ull * 1024 * 1024;
-                    bool room = bytes <= Budget;
-                    while (room && impl_->meshBytes - cached.bytes + bytes > Budget &&
-                           impl_->meshes.size() > 1) {
-                        auto oldest = impl_->meshes.end();
-                        for (auto item = impl_->meshes.begin(); item != impl_->meshes.end(); ++item)
-                            if (item != found && (oldest == impl_->meshes.end() ||
-                                                  item->second.used < oldest->second.used))
-                                oldest = item;
-                        if (oldest == impl_->meshes.end())
-                            break;
-                        impl_->meshBytes -= oldest->second.bytes;
-                        impl_->meshes.erase(oldest);
-                    }
-                    room = room && impl_->meshBytes - cached.bytes + bytes <= Budget;
+                    const bool room =
+                        MakeCacheRoom(impl_->meshes, found, impl_->meshBytes, bytes, Budget);
                     bool uploaded = false;
-                    const auto& worlds =
-                        overridePose ? overridePose->nodeWorldTransforms : pose.nodeWorldTransforms;
-                    if (room && skinOnGpu && part.node < worlds.size()) {
+                    if (room && skinOnGpu && pose && part.node < pose->nodeWorldTransforms.size()) {
+                        const auto& worlds = pose->nodeWorldTransforms;
                         std::vector<Mat4> palette;
                         try {
                             const auto inverse = worlds[part.node].InverseAffine();
@@ -1348,12 +1812,11 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
         cached.attempted = revision;
         cached.uvBlocked = false;
         try {
-            RawMeshData raw;
+            Ref<const RawMeshData> raw;
             std::vector<Vertex3D> vertices;
             std::vector<uint32> indices;
             bool loaded = path.empty();
             if (path.empty()) {
-                const std::array<Vec2, 6> uv{{{0, 1}, {1, 0}, {1, 1}, {0, 1}, {0, 0}, {1, 0}}};
                 for (size_t face = 0; face < 6; ++face) {
                     const auto normal = (CubePositions[CubeIndices[face * 6 + 1]] -
                                          CubePositions[CubeIndices[face * 6]])
@@ -1363,20 +1826,21 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
                     for (size_t corner = 0; corner < 6; ++corner) {
                         indices.push_back(static_cast<uint32>(vertices.size()));
                         vertices.push_back(
-                            {CubePositions[CubeIndices[face * 6 + corner]], normal, uv[corner]});
+                            {CubePositions[CubeIndices[face * 6 + corner]], normal, CubeFaceUv[corner]});
                     }
                 }
-            } else if ((loaded = AssetManager::LoadMesh(path, raw))) {
-                cached.attempted = raw.revision;
-                vertices.reserve(raw.vertices.size() / 3);
-                for (size_t i = 0; i < raw.vertices.size() / 3; ++i)
+            } else if ((raw = AssetManager::LoadMeshShared(path))) {
+                loaded = true;
+                cached.attempted = raw->revision;
+                vertices.reserve(raw->vertices.size() / 3);
+                for (size_t i = 0; i < raw->vertices.size() / 3; ++i)
                     vertices.push_back(
-                        {{raw.vertices[i * 3], raw.vertices[i * 3 + 1], raw.vertices[i * 3 + 2]},
-                         {raw.normals[i * 3], raw.normals[i * 3 + 1], raw.normals[i * 3 + 2]},
-                         {raw.texCoords[i * 2], raw.texCoords[i * 2 + 1]}});
-                indices = std::move(raw.indices);
+                        {{raw->vertices[i * 3], raw->vertices[i * 3 + 1], raw->vertices[i * 3 + 2]},
+                         {raw->normals[i * 3], raw->normals[i * 3 + 1], raw->normals[i * 3 + 2]},
+                         {raw->texCoords[i * 2], raw->texCoords[i * 2 + 1]}});
+                indices = raw->indices;
             }
-            const bool missingUv = loaded && requiresUv && !path.empty() && !raw.hasTexCoords;
+            const bool missingUv = loaded && requiresUv && !path.empty() && !raw->hasTexCoords;
             if (missingUv) {
                 loaded = false;
                 cached.uvBlocked = true;
@@ -1384,31 +1848,17 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
             const size_t bytes =
                 vertices.size() * sizeof(RenderVertex) + indices.size() * sizeof(uint32);
             constexpr size_t Budget = 256ull * 1024 * 1024;
-            bool room = loaded && bytes <= Budget;
-            if (room) {
-                while (impl_->meshBytes - cached.bytes + bytes > Budget &&
-                       impl_->meshes.size() > 1) {
-                    auto oldest = impl_->meshes.end();
-                    for (auto item = impl_->meshes.begin(); item != impl_->meshes.end(); ++item)
-                        if (item != found && (oldest == impl_->meshes.end() ||
-                                              item->second.used < oldest->second.used))
-                            oldest = item;
-                    if (oldest == impl_->meshes.end())
-                        break;
-                    impl_->meshBytes -= oldest->second.bytes;
-                    impl_->meshes.erase(oldest);
-                }
-                room = impl_->meshBytes - cached.bytes + bytes <= Budget;
-            }
+            const bool room =
+                loaded && MakeCacheRoom(impl_->meshes, found, impl_->meshBytes, bytes, Budget);
             auto next = CreateRef<Mesh3D>();
             if (room && next->Upload(impl_->device, vertices, indices)) {
                 impl_->meshBytes = impl_->meshBytes - cached.bytes + bytes;
                 cached.mesh = std::move(next);
                 cached.bytes = bytes;
                 cached.error.clear();
-                cached.hasUvs = path.empty() || raw.hasTexCoords;
-                cached.minimum = path.empty() ? Vec3{-.5f, -.5f, -.5f} : raw.boundsMin;
-                cached.maximum = path.empty() ? Vec3{.5f, .5f, .5f} : raw.boundsMax;
+                cached.hasUvs = path.empty() || raw->hasTexCoords;
+                cached.minimum = path.empty() ? Vec3{-.5f, -.5f, -.5f} : raw->boundsMin;
+                cached.maximum = path.empty() ? Vec3{.5f, .5f, .5f} : raw->boundsMax;
             } else {
                 const auto asset = path.empty() ? std::string("기본 큐브") : path;
                 cached.error = missingUv ? "텍스처를 적용할 UV 좌표가 없는 모델입니다: " + asset
@@ -1465,7 +1915,7 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
             : nullptr;
     const auto* imported = gltf ? source : nullptr;
     if (!imported) {
-        const auto base = ResolveTexture(drawable.baseColorTexture, drawable.textureSampling,
+        const auto base = ResolveTexture(drawable.baseColorTexture, BaseColorSampling(drawable),
                                          TextureColorSpace::Srgb, AlphaMaskCutoff(drawable));
         DrawMeshWithTextures(*cached.mesh, transform, drawable,
                              {.baseColor = base.get(), .emissive = emissive.get()});
@@ -1485,10 +1935,10 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
         const auto sample = drawable.textureSampling;
         const auto base =
             drawable.baseColorTexture.empty()
-                ? ResolveTexture(path, sample, TextureColorSpace::Srgb, AlphaMaskCutoff(drawable),
-                                 cached.model, imported->baseColorTexture)
-                : ResolveTexture(drawable.baseColorTexture, sample, TextureColorSpace::Srgb,
-                                 AlphaMaskCutoff(drawable));
+                ? ResolveTexture(path, BaseColorSampling(drawable), TextureColorSpace::Srgb,
+                                 AlphaMaskCutoff(drawable), cached.model, imported->baseColorTexture)
+                : ResolveTexture(drawable.baseColorTexture, BaseColorSampling(drawable),
+                                 TextureColorSpace::Srgb, AlphaMaskCutoff(drawable));
         auto normalSample = sample;
         normalSample.normalMap = true;
         normalSample.mipSemantic =
@@ -1552,6 +2002,10 @@ void Renderer3D::Context::ResetStats() {
 
 Renderer3D::Statistics Renderer3D::Context::GetStats() const {
     return impl_ ? impl_->stats : Statistics{};
+}
+
+bool Renderer3D::Context::HasPendingMaterialTextures() const {
+    return impl_ && impl_->materialTexturesPending;
 }
 
 Renderer3D::ScopedContext::ScopedContext(Context& context)

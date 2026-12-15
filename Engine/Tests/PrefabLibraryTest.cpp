@@ -1,6 +1,7 @@
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/PrefabLibrary.hpp>
 #include <LuxEngine/Scene/SceneManager.hpp>
+#include <LuxEngine/Testing/SceneSaveFault.hpp>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -55,7 +56,7 @@ struct Files {
     }
 
     ~Files() {
-        Scene::ClearSaveFaults();
+        LuxEngine::Testing::ClearSaveFaults();
         std::error_code error;
         fs::remove_all(root, error);
     }
@@ -240,10 +241,10 @@ void RoundTrip(const fs::path& directory) {
                   .id == 0,
           "References outside the exported hierarchy must be cleared");
     const auto original = Read(assetPath);
-    Scene::InjectSaveFault(Scene::SaveFault::TempWriteFailure);
+    LuxEngine::Testing::InjectSaveFault(LuxEngine::Testing::SaveFault::TempWriteFailure);
     Check(!PrefabLibrary::Save(source, authoredId, assetPath, error) && Read(assetPath) == original,
           "A failed prefab save must retain the original file");
-    Scene::ClearSaveFaults();
+    LuxEngine::Testing::ClearSaveFaults();
 
     Scene target;
     target.SetSourcePath(Utf8(bundle / "main.lux"));

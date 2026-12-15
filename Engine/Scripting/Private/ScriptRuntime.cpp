@@ -15,10 +15,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <hostfxr.h>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <nethost.h>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -180,17 +182,13 @@ int LUX_SCRIPT_CALL AddImpulse3D(uint64 id, uint32 entity, const Vec3* impulse) 
 }
 
 int LUX_SCRIPT_CALL IsGrounded3D(uint64 id, uint32 entity) noexcept {
-    return InvokeEntityPhysics(id, entity, [&](const Scene& scene) {
-        CharacterController3DState state;
-        if (scene.GetCharacterState3D(entity, state))
-            return state.grounded;
-        return scene.IsGrounded3D(entity);
-    });
+    return InvokeEntityPhysics(id, entity,
+                               [&](const Scene& scene) { return scene.IsGrounded3D(entity); });
 }
 
 int LUX_SCRIPT_CALL Raycast3D(uint64 id, uint32 ignoreEntity, const Vec3* origin,
                               const Vec3* direction, float maxDistance, int includeTriggers,
-                              Managed::ScriptRaycastHit3D* output) noexcept {
+                              uint32 targets, Managed::ScriptRaycastHit3D* output) noexcept {
     if (!output)
         return 0;
     *output = {};
@@ -201,11 +199,33 @@ int LUX_SCRIPT_CALL Raycast3D(uint64 id, uint32 ignoreEntity, const Vec3* origin
             return false;
         RaycastHit3D hit;
         if (!scene.Raycast3D(*origin, *direction, maxDistance, hit, ignoreEntity,
-                             includeTriggers != 0))
+                             includeTriggers != 0, static_cast<PhysicsQueryTargets>(targets)))
             return false;
         *output = {hit.entityId, hit.point, hit.normal, hit.distance};
         return true;
     });
+}
+
+int LUX_SCRIPT_CALL Overlap3D(uint64 id, uint32 ignoreEntity, const Vec3* center, uint32 type,
+                              const Vec3* dimensions, const Vec3* rotation, int includeTriggers,
+                              uint32 targets, uint32* ids, int capacity) noexcept {
+    if (!center || !dimensions || !rotation || capacity < 0 || (!ids && capacity))
+        return -1;
+    int count = -1;
+    const bool ok = InvokePhysics(id, [&](const Scene& scene) {
+        if (!scene.IsAlive(ignoreEntity))
+            return false;
+        const OverlapShape3D shape{static_cast<OverlapShape3D::Type>(type), *dimensions, *rotation};
+        std::vector<uint32> hits;
+        if (!scene.Overlap3D(*center, shape, hits, ignoreEntity, includeTriggers != 0,
+                             static_cast<PhysicsQueryTargets>(targets)))
+            return false;
+        count = static_cast<int>(hits.size());
+        if (count && count <= capacity)
+            std::memcpy(ids, hits.data(), hits.size() * sizeof(uint32));
+        return true;
+    });
+    return ok ? count : -1;
 }
 
 double LUX_SCRIPT_CALL AnimationCommand(uint64 id, uint32 entity, int operation, const char* text,
@@ -260,30 +280,57 @@ double LUX_SCRIPT_CALL AnimationCommand(uint64 id, uint32 entity, int operation,
     }
 }
 
-int LUX_SCRIPT_CALL AnimationEventNext(uint64 id, uint32 entity, char* destination, int capacity) {
+std::vector<AnimationEvent>* PendingAnimationEvents(Scene& scene, uint32 entity) {
+    if (auto* animator = scene.TryGetComponent<AnimatorComponent>(entity);
+        animator && !animator->pendingEvents.empty())
+        return &animator->pendingEvents;
+    if (auto* animation = scene.TryGetComponent<AnimationComponent>(entity);
+        animation && !animation->pendingEvents.empty())
+        return &animation->pendingEvents;
+    return nullptr;
+}
+
+int LUX_SCRIPT_CALL ConsumeAnimationEvents(uint64 id, uint32 entity, int count) {
     try {
-        auto world = FindWorld(id);
-        if (!world)
+        const auto world = FindWorld(id);
+        auto* events = world ? PendingAnimationEvents(*world->scene, entity) : nullptr;
+        if (!events || count <= 0 || static_cast<size_t>(count) > events->size())
             return 0;
-        std::vector<AnimationEvent>* events = nullptr;
-        if (auto* animator = world->scene->TryGetComponent<AnimatorComponent>(entity);
-            animator && !animator->pendingEvents.empty())
-            events = &animator->pendingEvents;
-        else if (auto* animation = world->scene->TryGetComponent<AnimationComponent>(entity);
-                 animation && !animation->pendingEvents.empty())
-            events = &animation->pendingEvents;
-        if (!events)
-            return 0;
-        const auto& event = events->front();
-        const auto json = nlohmann::json{{"name", event.name}, {"payload", event.payload}}.dump();
-        const auto size = static_cast<int>(json.size());
-        if (!destination || capacity < size)
-            return size;
-        std::memcpy(destination, json.data(), json.size());
-        events->erase(events->begin());
-        return size;
+        events->erase(events->begin(), events->begin() + count);
+        return 1;
     } catch (...) {
         return 0;
+    }
+}
+
+int LUX_SCRIPT_CALL AnimationEventNext(uint64 id, uint32 entity, char* destination, int capacity) {
+    try {
+        const auto world = FindWorld(id);
+        const auto* events = world ? PendingAnimationEvents(*world->scene, entity) : nullptr;
+        if (!events)
+            return 0;
+        int written = 0;
+        for (const auto& event : *events) {
+            if (event.name.size() > 1048576 || event.payload.size() > 1048576)
+                break;
+            const int lengths[] = {static_cast<int>(event.name.size()),
+                                   static_cast<int>(event.payload.size())};
+            const int bytes = static_cast<int>(sizeof(lengths)) + lengths[0] + lengths[1];
+            if (!destination || bytes > capacity - written) {
+                if (!written)
+                    return bytes;
+                break;
+            }
+            std::memcpy(destination + written, lengths, sizeof(lengths));
+            written += static_cast<int>(sizeof(lengths));
+            std::memcpy(destination + written, event.name.data(), lengths[0]);
+            written += lengths[0];
+            std::memcpy(destination + written, event.payload.data(), lengths[1]);
+            written += lengths[1];
+        }
+        return written ? written : -1;
+    } catch (...) {
+        return -1;
     }
 }
 
@@ -419,13 +466,15 @@ struct DotnetHost {
                                            IsKeyPressed,
                                            AnimationCommand,
                                            AnimationEventNext,
+                                           ConsumeAnimationEvents,
                                            CharacterMotion,
                                            GetCharacterState,
                                            GetVelocity3D,
                                            SetVelocity3D,
                                            AddImpulse3D,
                                            IsGrounded3D,
-                                           Raycast3D};
+                                           Raycast3D,
+                                           Overlap3D};
         if (!getApi(&native, &api) || api.version != Managed::ScriptAbiVersion ||
             api.size != sizeof(api)) {
             api = {};
@@ -442,18 +491,40 @@ DotnetHost& Host() {
     return host;
 }
 
-bool SerializeRuntimeFields(const Scene& scene, const ScriptFieldMap& fields, std::string& output) {
+ScriptFieldMap ResolveFields(const Scene& scene, const ScriptFieldMap& fields) {
     ScriptFieldMap resolved = fields;
     for (auto& [name, value] : resolved)
         if (auto* reference = std::get_if<ScriptEntityReference>(&value))
             *reference = {scene.ResolveScriptEntityReference(*reference)};
-    return SerializeScriptFields(resolved, output);
+    return resolved;
+}
+
+bool MatchesFields(const Scene& scene, const ScriptFieldMap& fields,
+                   const ScriptFieldMap& applied) {
+    if (fields.size() != applied.size())
+        return false;
+    auto current = applied.begin();
+    for (const auto& [name, value] : fields) {
+        if (name != current->first)
+            return false;
+        const auto& prior = current++->second;
+        if (const auto* reference = std::get_if<ScriptEntityReference>(&value)) {
+            const auto* previous = std::get_if<ScriptEntityReference>(&prior);
+            if (!previous || previous->id != scene.ResolveScriptEntityReference(*reference))
+                return false;
+        } else if (value != prior)
+            return false;
+    }
+    return true;
 }
 
 std::string ManagedError() {
-    std::vector<char> message(16384);
-    Host().api.lastError(message.data(), static_cast<int>(message.size()));
-    return message.data();
+    const int size = Host().api.lastError(nullptr, 0);
+    if (size <= 0 || size >= std::numeric_limits<int>::max())
+        return "Managed script error";
+    std::string message(static_cast<size_t>(size), '\0');
+    Host().api.lastError(message.data(), size + 1);
+    return message;
 }
 } // namespace
 
@@ -462,7 +533,14 @@ struct ScriptRuntime::Impl {
     uint64 nativeId = 0;
     uint64 context = 0;
     bool isolateUpdateFailures = false;
-    std::map<uint32, std::pair<std::string, std::string>> instances;
+
+    struct Instance {
+        std::string typeName;
+        ScriptFieldMap applied;
+    };
+
+    std::map<uint32, Instance> instances;
+    std::map<std::string, std::string> aliases;
     std::string error;
 };
 
@@ -532,7 +610,7 @@ bool ScriptRuntime::PrepareInstances() {
     auto& scene = *impl_->world->scene;
     for (auto iterator = impl_->instances.begin(); iterator != impl_->instances.end();) {
         const auto* component = scene.TryGetComponent<ScriptComponent>(iterator->first);
-        if (!component || !component->enabled || component->typeName != iterator->second.first) {
+        if (!component || !component->enabled || component->typeName != iterator->second.typeName) {
             const auto detached = Host().api.detach(impl_->context, iterator->first);
             iterator = impl_->instances.erase(iterator);
             if (!detached) {
@@ -541,18 +619,20 @@ bool ScriptRuntime::PrepareInstances() {
             }
             continue;
         }
-        std::string fields;
-        if (!SerializeRuntimeFields(scene, component->fields, fields)) {
-            impl_->error = "Invalid serialized C# fields";
-            return false;
-        }
-        if (fields != iterator->second.second) {
+        auto& applied = iterator->second.applied;
+        if (!MatchesFields(scene, component->fields, applied)) {
+            auto next = ResolveFields(scene, component->fields);
+            std::string fields;
+            if (!SerializeScriptFields(next, fields)) {
+                impl_->error = "Invalid serialized C# fields";
+                return false;
+            }
             if (!Host().api.setFields(impl_->context, iterator->first, fields.data(),
                                       static_cast<int>(fields.size()))) {
                 impl_->error = ManagedError();
                 return false;
             }
-            iterator->second.second = std::move(fields);
+            applied = std::move(next);
         }
         ++iterator;
     }
@@ -561,7 +641,8 @@ bool ScriptRuntime::PrepareInstances() {
         if (!component.enabled || component.typeName.empty() || impl_->instances.contains(entity))
             continue;
         std::string fields;
-        if (!SerializeRuntimeFields(scene, component.fields, fields)) {
+        auto resolved = ResolveFields(scene, component.fields);
+        if (!SerializeScriptFields(resolved, fields)) {
             impl_->error = "Invalid serialized C# fields";
             return false;
         }
@@ -571,13 +652,17 @@ bool ScriptRuntime::PrepareInstances() {
             impl_->error = ManagedError();
             return false;
         }
-        impl_->instances.emplace(entity, std::make_pair(component.typeName, fields));
+        impl_->instances.emplace(entity, Impl::Instance{component.typeName, std::move(resolved)});
     }
     return true;
 }
 
 bool ScriptRuntime::Update(double deltaTime) {
-    if (!std::isfinite(deltaTime) || deltaTime < 0 || !PrepareInstances())
+    if (!std::isfinite(deltaTime) || deltaTime < 0) {
+        impl_->error = "Invalid C# update interval";
+        return false;
+    }
+    if (!PrepareInstances())
         return false;
     std::lock_guard lock(managedMutex);
     const int result = Host().api.update(impl_->context, deltaTime, impl_->isolateUpdateFailures);
@@ -589,9 +674,12 @@ bool ScriptRuntime::Update(double deltaTime) {
 bool ScriptRuntime::DescribeFields(const std::string& typeName,
                                    std::vector<ScriptFieldDescription>& fields) {
     if (!IsRunning() || impl_->world->owner != std::this_thread::get_id() ||
-        impl_->world->lifetime.expired())
+        impl_->world->lifetime.expired()) {
+        impl_->error = "Cannot inspect fields outside the active C# scene thread";
         return false;
+    }
     std::lock_guard lock(managedMutex);
+    impl_->error.clear();
     std::vector<char> buffer(65537);
     const int size =
         Host().api.describe(impl_->context, typeName.data(), static_cast<int>(typeName.size()),
@@ -604,14 +692,54 @@ bool ScriptRuntime::DescribeFields(const std::string& typeName,
         impl_->error = "C# field metadata exceeds the 65536-byte UTF-8 limit";
         return false;
     }
-    ScriptFieldMap defaults;
-    if (!DeserializeScriptFields(std::string(buffer.data(), static_cast<size_t>(size)), defaults)) {
-        impl_->error = "Invalid C# field metadata";
+    try {
+        const auto metadata = nlohmann::json::parse(buffer.data(), buffer.data() + size);
+        auto aliases = metadata.at("aliases").get<std::map<std::string, std::string>>();
+        ScriptFieldMap defaults;
+        if (!DeserializeScriptFields(metadata.at("fields").dump(), defaults)) {
+            impl_->error = "Invalid C# field metadata";
+            return false;
+        }
+        std::vector<ScriptFieldDescription> next;
+        for (auto& [name, value] : defaults)
+            next.push_back({name, std::move(value)});
+        impl_->aliases = std::move(aliases);
+        fields = std::move(next);
+        return true;
+    } catch (const nlohmann::json::exception& ex) {
+        impl_->error = ex.what();
         return false;
     }
-    std::vector<ScriptFieldDescription> next;
-    for (auto& [name, value] : defaults)
-        next.push_back({name, std::move(value)});
+}
+
+bool ScriptRuntime::RefreshFields(const std::string& typeName, ScriptFieldMap& fields) {
+    std::vector<ScriptFieldDescription> descriptions;
+    if (!DescribeFields(typeName, descriptions))
+        return false;
+    ScriptFieldMap next;
+    for (auto& description : descriptions)
+        next.emplace(description.name, std::move(description.defaultValue));
+    std::set<std::string> assigned;
+    for (const auto& [name, value] : fields) {
+        const auto alias = impl_->aliases.find(name);
+        const auto& key = alias == impl_->aliases.end() ? name : alias->second;
+        auto current = next.find(key);
+        if (current == next.end()) {
+            impl_->error = "Unknown C# field: " + name +
+                           ". Check the assembly or declare FormerlySerializedAs.";
+            return false;
+        }
+        if (!assigned.insert(key).second || current->second.index() != value.index()) {
+            impl_->error = "Conflicting or incompatible C# field: " + name;
+            return false;
+        }
+        current->second = value;
+    }
+    std::string encoded;
+    if (!SerializeScriptFields(next, encoded)) {
+        impl_->error = "Merged C# fields exceed serialization limits or contain invalid data";
+        return false;
+    }
     fields = std::move(next);
     return true;
 }
@@ -621,7 +749,8 @@ void ScriptRuntime::Shutdown() {
         return;
     std::lock_guard managedLock(managedMutex);
     if (impl_->context) {
-        Host().api.unload(impl_->context);
+        if (!Host().api.unload(impl_->context))
+            impl_->error = ManagedError();
         impl_->context = 0;
     }
     {

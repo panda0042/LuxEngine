@@ -90,7 +90,7 @@ void EditorWindow::BeginViewportEdit() {
     viewportEditWasDirty_ = document_.IsDirty();
     transformRejected_ = false;
     if (!viewportEditWasDirty_)
-        cleanScenes_[viewportEditTab_] = viewportEditBefore_;
+        tabSessions_[viewportEditTab_].clean = viewportEditBefore_;
     viewportEditSelected_ = document_.GetSelectedId(viewportEditTab_);
     selectionTransform_.Begin(document_);
     UpdateChrome();

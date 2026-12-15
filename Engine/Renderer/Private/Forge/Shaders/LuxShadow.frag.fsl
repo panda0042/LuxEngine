@@ -5,15 +5,16 @@ STRUCT(ShadowOutput)
     DATA(float4, position, SV_Position);
     DATA(float4, color, COLOR);
     DATA(float2, uv, TEXCOORD0);
+    DATA(FLAT(uint), drawIndex, TEXCOORD6);
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
 void PS_MAIN(ShadowOutput In)
 {
     INIT_MAIN;
-    if (BelowLodCoverage(In.position.xy)) discard;
+    if (BelowLodCoverage(In.position.xy, In.drawIndex)) discard;
     if (gDraw.options.y > 0.5f &&
-        BelowAlphaCutoff(SampleMaterial(gTexture, In.uv).a, In.color.a, In.uv, In.position.xy))
+        BelowAlphaCutoff(SampleMaterial(gTexture, In.uv).a, In.color.a, In.uv, In.position.xy, In.drawIndex))
         discard;
     RETURN();
 }

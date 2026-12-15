@@ -211,6 +211,7 @@ struct ProfilerPanel::Impl {
     FrameGraph* graph = nullptr;
     Label* values = nullptr;
     bool paused = false;
+    bool showSlowest = false;
 };
 
 ProfilerPanel::ProfilerPanel(Widget* parent) : impl_(std::make_unique<Impl>()) {
@@ -220,10 +221,12 @@ ProfilerPanel::ProfilerPanel(Widget* parent) : impl_(std::make_unique<Impl>()) {
     auto* layout = new VBoxLayout(p.root);
     auto* controls = new HBoxLayout;
     auto* pause = new CheckBox(LUX_UI_TEXT("수집 일시정지"), p.root);
+    auto* slowest = new CheckBox(LUX_UI_TEXT("가장 느린 프레임"), p.root);
     auto* reset = new PushButton(LUX_UI_TEXT("기록 지우기"), p.root);
     reset->setObjectName(LUX_UI_TEXT("luxProfilerClear"));
     auto* exportFile = new PushButton(LUX_UI_TEXT("CSV 내보내기…"), p.root);
     controls->addWidget(pause);
+    controls->addWidget(slowest);
     controls->addStretch();
     controls->addWidget(reset);
     controls->addWidget(exportFile);
@@ -236,6 +239,10 @@ ProfilerPanel::ProfilerPanel(Widget* parent) : impl_(std::make_unique<Impl>()) {
     layout->addWidget(p.values);
     Object::connect(pause, &CheckBox::toggled, p.root,
                     [this](bool value) { impl_->paused = value; });
+    Object::connect(slowest, &CheckBox::toggled, p.root, [this](bool value) {
+        impl_->showSlowest = value;
+        RefreshReadout();
+    });
     Object::connect(reset, &PushButton::clicked, p.root, [this] {
         impl_->graph->history.Clear();
         impl_->graph->update();
@@ -248,14 +255,29 @@ ProfilerPanel::ProfilerPanel(Widget* parent) : impl_(std::make_unique<Impl>()) {
         if (!guard || path.isEmpty())
             return;
         SaveFile file(path);
-        ByteArray csv("update_ms,render_ms,gpu_ms,draw_calls,gpu_bytes\n");
+        ByteArray csv("update_ms,render_ms,gpu_ms,draw_calls,gpu_bytes,gpu_timing_frame,"
+                      "gpu_shadow_ms,gpu_scene_color_ms,gpu_composite_ms,gpu_temporal_ms,"
+                      "gpu_post_ms,renderer_id,frame_index,streaming_ms,upload_wait_ms,"
+                      "cpu_gpu_wait_ms,frame_interval_ms\n");
         for (const auto& sample : impl_->graph->history.Samples())
-            csv += String("%1,%2,%3,%4,%5\n")
+            csv += String("%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17\n")
                        .arg(sample.updateMs, 0, 'g', 16)
                        .arg(sample.renderMs, 0, 'g', 16)
                        .arg(sample.gpuMs, 0, 'g', 16)
                        .arg(sample.drawCalls)
                        .arg(sample.gpuBytes)
+                       .arg(sample.gpuTimingFrame)
+                       .arg(sample.gpuShadowMs, 0, 'g', 16)
+                       .arg(sample.gpuSceneColorMs, 0, 'g', 16)
+                       .arg(sample.gpuCompositeMs, 0, 'g', 16)
+                       .arg(sample.gpuTemporalMs, 0, 'g', 16)
+                       .arg(sample.gpuPostMs, 0, 'g', 16)
+                       .arg(sample.rendererId)
+                       .arg(sample.frameIndex)
+                       .arg(sample.streamingMs, 0, 'g', 16)
+                       .arg(sample.uploadWaitMs, 0, 'g', 16)
+                       .arg(sample.cpuGpuWaitMs, 0, 'g', 16)
+                       .arg(sample.frameIntervalMs, 0, 'g', 16)
                        .toUtf8();
         if (!file.open(IODevice::WriteOnly) || file.write(csv) != csv.size() || !file.commit())
             impl_->values->setText(LUX_UI_TEXT("프로파일 파일을 저장하지 못했습니다."));
@@ -271,25 +293,58 @@ Widget* ProfilerPanel::View() const {
 }
 
 void ProfilerPanel::Sample(FrameSample sample) {
-    if (impl_->paused || !impl_->root)
+    SampleFrames({&sample, 1});
+}
+
+void ProfilerPanel::SampleFrames(std::span<const FrameSample> frames) {
+    if (frames.empty() || impl_->paused || !impl_->root)
         return;
     auto& history = impl_->graph->history;
-    history.Push(sample);
+    for (const auto& frame : frames)
+        history.Push(frame);
+    impl_->graph->update();
+    RefreshReadout();
+}
+
+void ProfilerPanel::RefreshReadout() {
+    const auto& history = impl_->graph->history;
     const auto samples = history.Samples();
     if (samples.empty())
         return;
-    const auto& current = samples.back();
-    impl_->graph->update();
-    impl_->values->setText(LUX_UI_TEXT("CPU 업데이트 %1 ms | 렌더 %2 ms | 평균 %3 ms | P95 %4 "
-                                       "ms\nGPU %5 | Draw %6 | GPU 할당 %7 MiB")
-                               .arg(current.updateMs, 0, 'f', 2)
-                               .arg(current.renderMs, 0, 'f', 2)
-                               .arg(history.MeanCpuMs(), 0, 'f', 2)
-                               .arg(history.Percentile95CpuMs(), 0, 'f', 2)
-                               .arg(current.gpuMs >= 0
-                                        ? String::number(current.gpuMs, 'f', 2) + " ms"
-                                        : LUX_UI_TEXT("측정 불가"))
-                               .arg(current.drawCalls)
-                               .arg(current.gpuBytes / 1048576., 0, 'f', 2));
+    const auto cost = [](const FrameSample& sample) {
+        return std::max(sample.frameIntervalMs, sample.updateMs + sample.renderMs);
+    };
+    const auto& current =
+        impl_->showSlowest ? *std::ranges::max_element(samples, {}, cost) : samples.back();
+    const auto gpuTime = [](double ms) {
+        return ms >= 0 ? String::number(ms, 'f', 2) + " ms" : LUX_UI_TEXT("측정 불가");
+    };
+    auto text = LUX_UI_TEXT("CPU 업데이트 %1 ms | 렌더 %2 ms | 평균 %3 ms | P95 %4 "
+                            "ms\nGPU %5 | Draw %6 | GPU 할당 %7 MiB")
+                    .arg(current.updateMs, 0, 'f', 2)
+                    .arg(current.renderMs, 0, 'f', 2)
+                    .arg(history.MeanCpuMs(), 0, 'f', 2)
+                    .arg(history.Percentile95CpuMs(), 0, 'f', 2)
+                    .arg(gpuTime(current.gpuMs))
+                    .arg(current.drawCalls)
+                    .arg(current.gpuBytes / 1048576., 0, 'f', 2);
+    if (current.gpuTimingFrame > 0)
+        text += LUX_UI_TEXT("\nGPU 프레임 %1 | 그림자 %2 | 씬 색상 %3 | 표면 합성 %4 | "
+                            "시간 재구성 %5 | 후처리 %6")
+                    .arg(current.gpuTimingFrame)
+                    .arg(gpuTime(current.gpuShadowMs))
+                    .arg(gpuTime(current.gpuSceneColorMs))
+                    .arg(gpuTime(current.gpuCompositeMs))
+                    .arg(gpuTime(current.gpuTemporalMs))
+                    .arg(gpuTime(current.gpuPostMs));
+    if (current.frameIndex)
+        text += LUX_UI_TEXT(
+                    "\n프레임 %1 | 간격 %2 ms | CPU P99 %3 ms | 스트리밍 %4 ms | 업로드 대기 %5 ms")
+                    .arg(current.frameIndex)
+                    .arg(current.frameIntervalMs, 0, 'f', 2)
+                    .arg(history.Percentile99CpuMs(), 0, 'f', 2)
+                    .arg(current.streamingMs, 0, 'f', 2)
+                    .arg(current.uploadWaitMs, 0, 'f', 2);
+    impl_->values->setText(text);
 }
 } // namespace LuxUI

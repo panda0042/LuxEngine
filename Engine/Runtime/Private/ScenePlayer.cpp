@@ -423,6 +423,9 @@ bool ScenePlayer::LoadScene() {
         Log::Error("씬을 불러올 수 없습니다: " + loaded.error);
         return false;
     }
+    std::string animationError;
+    if (!loaded.scene->PrepareAnimationAssets(animationError))
+        Log::Warn(animationError);
     auto preparedScripts = std::make_unique<ScriptRuntime>();
     if (!EnsureScripts(*loaded.scene, *preparedScripts))
         return false;
@@ -433,6 +436,7 @@ bool ScenePlayer::LoadScene() {
     scripts_.swap(preparedScripts);
     preparedScripts->Shutdown();
     scene_ = std::move(loaded.scene);
+    meshPass_.models.clear();
     fittedAspect_ = 0;
     streamingAccumulator_ = 0;
     lastStreamingError_.clear();
@@ -520,6 +524,21 @@ void ScenePlayerControls::Apply(Entity player, double step) const {
     }
 }
 
+bool AdvanceStreamingTimer(double& elapsed, double step) {
+    constexpr double interval = .1;
+    if (!std::isfinite(step) || step <= 0)
+        return false;
+    if (!std::isfinite(elapsed) || elapsed < 0)
+        elapsed = 0;
+    elapsed += step;
+    if (elapsed + 1e-9 < interval)
+        return false;
+    elapsed = std::fmod(elapsed, interval);
+    if (elapsed + 1e-9 >= interval)
+        elapsed = 0;
+    return true;
+}
+
 bool UpdateSceneSimulation(Scene& scene, ScriptRuntime& scripts, double step) {
     if (scripts.IsRunning() && !scripts.Update(step))
         return false;
@@ -539,8 +558,8 @@ void ScenePlayer::OnInit() {
     }
     loaded_ = true;
     controls_.Bind();
-    Input::BindAction("Reload", LuxKey::R);
-    Input::BindAction("Quit", LuxKey::Escape);
+    boundReload_ = Input::BindAction("Reload", LuxKey::R);
+    boundQuit_ = Input::BindAction("Quit", LuxKey::Escape);
     if (options_.fullscreen)
         GetWindow().SetFullscreen(true);
     UpdateCamera();
@@ -578,19 +597,18 @@ void ScenePlayer::OnUpdate(double dt) {
             return;
     }
     controls_.Apply(player_, dt);
-    streamingAccumulator_ += dt;
-    if (streamingAccumulator_ >= .1) {
-        streamingAccumulator_ = 0;
+    if (AdvanceStreamingTimer(streamingAccumulator_, dt)) {
         const auto observer = ResolveSceneStreamingObserver(*scene_, view_, player_.GetId());
         std::string error;
         bool changed = false;
-        if (!sceneManager_.UpdateStreaming(*scene_, {observer.x, observer.y}, error, &changed)) {
+        if (!sceneManager_.UpdateStreaming3D(*scene_, observer, error, &changed)) {
             if (error != lastStreamingError_)
                 Log::Error(error);
             lastStreamingError_ = std::move(error);
         } else if (changed)
             lastStreamingError_.clear();
         if (changed) {
+            meshPass_.models.clear();
             player_ = FindScenePlayer(*scene_);
             if (!EnsureScripts(*scene_, *scripts_)) {
                 runtimeFailed_ = true;
@@ -620,8 +638,23 @@ void ScenePlayer::OnRender(float) {
               &renderSettings.colorGradingLut, &renderSettings.secondaryColorGradingLut})
             if (!path->empty())
                 *path = scene_->ResolveAssetPath(*path);
-        Renderer3D::BeginScene(camera3D_, renderSettings, scene_->GetSettings().exposure);
-        scene_->OnRender3D();
+        std::optional<Renderer3D::ScopedContext> layerScope;
+        if (scene_->GetSettings().renderLayer.empty()) {
+            layerPass_.Reset();
+            Renderer3D::BeginScene(camera3D_, renderSettings, scene_->GetSettings().exposure);
+        } else {
+            layerRenderer_.Init(&GetGpuDevice());
+            layerScope.emplace(layerRenderer_);
+            layerPass_.Begin(*scene_, GetGpuDevice(), layerRenderer_, camera3D_, renderSettings);
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const auto serial = AssetManager::GetTextureChangeSerial();
+        if (now >= nextModelCheck_ || serial != textureSerial_ || meshPass_.models.size() > 128) {
+            meshPass_.models.clear();
+            nextModelCheck_ = now + std::chrono::milliseconds(100);
+            textureSerial_ = serial;
+        }
+        scene_->OnRender3D(meshPass_);
         Renderer3D::EndScene();
     }
     Renderer2D::BeginScene(camera_);
@@ -640,10 +673,17 @@ uint64 ScenePlayer::GetPresentedFrameCount() const noexcept {
 }
 
 void ScenePlayer::OnShutdown() {
+    layerPass_.Reset();
+    layerRenderer_.Shutdown();
     loaded_ = false;
+    meshPass_.models.clear();
     controls_.Unbind();
     scripts_->Shutdown();
-    Input::ClearBindings();
+    if (boundReload_)
+        Input::UnbindAction("Reload", LuxKey::R);
+    if (boundQuit_)
+        Input::UnbindAction("Quit", LuxKey::Escape);
+    boundReload_ = boundQuit_ = false;
 }
 
 bool ScenePlayer::RuntimeFailed() const {

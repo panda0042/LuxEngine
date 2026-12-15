@@ -114,9 +114,25 @@ struct GpuFrameStats {
     double gpuTimeMs = -1.0;
     uint64 gpuTimingFrame = 0;
     double gpuShadowTimeMs = -1.0;
+    double gpuSceneColorTimeMs = -1.0;
+    double gpuCompositeTimeMs = -1.0;
+    double gpuTemporalTimeMs = -1.0;
+    double gpuPostTimeMs = -1.0;
     uint32 requestedShadowPages = 0;
     double uploadWaitMs = 0.0;
     double uploadCpuMs = 0.0;
+    uint32 rayTriangleBufferAllocations = 0;
+    uint32 rayTriangleRangeReuses = 0;
+    uint32 rayTriangleBudgetMisses = 0;
+    uint32 rayDiffuseResolvePasses = 0;
+    uint32 rayDiffuseHistoryPasses = 0;
+    uint32 rayDepthReusePasses = 0;
+    uint32 instancedDrawCalls = 0;
+    uint32 instancedObjects = 0;
+    uint32 indirectDrawCalls = 0;
+    uint32 cullingCandidates = 0;
+    uint32 completedCullingCandidates = 0;
+    uint32 completedVisibleInstances = 0;
 };
 
 struct GpuDeviceCounters {

@@ -1,5 +1,6 @@
 #include "LuxSceneResources.h"
 #include "LuxVegetationWind.h"
+#include "LuxTerrainLod.h"
 #include "LuxCoastalBreaker.h"
 
 STRUCT(VSInput)
@@ -20,9 +21,16 @@ STRUCT(MeshOutput)
     DATA(float3, normal, TEXCOORD2);
     DATA(float4, options, TEXCOORD3);
     DATA(float3, objectPosition, TEXCOORD5);
+    DATA(FLAT(uint), drawIndex, TEXCOORD6);
 };
 
 CoastalBreakerSample SampleSceneBreaker(float2 xz, float time, float height, bool spilling) {
+    if (gScene.coastalArc.z > 0.0f) {
+        const float z = xz.y - gScene.coastalArc.y;
+        const float d = xz.x - gScene.coastalArc.x -
+                        CoastalArcOffset(z, gScene.coastalArc.z, gScene.coastalArc.w);
+        return EvaluateArcBreaker(d, z, time, height, gScene.coastalArc.z);
+    }
     if (spilling)
         return EvaluateCoastalSpillingBreakerSample(xz.x, xz.y, time, height, false);
     return EvaluateCoastalBreaker(xz.x, xz.y, time, height);
@@ -30,18 +38,25 @@ CoastalBreakerSample SampleSceneBreaker(float2 xz, float time, float height, boo
 
 // HDR scene meshes: same as LuxMesh.vert.fsl (port of Shaders/Basic.vert.hlsl).
 ROOT_SIGNATURE(DefaultRootSignature)
-MeshOutput VS_MAIN(VSInput In)
+MeshOutput VS_MAIN(VSInput In, SV_InstanceID(uint) instanceId)
 {
     INIT_MAIN;
     MeshOutput Out;
-    float4 world = mul(gDraw.model, float4(In.position, 1.0f));
-    Out.color = In.color * gDraw.albedo;
+    const uint drawIndex = SceneDrawIndex(instanceId, gDraw.visibility.x);
+    Out.drawIndex = drawIndex;
+    const float4x4 model = InstanceField(drawIndex, model);
+    float4 world = mul(model, float4(In.position, 1.0f));
+    if (In.vertexData.x < 0.0f) {
+        const float dy = TerrainHeightOffset(In.vertexData, world.xz - gScene.camera.xz);
+        world += mul(model, float4(0, dy, 0, 0));
+    }
+    Out.color = In.color * InstanceField(drawIndex, albedo);
     if (gDraw.water.w > 1.0f)
         Out.color.a = In.color.a;
     Out.uv = In.uv;
     Out.objectPosition = In.position;
     Out.options = gDraw.colorOptions;
-    const float3x3 m = float3x3(gDraw.model[0].xyz, gDraw.model[1].xyz, gDraw.model[2].xyz);
+    const float3x3 m = float3x3(model[0].xyz, model[1].xyz, model[2].xyz);
     const float3x3 cofactors = float3x3(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
     const float determinant = dot(m[0], cofactors[0]);
     Out.normal = abs(determinant) > 1e-10f ? mul(cofactors, In.normal) / determinant : float3(0, 0, 0);
@@ -53,12 +68,18 @@ MeshOutput VS_MAIN(VSInput In)
         const bool spilling = gScene.coastalShore.x > 0.0f;
         if (spilling)
             Out.options.xy = float2(0.0f, 0.0f);
-        if (xz.x > -14.0f && xz.x < 16.0f && abs(xz.y) < 31.0f) {
+        const bool curved = gScene.coastalArc.z > 0.0f;
+        const float z = curved ? xz.y - gScene.coastalArc.y : xz.y;
+        const float x = curved ? xz.x - gScene.coastalArc.x - 4.0f -
+            CoastalArcOffset(z, max(1.0f, gScene.coastalArc.z), gScene.coastalArc.w) : xz.x;
+        if (x > -14.0f && x < 16.0f && abs(z) < (curved ? gScene.coastalArc.z : 31.0f)) {
             CoastalSpillingProfile profile;
             CoastalBreakerSample breaker;
             if (spilling) {
-                profile = SpillingProfileAt(xz.y, time);
-                breaker = EvaluateCoastalSpillingProfile(xz.x, height, profile, false);
+                profile = SpillingProfileAt(z, time);
+                if (curved)
+                    profile.alongShore = ArcAttenuation(z, gScene.coastalArc.z);
+                breaker = EvaluateCoastalSpillingProfile(x, height, profile, false);
                 Out.options.xy = float2(breaker.capFoam, breaker.apronFoam);
             } else {
                 breaker = EvaluateCoastalBreaker(xz.x, xz.y, time, height);
@@ -69,8 +90,8 @@ MeshOutput VS_MAIN(VSInput In)
                 const float span = delta * 2.0f;
                 CoastalBreakerSample west, east;
                 if (spilling) {
-                    west = EvaluateCoastalSpillingProfile(xz.x - delta, height, profile, false);
-                    east = EvaluateCoastalSpillingProfile(xz.x + delta, height, profile, false);
+                    west = EvaluateCoastalSpillingProfile(x - delta, height, profile, false);
+                    east = EvaluateCoastalSpillingProfile(x + delta, height, profile, false);
                 } else {
                     west = EvaluateCoastalBreaker(xz.x - delta, xz.y, time, height);
                     east = EvaluateCoastalBreaker(xz.x + delta, xz.y, time, height);

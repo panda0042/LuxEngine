@@ -1,10 +1,12 @@
 lux_engine_module(Scene
-    PUBLIC_DEPENDENCIES LuxModuleCore LuxModuleECS LuxModuleAnimation LuxModulePhysics
-    PRIVATE_DEPENDENCIES LuxModuleRenderer LuxModuleAssets Threads::Threads nlohmann_json::nlohmann_json
+    PUBLIC_DEPENDENCIES LuxModuleCore LuxModuleECS LuxModuleAnimation LuxModulePhysics LuxModuleRenderer
+    PRIVATE_DEPENDENCIES LuxModuleAssets Threads::Threads nlohmann_json::nlohmann_json
     HEADERS
         Private/ScenePhysicsWorld.hpp
+        Private/SceneComponentData.hpp
         Public/LuxEngine/Scene/Entity.hpp
         Public/LuxEngine/Scene/Scene.hpp
+        Public/LuxEngine/Testing/SceneSaveFault.hpp
         Public/LuxEngine/Scene/SceneManager.hpp
         Public/LuxEngine/Scene/PrefabLibrary.hpp
     SOURCES

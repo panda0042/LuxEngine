@@ -26,6 +26,9 @@ std::optional<std::string> PreviewSession::Start(LuxEngine::Scene& authored,
     for (const auto id : authored.GetComponentEntityIds<LuxEngine::AnimationComponent>())
         runtime->GetComponent<LuxEngine::AnimationComponent>(id).currentTime =
             authored.GetComponent<LuxEngine::AnimationComponent>(id).currentTime;
+    std::string animationError;
+    if (!runtime->PrepareAnimationAssets(animationError))
+        LuxEngine::Log::Warn(animationError);
     if (!EnsureScripts(*runtime, assembly))
         return scripts_.GetLastError();
 
@@ -115,6 +118,10 @@ std::uint64_t PreviewSession::LogStartSequence() const noexcept {
     return logStartSequence_;
 }
 
+double PreviewSession::DroppedSeconds() const noexcept {
+    return updates_.DroppedSeconds();
+}
+
 double PreviewSession::LastUpdateMs() const noexcept {
     return lastUpdateMs_;
 }
@@ -139,14 +146,12 @@ PreviewSession::Update PreviewSession::Tick(double step, const LuxEngine::SceneP
     Update result;
     try {
         controls_.Apply(player_, step);
-        streamingElapsed_ += step;
-        if (streamingElapsed_ >= .1) {
-            streamingElapsed_ = 0;
+        if (LuxEngine::AdvanceStreamingTimer(streamingElapsed_, step)) {
             const auto observer =
                 LuxEngine::ResolveSceneStreamingObserver(scene, view, player_.GetId());
             bool changed = false;
-            sceneManager_.UpdateStreaming(scene, {observer.x, observer.y}, result.streamingError,
-                                          &changed);
+            sceneManager_.UpdateStreaming3D(scene, observer, result.streamingError, &changed);
+            result.streamingMs = sceneManager_.GetStreamingStats().applyTimeMs;
             if (changed) {
                 player_ = LuxEngine::FindScenePlayer(scene);
                 if (!EnsureScripts(scene, assembly_))

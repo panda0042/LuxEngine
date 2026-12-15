@@ -7,6 +7,8 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_FAILURE_USERMSG
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -24,13 +26,13 @@
 #include <tuple>
 
 namespace LuxEngine {
-std::unordered_map<std::string, Ref<const RawMeshData>> AssetManager::s_MeshCache;
 size_t AssetManager::s_TextureCacheMemoryBytes = 0;
 size_t AssetManager::s_MeshCacheMemoryBytes = 0;
 size_t AssetManager::s_CacheMemoryBudget = 512ull * 1024ull * 1024ull; // 512 MiB default
 
 namespace {
 std::mutex s_AssetMutex, s_AssetKeyMutex;
+std::array<std::mutex, 64> s_MeshLoadLocks;
 std::unordered_map<std::string, std::string> s_AssetKeys;
 
 struct TextureFileStamp {
@@ -44,7 +46,16 @@ struct CachedTexture {
     Ref<GpuTexture> texture;
     size_t bytes;
     TextureFileStamp stamp;
+    uint64 used;
 };
+
+struct CachedMesh {
+    Ref<const RawMeshData> data;
+    uint64 used;
+};
+
+uint64 cacheClock = 0;
+std::unordered_map<std::string, CachedMesh> s_MeshCache;
 
 std::unordered_multimap<std::string, CachedTexture> s_TextureCache;
 
@@ -72,6 +83,7 @@ std::unordered_map<std::string, uint64> s_MeshVersions, s_TextureVersions;
 std::unordered_map<std::string, uint64> s_MeshRequests, s_TextureRequests;
 std::unordered_map<std::string, std::string> s_MeshErrors, s_TextureErrors;
 uint64 s_AssetSequence = 0, s_AssetEpoch = 0, s_ClearRevision = 0;
+std::atomic<uint64> s_TextureChangeSerial{0};
 void RecordAssetVersion(const std::string& key, uint64 version, bool texture);
 
 uint64 TextureVersion(const std::string& key) {
@@ -89,6 +101,16 @@ constexpr uint64 MaxMeshSizeBytes = 64ull * 1024ull * 1024ull; // 64 MiB
 constexpr size_t MaxMeshVertexElements = 3'000'000;            // 1,000,000 vertices (x,y,z)
 constexpr size_t MaxMeshIndexElements = 3'000'000;             // 1,000,000 triangles
 constexpr size_t MaxFaceVertices = 1024;                       // 1024 vertices max per polygon face
+
+bool IsJpegSignature(std::span<const uint8> bytes) {
+    return bytes.size() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff;
+}
+
+bool FitsDecodedTexture(int width, int height) {
+    return width > 0 && height > 0 && width <= MaxTextureDimension &&
+           height <= MaxTextureDimension &&
+           static_cast<uint64>(width) * static_cast<uint64>(height) * 4 <= MaxDecodedTextureBytes;
+}
 
 std::filesystem::path Path(const std::string& path) {
     return std::filesystem::path(
@@ -148,10 +170,9 @@ bool ReadTextureFile(const std::string& filepath, std::vector<uint8>& data) {
         if (size > MaxTextureFileSizeBytes) {
             // High-quality 8K JPEGs can exceed the ordinary encoded-file allowance.
             // Check the signature before allocating and keep the decoded RGBA8 bounds.
-            unsigned char signature[3] = {};
-            if (!input.read(reinterpret_cast<char*>(signature), sizeof(signature)) ||
-                signature[0] != 0xff || signature[1] != 0xd8 || signature[2] != 0xff ||
-                !input.seekg(0))
+            std::array<uint8, 3> signature{};
+            if (!input.read(reinterpret_cast<char*>(signature.data()), signature.size()) ||
+                !IsJpegSignature(signature) || !input.seekg(0))
                 return false;
         }
         data.resize(static_cast<size_t>(size));
@@ -169,12 +190,66 @@ bool ReadTextureFile(const std::string& filepath, std::vector<uint8>& data) {
     }
 }
 
+struct TextureHeaderInput {
+    std::ifstream* file;
+    std::span<const uint8> bytes;
+    int size;
+    int cursor = 0;
+    int remainingRead = 64 * 1024;
+    bool failed = false;
+};
+
+bool ProbeTextureHeader(TextureHeaderInput input, int& outWidth, int& outHeight) {
+    constexpr stbi_io_callbacks callbacks{
+        [](void* user, char* output, int requested) {
+            auto& reader = *static_cast<TextureHeaderInput*>(user);
+            const auto count =
+                std::min({requested, reader.size - reader.cursor, reader.remainingRead});
+            if (reader.failed || count <= 0)
+                return 0;
+            if (reader.file) {
+                if (!reader.file->read(output, count)) {
+                    reader.failed = true;
+                    return 0;
+                }
+            } else {
+                std::memcpy(output, reader.bytes.data() + reader.cursor,
+                            static_cast<size_t>(count));
+            }
+            reader.cursor += count;
+            reader.remainingRead -= count;
+            return count;
+        },
+        [](void* user, int count) {
+            auto& reader = *static_cast<TextureHeaderInput*>(user);
+            if (reader.failed)
+                return;
+            if (count < -reader.cursor || count > reader.size - reader.cursor ||
+                (reader.file && !reader.file->seekg(count, std::ios::cur))) {
+                reader.failed = true;
+                return;
+            }
+            reader.cursor += count;
+        },
+        [](void* user) -> int {
+            const auto& reader = *static_cast<const TextureHeaderInput*>(user);
+            return reader.failed || reader.cursor == reader.size || reader.remainingRead == 0;
+        }};
+
+    int width = 0, height = 0, channels = 0;
+    if (!stbi_info_from_callbacks(&callbacks, &input, &width, &height, &channels) || input.failed ||
+        !FitsDecodedTexture(width, height))
+        return false;
+    outWidth = width;
+    outHeight = height;
+    return true;
+}
+
 stbi_uc* DecodeTexture(std::span<const uint8> fileData, int& width, int& height,
                        const std::string& filepath = "embedded image") {
     const auto byteCount = fileData.size();
     if (fileData.empty() || byteCount > MaxJpegTextureFileBytes ||
-        (byteCount > MaxTextureFileSizeBytes &&
-         (fileData[0] != 0xff || fileData[1] != 0xd8 || fileData[2] != 0xff))) {
+        (byteCount > MaxTextureFileSizeBytes && !IsJpegSignature(fileData))) {
         Log::Warn("Image data empty or exceeds size limit: " + filepath);
         return nullptr;
     }
@@ -291,20 +366,33 @@ void AssetManager::EvictUnusedUnderBudget(size_t incomingBytes) {
     if (FitsCacheBudget(incomingBytes))
         return;
 
-    auto it = s_TextureCache.begin();
-    while (it != s_TextureCache.end() && !FitsCacheBudget(incomingBytes)) {
-        // Only evict if no outside references exist (use_count == 1)
-        if (it->second.texture.use_count() <= 1) {
-            s_TextureCacheMemoryBytes -= it->second.bytes;
-            it = s_TextureCache.erase(it);
+    using TextureIt = decltype(s_TextureCache)::iterator;
+    using MeshIt = decltype(s_MeshCache)::iterator;
+
+    struct Candidate {
+        uint64 used;
+        TextureIt texture;
+        MeshIt mesh;
+    };
+
+    std::vector<Candidate> candidates;
+    candidates.reserve(s_TextureCache.size() + s_MeshCache.size());
+    for (auto it = s_TextureCache.begin(); it != s_TextureCache.end(); ++it)
+        if (it->second.texture.use_count() <= 1)
+            candidates.push_back({it->second.used, it, s_MeshCache.end()});
+    for (auto it = s_MeshCache.begin(); it != s_MeshCache.end(); ++it)
+        candidates.push_back({it->second.used, s_TextureCache.end(), it});
+    std::ranges::sort(candidates, {}, &Candidate::used);
+    for (const auto& item : candidates) {
+        if (FitsCacheBudget(incomingBytes))
+            break;
+        if (item.texture != s_TextureCache.end()) {
+            s_TextureCacheMemoryBytes -= item.texture->second.bytes;
+            s_TextureCache.erase(item.texture);
         } else {
-            ++it;
+            s_MeshCacheMemoryBytes -= MeshBytes(*item.mesh->second.data);
+            s_MeshCache.erase(item.mesh);
         }
-    }
-    while (!s_MeshCache.empty() && !FitsCacheBudget(incomingBytes)) {
-        const auto mesh = s_MeshCache.begin();
-        s_MeshCacheMemoryBytes -= MeshBytes(*mesh->second);
-        s_MeshCache.erase(mesh);
     }
 }
 
@@ -338,8 +426,10 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
             RecordAssetVersion(key, ++s_AssetSequence, true);
         } else {
             for (auto it = begin; it != end; ++it)
-                if (it->second.texture->BelongsTo(*device))
+                if (it->second.texture->BelongsTo(*device)) {
+                    it->second.used = ++cacheClock;
                     return it->second.texture;
+                }
         }
         if (!stamp) {
             s_TextureDecodeFailures.erase(key);
@@ -385,8 +475,10 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
         const auto [begin, end] = s_TextureCache.equal_range(key);
         for (auto it = begin; it != end;) {
             const auto& cached = it->second.texture;
-            if (cached->BelongsTo(*device))
+            if (cached->BelongsTo(*device)) {
+                it->second.used = ++cacheClock;
                 return cached;
+            }
             if (!cached->IsValid()) {
                 s_TextureCacheMemoryBytes -= it->second.bytes;
                 it = s_TextureCache.erase(it);
@@ -399,7 +491,7 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
         EvictUnusedUnderBudget(textureBytes);
         if (!FitsCacheBudget(textureBytes))
             return texture;
-        s_TextureCache.emplace(key, CachedTexture{texture, textureBytes, *stamp});
+        s_TextureCache.emplace(key, CachedTexture{texture, textureBytes, *stamp, ++cacheClock});
         s_TextureCacheMemoryBytes += textureBytes;
     }
     return texture;
@@ -416,14 +508,45 @@ bool AssetManager::ValidateTextureFile(const std::string& filepath, int* outWidt
     int width = 0, height = 0, channels = 0;
     if (!stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height,
                                &channels) ||
-        width <= 0 || height <= 0 || width > MaxTextureDimension || height > MaxTextureDimension ||
-        static_cast<uint64>(width) * static_cast<uint64>(height) * 4 > MaxDecodedTextureBytes)
+        !FitsDecodedTexture(width, height))
         return false;
     if (outWidth)
         *outWidth = width;
     if (outHeight)
         *outHeight = height;
     return true;
+}
+
+bool AssetManager::ProbeTextureDimensions(const std::string& filepath, int& outWidth,
+                                          int& outHeight) {
+    outWidth = outHeight = 0;
+    if (filepath.empty() || filepath.find('\0') != std::string::npos)
+        return false;
+    try {
+        std::ifstream input(Path(filepath), std::ios::binary | std::ios::ate);
+        const std::streamoff size = input.tellg();
+        if (size <= 0 || static_cast<uint64>(size) > MaxJpegTextureFileBytes || !input.seekg(0))
+            return false;
+        if (static_cast<uint64>(size) > MaxTextureFileSizeBytes) {
+            std::array<uint8, 3> signature{};
+            if (!input.read(reinterpret_cast<char*>(signature.data()), signature.size()) ||
+                !IsJpegSignature(signature) || !input.seekg(0))
+                return false;
+        }
+        return ProbeTextureHeader({&input, {}, static_cast<int>(size)}, outWidth, outHeight);
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+bool AssetManager::ProbeTextureDimensions(std::span<const uint8> encoded, int& outWidth,
+                                          int& outHeight) {
+    outWidth = outHeight = 0;
+    const auto size = encoded.size();
+    if (size == 0 || size > MaxJpegTextureFileBytes ||
+        (size > MaxTextureFileSizeBytes && !IsJpegSignature(encoded)))
+        return false;
+    return ProbeTextureHeader({nullptr, encoded, static_cast<int>(size)}, outWidth, outHeight);
 }
 
 bool AssetManager::DecodeTextureCpu(const std::string& filepath, int& outWidth, int& outHeight,
@@ -682,6 +805,8 @@ void RecordAssetVersion(const std::string& key, uint64 version, bool texture) {
     if (versions.size() >= 4096 && !versions.contains(key))
         versions.erase(versions.begin());
     versions[key] = version;
+    if (texture)
+        s_TextureChangeSerial.fetch_add(1, std::memory_order_release);
 }
 } // namespace
 
@@ -702,14 +827,29 @@ bool AssetManager::ValidateMeshFile(const std::string& filepath, bool* hasTexCoo
     }
 }
 
-bool AssetManager::LoadMesh(const std::string& filepath, RawMeshData& outMesh, bool reload) {
+Ref<const RawMeshData> AssetManager::LoadMeshShared(const std::string& filepath, bool reload) {
+    Ref<const RawMeshData> result;
     std::string error;
-    return LoadMeshImpl(filepath, outMesh, reload, error);
+    LoadMeshImpl(filepath, result, reload, error);
+    return result;
 }
 
-bool AssetManager::LoadMeshImpl(const std::string& filepath, RawMeshData& outMesh, bool reload,
-                                std::string& error, bool requireTexCoords) {
+bool AssetManager::LoadMesh(const std::string& filepath, RawMeshData& outMesh, bool reload) {
     outMesh = {};
+    auto mesh = LoadMeshShared(filepath, reload);
+    if (!mesh)
+        return false;
+    try {
+        outMesh = RawMeshData(*mesh);
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
+
+bool AssetManager::LoadMeshImpl(const std::string& filepath, Ref<const RawMeshData>& outMesh,
+                                bool reload, std::string& error, bool requireTexCoords) {
+    outMesh.reset();
     error.clear();
     if (filepath.empty() || filepath.find('\0') != std::string::npos) {
         error = "메시 경로가 올바르지 않습니다.";
@@ -721,13 +861,15 @@ bool AssetManager::LoadMeshImpl(const std::string& filepath, RawMeshData& outMes
             s_AssetKeys.erase(filepath);
         }
         const auto key = Key(filepath);
+        const auto stripe = std::hash<std::string>{}(key) % s_MeshLoadLocks.size();
+        std::lock_guard loadLock(s_MeshLoadLocks[stripe]);
         uint64 epoch, ticket;
         {
             std::lock_guard lock(s_AssetMutex);
             if (!reload)
                 if (const auto found = s_MeshCache.find(key); found != s_MeshCache.end()) {
-                    auto copy = *found->second;
-                    outMesh = std::move(copy);
+                    found->second.used = ++cacheClock;
+                    outMesh = found->second.data;
                     return true;
                 }
             epoch = s_AssetEpoch;
@@ -757,7 +899,6 @@ bool AssetManager::LoadMeshImpl(const std::string& filepath, RawMeshData& outMes
             return false;
         }
         auto next = CreateRef<RawMeshData>(std::move(mesh));
-        auto result = *next;
         const auto bytes = MeshBytes(*next);
         {
             std::lock_guard lock(s_AssetMutex);
@@ -768,11 +909,11 @@ bool AssetManager::LoadMeshImpl(const std::string& filepath, RawMeshData& outMes
                 return false;
             }
             const auto old = s_MeshCache.find(key);
-            const auto oldBytes = old == s_MeshCache.end() ? 0 : MeshBytes(*old->second);
+            const auto oldBytes = old == s_MeshCache.end() ? 0 : MeshBytes(*old->second.data);
             const auto [version, inserted] = s_MeshVersions.try_emplace(key, 0);
             try {
                 if (bytes <= s_CacheMemoryBudget) {
-                    s_MeshCache.insert_or_assign(key, next);
+                    s_MeshCache.insert_or_assign(key, CachedMesh{next, ++cacheClock});
                     s_MeshCacheMemoryBytes = s_MeshCacheMemoryBytes - oldBytes + bytes;
                 } else if (old != s_MeshCache.end()) {
                     s_MeshCache.erase(old);
@@ -783,7 +924,7 @@ bool AssetManager::LoadMeshImpl(const std::string& filepath, RawMeshData& outMes
                     s_MeshVersions.erase(version);
                 throw;
             }
-            next->revision = result.revision = ticket;
+            next->revision = ticket;
             version->second = next->revision;
             if (s_MeshVersions.size() > 4096) {
                 auto oldest = std::min_element(
@@ -794,7 +935,7 @@ bool AssetManager::LoadMeshImpl(const std::string& filepath, RawMeshData& outMes
             EvictUnusedUnderBudget(0);
             s_MeshErrors.erase(key);
         }
-        outMesh = std::move(result);
+        outMesh = std::move(next);
         return true;
     } catch (const std::bad_alloc&) {
         error = "메시를 갱신할 CPU 메모리가 부족합니다.";
@@ -807,7 +948,7 @@ bool AssetManager::LoadMeshImpl(const std::string& filepath, RawMeshData& outMes
 
 bool AssetManager::ReloadMesh(const std::string& filepath, std::string& error,
                               bool requireTexCoords) {
-    RawMeshData mesh;
+    Ref<const RawMeshData> mesh;
     return LoadMeshImpl(filepath, mesh, true, error, requireTexCoords);
 }
 
@@ -862,6 +1003,7 @@ bool AssetManager::ReloadTexture(const std::string& filepath, std::string& error
         if (!stable) {
             error = "텍스처 파일을 읽을 수 없거나 내용이 올바르지 않습니다: " + filepath;
             RecordAssetError(key, error, true);
+            s_TextureChangeSerial.fetch_add(1, std::memory_order_release);
             return false;
         }
         RecordAssetVersion(key, ticket, true);
@@ -883,7 +1025,7 @@ uint64 AssetManager::GetMeshRevision(const std::string& filepath) {
         if (found != s_MeshVersions.end())
             return found->second;
         const auto cached = s_MeshCache.find(key);
-        return cached == s_MeshCache.end() ? s_ClearRevision : cached->second->revision;
+        return cached == s_MeshCache.end() ? s_ClearRevision : cached->second.data->revision;
     } catch (...) {
         return 0;
     }
@@ -896,6 +1038,22 @@ uint64 AssetManager::GetTextureRevision(const std::string& filepath) {
         return TextureVersion(key);
     } catch (...) {
         return 0;
+    }
+}
+
+uint64 AssetManager::GetTextureChangeSerial() noexcept {
+    return s_TextureChangeSerial.load(std::memory_order_acquire);
+}
+
+TextureAssetState AssetManager::GetTextureState(const std::string& filepath) {
+    try {
+        const auto key = Key(filepath);
+        std::lock_guard lock(s_AssetMutex);
+        const auto found = s_TextureErrors.find(key);
+        return {TextureVersion(key),
+                found == s_TextureErrors.end() ? std::string{} : found->second};
+    } catch (...) {
+        return {0, "자산 경로가 올바르지 않습니다."};
     }
 }
 
@@ -918,16 +1076,17 @@ bool AssetManager::GetMeshBounds(const std::string& filepath, Vec3& minimum, Vec
     {
         std::lock_guard lock(s_AssetMutex);
         if (const auto found = s_MeshCache.find(key); found != s_MeshCache.end()) {
-            minimum = found->second->boundsMin;
-            maximum = found->second->boundsMax;
+            found->second.used = ++cacheClock;
+            minimum = found->second.data->boundsMin;
+            maximum = found->second.data->boundsMax;
             return true;
         }
     }
-    RawMeshData mesh;
-    if (!LoadMesh(filepath, mesh))
+    auto mesh = LoadMeshShared(filepath);
+    if (!mesh)
         return false;
-    minimum = mesh.boundsMin;
-    maximum = mesh.boundsMax;
+    minimum = mesh->boundsMin;
+    maximum = mesh->boundsMax;
     return true;
 }
 
@@ -950,6 +1109,7 @@ void AssetManager::Clear() {
     s_MeshCache.clear();
     s_TextureCacheMemoryBytes = 0;
     s_MeshCacheMemoryBytes = 0;
+    s_TextureChangeSerial.fetch_add(1, std::memory_order_release);
 }
 
 size_t AssetManager::GetCachedTextureCount() {

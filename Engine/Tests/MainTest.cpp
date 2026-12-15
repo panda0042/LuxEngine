@@ -3,6 +3,7 @@
 #include <LuxEngine/Physics/PhysicsWorld.hpp>
 #include <LuxEngine/Platform/Branding.hpp>
 #include <LuxEngine/Testing/GpuFault.hpp>
+#include <LuxEngine/Testing/SceneSaveFault.hpp>
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
@@ -234,6 +235,32 @@ struct Files {
 using namespace LuxEngine;
 
 void Core() {
+    {
+        Renderer2D::Context context;
+        OrthographicCamera camera(-1, 1, -1, 1);
+        context.BeginScene(camera);
+        for (int index = 0; index < 1001; ++index)
+            context.DrawQuad(Vec2{}, {1, 1}, {1, 1, 1, 1});
+        context.EndScene();
+        const auto stats = context.GetStats();
+        Check(stats.quadCount == 1001 && stats.skippedBatches == 2 && !stats.drawCalls &&
+                  !stats.failedBatches,
+              "2D staging splits at 6000 vertices and tracks skipped batches");
+        context.BeginScene(camera);
+        context.DrawQuad(Vec2{}, {1, 1}, {1, 1, 1, 1});
+        context.EndScene();
+        Check(context.GetStats().quadCount == 1 && context.GetStats().skippedBatches == 1,
+              "next scene resets shared vertices and batch counters");
+    }
+    std::vector<PointLight> candidates(19);
+    for (size_t i = 0; i < candidates.size(); ++i)
+        candidates[i].position.x = double(100 - i);
+    candidates[0].intensity = std::numeric_limits<float>::quiet_NaN();
+    candidates[1].radius = 0;
+    const auto lights = Renderer3D::SelectPointLights(candidates, {});
+    Check(lights.size() == 16 && lights.front().position.x == 82 &&
+              lights.back().position.x == 97 && candidates.back().position.x == 82,
+          "contribution ordering rejects invalid lights and keeps its input untouched");
     const CameraComponent legacyCamera{true, true, 60.0f, 10.0f};
     Check(Near(legacyCamera.nearClip, .1f) && Near(legacyCamera.farClip, 1000000.0),
           "public CameraComponent preserves four-field aggregate initialization and clip defaults");
@@ -930,6 +957,16 @@ void Scenes() {
             invalidEnt.AddComponent<Custom>();
             const std::string beforeAttempt = bytes(newScenePath);
             Check(!scene.Serialize(newScenePath), "unsupported component save fails");
+            Check(Scene::GetLastSaveError().find("Custom") != std::string::npos,
+                  "save diagnostic identifies the unsupported component");
+            const auto originalError = Scene::GetLastSaveError();
+            std::thread other([] {
+                Scene another;
+                another.Serialize("");
+            });
+            other.join();
+            Check(Scene::GetLastSaveError() == originalError,
+                  "save errors are local to the caller");
             const std::string afterAttempt = bytes(newScenePath);
             Check(beforeAttempt == afterAttempt,
                   "original scene file preserved 100% on failed save");
@@ -1008,14 +1045,14 @@ void Scenes() {
             auto dirtyEnt = scene.CreateEntity("uncommitted_dirty_entity");
             dirtyEnt.GetComponent<TransformComponent>().position = {99.0f, 88.0f, 77.0f};
 
-            Scene::InjectSaveFault(Scene::SaveFault::TempWriteFailure);
+            LuxEngine::Testing::InjectSaveFault(LuxEngine::Testing::SaveFault::TempWriteFailure);
             Check(!scene.Serialize(faultPath), "TempWriteFailure fault rejected");
             Check(Scene::GetLastSaveError().find("Win32 error 5") != std::string::npos,
                   "TempWriteFailure reports error code");
             Check(Sha256Hex(bytes(faultPath)) == baselineSha,
                   "original SHA256 preserved on TempWriteFailure");
 
-            Scene::InjectSaveFault(Scene::SaveFault::DiskFull);
+            LuxEngine::Testing::InjectSaveFault(LuxEngine::Testing::SaveFault::DiskFull);
             Check(!scene.Serialize(faultPath), "DiskFull fault rejected");
             Check(Scene::GetLastSaveError().find("disk full") != std::string::npos,
                   "DiskFull reports the write failure");
@@ -1026,7 +1063,7 @@ void Scenes() {
             Check(Sha256Hex(bytes(faultPath)) == baselineSha,
                   "original SHA256 preserved on DiskFull");
 
-            Scene::InjectSaveFault(Scene::SaveFault::ReplaceAccessDenied);
+            LuxEngine::Testing::InjectSaveFault(LuxEngine::Testing::SaveFault::ReplaceAccessDenied);
             Check(!scene.Serialize(faultPath), "ReplaceAccessDenied fault rejected");
 #ifdef _WIN32
             Check(Scene::GetLastSaveError().find("Win32 error 5") != std::string::npos,
@@ -1040,7 +1077,8 @@ void Scenes() {
 
 #ifdef _WIN32
             // Backup staging and its failure modes belong to the ReplaceFileW implementation.
-            Scene::InjectSaveFault(Scene::SaveFault::ReplaceFailedAfterBackup);
+            LuxEngine::Testing::InjectSaveFault(
+                LuxEngine::Testing::SaveFault::ReplaceFailedAfterBackup);
             Check(!scene.Serialize(faultPath), "ReplaceFailedAfterBackup fault rejected");
             Check(Scene::GetLastSaveError().find("1177") != std::string::npos &&
                       Scene::GetLastSaveError().find("restored from backup") != std::string::npos,
@@ -1050,7 +1088,7 @@ void Scenes() {
 #endif
 
             scene.DestroyEntity(dirtyEnt);
-            Scene::ClearSaveFaults();
+            LuxEngine::Testing::ClearSaveFaults();
         }
 
         // 9. Verify zero leftover .saving- or .lux-bak- files after all recoverable operations
@@ -1075,7 +1113,8 @@ void Scenes() {
             const std::string originalSha = Sha256Hex(bytes(unrecoverablePath));
 
             auto dirtyEnt = scene.CreateEntity("dirty_uncommitted");
-            Scene::InjectSaveFault(Scene::SaveFault::BackupRestoreFailure);
+            LuxEngine::Testing::InjectSaveFault(
+                LuxEngine::Testing::SaveFault::BackupRestoreFailure);
             Check(!scene.Serialize(unrecoverablePath), "BackupRestoreFailure returns false");
             const std::string errLog = Scene::GetLastSaveError();
             Check(errLog.find("1177") != std::string::npos &&
@@ -1101,7 +1140,7 @@ void Scenes() {
             std::error_code removeEc;
             std::filesystem::remove(foundBackup, removeEc);
             scene.DestroyEntity(dirtyEnt);
-            Scene::ClearSaveFaults();
+            LuxEngine::Testing::ClearSaveFaults();
         }
 
 #endif
@@ -1262,6 +1301,9 @@ void Assets() {
     files.Text("reload.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
     RawMeshData original, updated;
     Check(AssetManager::LoadMesh(files.Path("reload.obj"), original), "mesh reload fixture loads");
+    const auto shared = AssetManager::LoadMeshShared(files.Path("reload.obj"));
+    Check(shared && shared == AssetManager::LoadMeshShared(files.Path("reload.obj")),
+          "cached mesh reads share an immutable snapshot");
     const auto stamp = std::filesystem::last_write_time(files.Path("reload.obj"));
     files.Text("reload.obj", "v 0 0 0\nv 2 0 0\nv 0 1 0\nf 1 2 3\n");
     std::filesystem::last_write_time(files.Path("reload.obj"), stamp);
@@ -1270,6 +1312,9 @@ void Assets() {
               AssetManager::LoadMesh(files.Path("reload.obj"), updated) &&
               updated.revision > original.revision && Near(updated.boundsMax.x, 2),
           "explicit mesh reload detects edits even when file size and timestamp are unchanged");
+    Check(shared->revision == original.revision && shared->boundsMax.x == 1 &&
+              shared != AssetManager::LoadMeshShared(files.Path("reload.obj")),
+          "a reload does not mutate existing mesh handles");
     const auto acceptedRevision = updated.revision;
     files.Text("reload.obj", "invalid OBJ");
     Check(!AssetManager::ReloadMesh(files.Path("reload.obj"), reloadError) &&
@@ -1308,6 +1353,16 @@ void Assets() {
     AssetManager::SetCacheMemoryBudget(1);
     Check(AssetManager::GetCachedMeshCount() == 0 && AssetManager::GetMeshCacheMemoryBytes() == 0,
           "CPU mesh caches obey an explicitly reduced budget");
+    AssetManager::SetCacheMemoryBudget(previousBudget);
+    const auto hot = AssetManager::LoadMeshShared(files.Path("concurrent.obj"));
+    files.Text("cold.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    const auto cold = AssetManager::LoadMeshShared(files.Path("cold.obj"));
+    Check(hot && cold && AssetManager::LoadMeshShared(files.Path("concurrent.obj")) == hot,
+          "mesh access marks the cached entry as recently used");
+    AssetManager::SetCacheMemoryBudget(AssetManager::GetMeshCacheMemoryBytes() / 2);
+    Check(AssetManager::GetCachedMeshCount() == 1 &&
+              AssetManager::LoadMeshShared(files.Path("concurrent.obj")) == hot,
+          "shrinking the mesh cache keeps the most recent entry");
     AssetManager::SetCacheMemoryBudget(previousBudget);
     files.Text("bad.obj", "v 0 0 0\nf 0 1 2\n");
     Check(!AssetManager::LoadMesh(files.Path("bad.obj"), mesh) && mesh.vertices.empty(),
@@ -1383,6 +1438,8 @@ void Audio() {
     Check(!AudioEngine::PlayMusic(files.Path("tone.wav")), "uninitialized audio fails");
     Check(AudioEngine::Init() && AudioEngine::Init(), "audio initialization idempotent");
     Check(!AudioEngine::PlayMusic(files.Path("missing.wav")), "missing audio fails");
+    Check(AudioEngine::TryPlaySound(files.Path("missing.wav")) == SoundResult::ClipLoadFailed,
+          "clip failure is distinguishable from a full voice pool");
     Check(!AudioEngine::IsMusicPlaying(), "missing audio never plays");
     AudioEngine::SetMasterVolume(2);
     Check(Near(AudioEngine::GetMasterVolume(), 1), "volume clamp");
@@ -1426,12 +1483,15 @@ void Audio() {
           "NaN sound volume rejected");
 
     // 2. Concurrent sound playback limit (strictly enforced up to 64)
+    const auto prepared = AudioEngine::PrepareClip(files.Path("tone.wav"));
+    Check(prepared != nullptr, "clip preparation");
     size_t playingCount = 0;
     for (int i = 0; i < 64; ++i) {
-        if (AudioEngine::PlaySound(files.Path("tone.wav"), 0.001f))
+        if (AudioEngine::PlayClip(prepared, 0.001f) == SoundResult::Played)
             ++playingCount;
     }
     Check(playingCount == 64, "all 64 concurrent sounds play successfully");
+    Check(AudioEngine::PlayClip(prepared) == SoundResult::VoiceLimit, "voice limit diagnosed");
     Check(!AudioEngine::PlaySound(files.Path("tone.wav"), 0.001f),
           "65th concurrent sound rejected when at MaxConcurrentSounds limit");
 
@@ -2392,6 +2452,10 @@ void Lifecycle() {
         app.failInit = true;
         Throws([&] { app.Initialize(); }, "init failure propagated");
         Check(app.shutdowns == 1, "partial initialization cleaned up");
+        app.failInit = false;
+        Check(app.Initialize(), "initialization succeeds after failure");
+        app.Shutdown();
+        Check(app.shutdowns == 2, "retry owns one shutdown");
     }
     {
         Probe app;
@@ -3067,7 +3131,9 @@ void Gpu() {
         Renderer2D::DrawSprite({-1, 0}, {1, 1}, texture.get());
         Renderer2D::DrawQuad(Vec2(0, 0), {1, 1}, {0, 1, 0, 1});
         Renderer2D::EndScene();
-        Check(Renderer2D::GetStats().drawCalls == 2 && Renderer2D::GetStats().quadCount == 2,
+        const auto stats2D = Renderer2D::GetStats();
+        Check(stats2D.drawCalls == 2 && stats2D.quadCount == 2 && !stats2D.skippedBatches &&
+                  !stats2D.failedBatches,
               "real 2D draw calls");
         Renderer3D::BeginScene(perspective, {});
         Renderer3D::DrawCube({1, 0, 0}, {1, 1, 1}, {});
@@ -3961,6 +4027,23 @@ void Security() {
         Check(AssetManager::ValidateTextureFile(files.Path("valid_1x1.png"), &w, &h),
               "valid PNG validates on CPU");
         Check(w == 1 && h == 1, "valid PNG dimensions extracted accurately");
+        Check(AssetManager::ProbeTextureDimensions(files.Path("valid_1x1.png"), w, h) && w == 1 &&
+                  h == 1 && AssetManager::ProbeTextureDimensions(std::span(validPng), w, h) &&
+                  w == 1 && h == 1,
+              "dimension probes read both PNG file and embedded headers");
+        constexpr size_t pngHeaderBytes = 33;
+        constexpr size_t metadataBytes = 128 * 1024;
+        const uint8 metadataHeader[] = {0, 2, 0, 0, 't', 'E', 'X', 't'};
+        std::vector<uint8> decoratedPng(validPng, validPng + pngHeaderBytes);
+        decoratedPng.insert(decoratedPng.end(), std::begin(metadataHeader),
+                            std::end(metadataHeader));
+        decoratedPng.resize(decoratedPng.size() + metadataBytes + 4);
+        decoratedPng.insert(decoratedPng.end(), validPng + pngHeaderBytes, std::end(validPng));
+        files.Binary("metadata.png", decoratedPng.data(), decoratedPng.size());
+        Check(AssetManager::ProbeTextureDimensions(files.Path("metadata.png"), w, h) && w == 1 &&
+                  h == 1 && AssetManager::ProbeTextureDimensions(decoratedPng, w, h) && w == 1 &&
+                  h == 1,
+              "dimension probes skip metadata larger than their read budget");
 
         std::vector<uint8> decodedPixels;
         Check(AssetManager::DecodeTextureCpu(files.Path("valid_1x1.png"), w, h, decodedPixels),
@@ -4012,6 +4095,14 @@ void Security() {
 
         Check(!AssetManager::ValidateTextureFile(files.Path("width_bomb.bmp")),
               "width 16,384 texture bomb rejected in header check");
+        int width = 1, height = 1;
+        Check(!AssetManager::ProbeTextureDimensions(files.Path("width_bomb.bmp"), width, height) &&
+                  width == 0 && height == 0,
+              "dimension probe rejects an oversized file header and clears output");
+        width = height = 1;
+        Check(!AssetManager::ProbeTextureDimensions(widthBombBmp, width, height) && width == 0 &&
+                  height == 0,
+              "dimension probe rejects an oversized embedded header and clears output");
     }
 
     // 4.8. Height 16,384 decompression bomb header

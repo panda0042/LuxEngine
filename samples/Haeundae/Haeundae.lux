@@ -1,0 +1,447 @@
+{
+  "format": "LuxEngine.Scene",
+  "version": 1,
+  "settings": {
+    "clear_color": [
+      0.11999999731779099,
+      0.14000000059604645,
+      0.1599999964237213,
+      1.0
+    ],
+    "exposure": 1.0399999618530273,
+    "render_layer": "lux.haeundae",
+    "gravity2d": [
+      0.0,
+      -9.8100004196167
+    ],
+    "gravity3d": [
+      0.0,
+      -9.8100004196167,
+      0.0
+    ],
+    "override_gravity": false,
+    "fixed_step": 0.01666666753590107,
+    "physics_substeps": 1,
+    "render3d": {
+      "mode": 1,
+      "sun_direction": [
+        -0.6211095348558655,
+        -0.741460771556737,
+        -0.25388751437126394
+      ],
+      "sun_color": [
+        1.0,
+        0.962,
+        0.873
+      ],
+      "sun_intensity": 3.740000009536743,
+      "environment_color": [
+        0.23,
+        0.34,
+        0.48
+      ],
+      "environment_intensity": 1.190000057220459,
+      "environment_rotation": -12.0,
+      "environment": "../Assets\\HaeundaeSky\\kloofendal_48d_partly_cloudy_puresky_4k.hdr",
+      "image_based_lighting": true,
+      "skybox": true,
+      "tone_mapping": true,
+      "temporal_antialiasing": true,
+      "dlss": true,
+      "dlss_quality": true,
+      "gtao_radius": 1.2200000286102295,
+      "contact_shadow_distance": 1.2599999904632568,
+      "shadow_light_angular_radius": 0.006500000134110451,
+      "bloom_intensity": 0.0729999989271164,
+      "bloom_threshold": 1.399999976158142,
+      "physical_bloom": true,
+      "local_exposure": 0.11500000208616257,
+      "color_grade": {
+        "temperature_kelvin": 6500.0,
+        "tint": 0.0,
+        "saturation": 1.1399999856948853,
+        "vibrance": 0.0,
+        "contrast": 1.065000057220459,
+        "lift": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gamma": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "gain": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shadows": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "midtones": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "highlights": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "bloom_firefly_suppression": 0.25999999046325684,
+      "texture_lod_bias": -0.25,
+      "vignette": 0.08299999684095383,
+      "shadows": true,
+      "shadow_resolution": 4096,
+      "shadow_range": 370.0,
+      "shadow_depth_bias": 0.0005000000237487257,
+      "shadow_normal_bias": 0.017999999225139618,
+      "ray_tracing": {
+        "shadows": true,
+        "reflections": true,
+        "refractions": true,
+        "indirect_diffuse": true,
+        "max_bounces": 1,
+        "max_distance": 1800.0,
+        "indirect_strength": 0.20999999344348907,
+        "restir_direct": false,
+        "restir_indirect": false,
+        "water_reflections": true,
+        "temporal_restir": true,
+        "denoiser": true,
+        "inherit_water_reflections": false
+      },
+      "volumetric_fog": {
+        "color": [
+          0.61,
+          0.76,
+          0.88
+        ],
+        "density": 0.00031999999191612005,
+        "max_distance": 4100.0,
+        "height_falloff": 0.006500000134110451,
+        "base_height": 0.0,
+        "anisotropy": 0.18000000715255737,
+        "ray_traced_shadows": false,
+        "density_variation": 0.14000000059604645,
+        "multiple_scattering": 0.14499999582767487,
+        "history_weight": 0.699999988079071,
+        "volumes": []
+      },
+      "cascaded_shadows": true,
+      "gpu_frustum_culling": true,
+      "virtual_shadows": true,
+      "water_reflection": {
+        "environment": "../Assets\\HaeundaeSky\\kloofendal_48d_partly_cloudy_puresky_4k.hdr",
+        "rotation": -12.0,
+        "intensity": 1.1399999856948853,
+        "face_size": 512,
+        "temporal_antialiasing": true
+      }
+    }
+  },
+  "entities": [
+    {
+      "id": 1,
+      "components": {
+        "tag": {
+          "name": "1 · 미포와 엘시티"
+        },
+        "transform": {
+          "position": [
+            7.362799601862818,
+            3.291444594045556,
+            268.0
+          ],
+          "rotation": [
+            0.08701629784173294,
+            -0.025883622735966103,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": true,
+          "perspective": true,
+          "fov": 53.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.5058,
+          "far_clip": 11000.0
+        }
+      }
+    },
+    {
+      "id": 2,
+      "components": {
+        "tag": {
+          "name": "2 · 해운대 상공"
+        },
+        "transform": {
+          "position": [
+            919.0,
+            383.0,
+            629.0
+          ],
+          "rotation": [
+            -0.25708656604976315,
+            0.9626935788103048,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": false,
+          "perspective": true,
+          "fov": 55.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.55,
+          "far_clip": 11000.0
+        }
+      }
+    },
+    {
+      "id": 3,
+      "components": {
+        "tag": {
+          "name": "3 · 동백섬"
+        },
+        "transform": {
+          "position": [
+            -1.5894268422926308,
+            2.5048382212750377,
+            -126.0
+          ],
+          "rotation": [
+            0.029470918377112472,
+            -3.0671971869512116,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": false,
+          "perspective": true,
+          "fov": 47.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.378,
+          "far_clip": 11000.0
+        }
+      }
+    },
+    {
+      "id": 4,
+      "components": {
+        "tag": {
+          "name": "4 · 파도"
+        },
+        "transform": {
+          "position": [
+            0.52,
+            1.085,
+            5.2
+          ],
+          "rotation": [
+            -0.07358414466791548,
+            -2.616314334124478,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": false,
+          "perspective": true,
+          "fov": 52.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.19529999999999997,
+          "far_clip": 11000.0
+        }
+      }
+    },
+    {
+      "id": 5,
+      "components": {
+        "tag": {
+          "name": "5 · 모래와 조개"
+        },
+        "transform": {
+          "position": [
+            -5.74246111707994,
+            1.066372666357087,
+            123.012
+          ],
+          "rotation": [
+            -0.7297100878388466,
+            -0.7323605575115301,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": false,
+          "perspective": true,
+          "fov": 42.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.006299999999999985,
+          "far_clip": 11000.0
+        }
+      }
+    },
+    {
+      "id": 6,
+      "components": {
+        "tag": {
+          "name": "6 · 마린시티"
+        },
+        "transform": {
+          "position": [
+            357.0,
+            42.0,
+            -635.0
+          ],
+          "rotation": [
+            -0.002590940587560518,
+            2.9480080509002167,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": false,
+          "perspective": true,
+          "fov": 36.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.55,
+          "far_clip": 11000.0
+        }
+      }
+    },
+    {
+      "id": 7,
+      "components": {
+        "tag": {
+          "name": "7 · 파라솔"
+        },
+        "transform": {
+          "position": [
+            -34.99163403346387,
+            4.808410005091093,
+            7.0
+          ],
+          "rotation": [
+            -0.08487056126659558,
+            -1.1736913454594051,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": false,
+          "perspective": true,
+          "fov": 56.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.297,
+          "far_clip": 11000.0
+        }
+      }
+    },
+    {
+      "id": 8,
+      "components": {
+        "tag": {
+          "name": "8 · 외해"
+        },
+        "transform": {
+          "position": [
+            165.0,
+            8.5,
+            341.0
+          ],
+          "rotation": [
+            0.10091368986411511,
+            0.24465763585057296,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": false,
+          "perspective": true,
+          "fov": 50.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.55,
+          "far_clip": 11000.0
+        }
+      }
+    },
+    {
+      "id": 9,
+      "components": {
+        "tag": {
+          "name": "9 · 젖은 모래"
+        },
+        "transform": {
+          "position": [
+            -2.367302329974353,
+            0.6862542722940487,
+            -80.0
+          ],
+          "rotation": [
+            -0.07804553914939748,
+            -2.2744963182651454,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": false,
+          "perspective": true,
+          "fov": 47.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.0684,
+          "far_clip": 11000.0
+        }
+      }
+    }
+  ]
+}

@@ -44,6 +44,21 @@ public sealed class PhysicsProbe : EntityScript {
             !Body.AddImpulse3D(new(4, 0, 0)) || !Body.TryGetVelocity3D(out var velocity) ||
             Math.Abs(velocity.X - 3) > .001 || !Entity.SetCharacterMotion3D(new(2, 0, 0), 5))
             throw new InvalidOperationException("The scene physics bridge returned unexpected data.");
+        Span<uint> ids = stackalloc uint[4];
+        ids.Fill(123);
+        if (Entity.OverlapSphere3D(origin, -1, ids) != -1 || ids[0] != 123 ||
+            Entity.OverlapSphere3D(origin, 5, ids[..1], true) < 2 || ids[0] != 123 ||
+            Entity.OverlapSphere3D(origin, 5, ids, true) < 2 || ids[0] != Floor.Id ||
+            ids[1] != Sensor.Id || Entity.OverlapBox3D(new(0, 2, 0), new(1, 1, 1), ids) != 0 ||
+            Entity.OverlapCapsule3D(new(0, 2, 0), .25, .25, ids, includeTriggers: true) != 1 ||
+            ids[0] != Sensor.Id ||
+            !Floor.Raycast3D(new(0, .9, 2), new(0, 0, -1), 4, out var actorHit) ||
+            actorHit.EntityId != Entity.Id ||
+            Floor.Raycast3D(new(0, .9, 2), new(0, 0, -1), 4, out _, PhysicsQueryTargets.Bodies) ||
+            Floor.OverlapSphere3D(state.Position, .2, ids,
+                                  targets: PhysicsQueryTargets.Characters) != 1 ||
+            ids[0] != Entity.Id)
+            throw new InvalidOperationException("Character or shape queries failed.");
     }
 }
 
@@ -123,6 +138,7 @@ public sealed class AnimationDriver : EntityScript {
 }
 
 public sealed class LiveFields : EntityScript {
+    [FormerlySerializedAs("OldAmount")]
     public float Amount = 2;
     public float Other = 4;
     private int updates;
@@ -164,9 +180,19 @@ public sealed class AnimatorPlayProbe : EntityScript {
     }
 }
 
+public sealed class NearLimit : EntityScript {
+    public string A = new string('a', 16000);
+    public string B = new string('b', 16000);
+    public string C = new string('c', 16000);
+    public string D = new string('d', 16000);
+    public string Tail = "";
+}
+
 public sealed class AnimationQueueProbe : EntityScript {
     protected override void OnAnimationEvent(string name, string payload) {
         Transform value = Entity.Transform;
+        if (name == "stop")
+            throw new InvalidOperationException("Event delivery interrupted");
         if (name == "clip")
             value.Position.X += 1;
         else if (name == "step")

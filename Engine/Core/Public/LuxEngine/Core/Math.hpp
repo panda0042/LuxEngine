@@ -13,6 +13,8 @@ struct Vec2 {
 
     constexpr Vec2();
 
+    constexpr bool operator==(const Vec2&) const = default;
+
     constexpr Vec2(double inX, double inY);
 
     LUX_API Vec2 operator+(const Vec2& o) const;
@@ -30,6 +32,8 @@ struct Vec3 {
     double z = 0.0f;
 
     constexpr Vec3();
+
+    constexpr bool operator==(const Vec3&) const = default;
 
     constexpr Vec3(double inX, double inY, double inZ);
 
@@ -55,6 +59,8 @@ struct Vec4 {
     float w = 1.0f;
 
     constexpr Vec4();
+
+    constexpr bool operator==(const Vec4&) const = default;
 
     constexpr Vec4(float inX, float inY, float inZ, float inW);
 };

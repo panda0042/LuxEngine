@@ -46,8 +46,21 @@
 #include "LuxScene.frag.fsl"
 #end
 
+#frag luxscene_screen_depth.frag
+#define LUX_SCREEN_DEPTH_ONLY
+#include "LuxScene.frag.fsl"
+#end
+
 #frag FT_RAYTRACING luxscene_rt.frag
 #define LUX_RAY_QUERY
+#include "LuxScene.frag.fsl"
+#end
+
+#frag FT_RAYTRACING luxscene_diffuse_temporal.frag
+#define LUX_RAY_QUERY
+#if defined(DIRECT3D12)
+#define LUX_DIFFUSE_TEMPORAL
+#endif
 #include "LuxScene.frag.fsl"
 #end
 
@@ -223,6 +236,12 @@
 #define LUX_SKY_VIEW
 #include "LuxSkyCache.frag.fsl"
 #end
+
+#if defined(DIRECT3D12)
+#comp luxvisibility.comp
+#include "LuxVisibility.comp.fsl"
+#end
+#endif
 
 #comp luxskin.comp
 #include "LuxSkin.comp.fsl"

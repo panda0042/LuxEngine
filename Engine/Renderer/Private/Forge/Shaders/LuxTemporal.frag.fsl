@@ -29,6 +29,80 @@ float4 TemporalCubicWeights(float t) {
                   .5f*t + 2.0f*t2 - 1.5f*t3, -.5f*t2 + .5f*t3);
 }
 
+bool TemporalDepthMatch(int2 q, float tag, float expectedDepth, float epsilon, bool water) {
+    const float2 d = LoadTex2D(gPreviousDepth, NO_SAMPLER, q, 0).rg;
+    const float z = water ? -d.x : d.x;
+    return d.y == tag && z > 0.0f && abs(z - expectedDepth) < epsilon;
+}
+
+float3 TemporalCubicHistory(int2 base, float2 f, float2 inverseSize) {
+    const float4 wx = TemporalCubicWeights(f.x);
+    const float4 wy = TemporalCubicWeights(f.y);
+    const float3 weightsX = float3(wx.x, wx.y + wx.z, wx.w);
+    const float3 weightsY = float3(wy.x, wy.y + wy.z, wy.w);
+    // The middle Catmull–Rom weights are positive and can share one bilinear tap.
+    const float3 x = (float(base.x) + float3(-.5f, .5f + wx.z / weightsX.y, 2.5f)) * inverseSize.x;
+    const float3 y = (float(base.y) + float3(-.5f, .5f + wy.z / weightsY.y, 2.5f)) * inverseSize.y;
+    float3 result = float3(0, 0, 0);
+    UNROLL for (int j = 0; j < 3; ++j)
+        UNROLL for (int i = 0; i < 3; ++i)
+            result += SampleLvlTex2D(gPreviousColor, gSamplerBilinearClamp,
+                                     float2(x[i], y[j]), 0.0f).rgb * (weightsX[i] * weightsY[j]);
+    return max(result, float3(0, 0, 0));
+}
+
+bool ResolveOpaqueSilhouette(int2 pixel, int2 size, float depth, float4 current, out(float4) color) {
+    color = current;
+    if (gTemporal.jitterDelta.w < .5f ||
+        (current.a < .999f && (current.a > 0.0f || depth < 1.0f)))
+        return false;
+
+    const bool hasWater = gTemporal.history.y >= .5f;
+    const float threshold = max(1e-7f, abs(depth + gTemporal.right.w) * .035f);
+    bool edge = false;
+    UNROLL for (int i = 0; i < 4; ++i) {
+        const int signStep = i % 2 == 0 ? -1 : 1;
+        const int2 offset = i < 2 ? int2(signStep, 0) : int2(0, signStep);
+        const int2 q = clamp(pixel + offset, int2(0, 0), size - 1);
+        const float neighborDepth = LoadTex2D(gCurrentDepth, NO_SAMPLER, q, 0).r;
+        edge = edge || ((neighborDepth < 1.0f) != (depth < 1.0f)) ||
+               abs(neighborDepth - depth) > threshold;
+    }
+    if (!edge)
+        return false;
+
+    const float2 shift = gTemporal.viewport.zw * gTemporal.viewport.xy * float2(.5f, -.5f);
+    const float2 bias = clamp(shift * .48f, float2(-.24f, -.24f), float2(.24f, .24f));
+    const float3 wx = float3(.24f - bias.x, .52f, .24f + bias.x);
+    const float3 wy = float3(.24f - bias.y, .52f, .24f + bias.y);
+    float4 sum = float4(0, 0, 0, 0);
+    float4 low = current, high = current;
+    bool stable = true;
+    UNROLL for (int y = -1; y <= 1; ++y) {
+        UNROLL for (int x = -1; x <= 1; ++x) {
+            const int2 q = clamp(pixel + int2(x, y), int2(0, 0), size - 1);
+            const float4 sampleColor = LoadTex2D(gCurrentColor, NO_SAMPLER, q, 0);
+            const float sampleDepth = LoadTex2D(gCurrentDepth, NO_SAMPLER, q, 0).r;
+            const float opaqueDepth = hasWater ? LoadTex2D(gTemporalOpaqueDepth, NO_SAMPLER, q, 0).r
+                                               : 1.0f;
+            const float4 motion = LoadTex2D(gMotionVectors, NO_SAMPLER, q, 0);
+            const float2 speed = (motion.xy - gTemporal.jitterDelta.xy) * gTemporal.viewport.xy;
+            const bool still = motion.w >= -.5f && (motion.w <= .5f || dot(speed, speed) <= .0225f);
+            const bool covered = sampleColor.a >= .999f && (!hasWater || sampleDepth >= opaqueDepth);
+            const bool empty = sampleColor.a == 0.0f && sampleDepth >= 1.0f;
+            stable = stable && ((covered && still) || empty);
+            low = min(low, sampleColor);
+            high = max(high, sampleColor);
+            sum += sampleColor * (wx[x + 1] * wy[y + 1]);
+        }
+    }
+    if (!stable)
+        return false;
+    const float4 previous = LoadTex2D(gPreviousColor, NO_SAMPLER, pixel, 0);
+    color = lerp(sum, clamp(previous, low, high), .82f);
+    return true;
+}
+
 ROOT_SIGNATURE(DefaultRootSignature)
 TemporalOutput PS_MAIN(FullscreenOutput In)
 {
@@ -44,30 +118,59 @@ TemporalOutput PS_MAIN(FullscreenOutput In)
         hardwareDepth < LoadTex2D(gTemporalOpaqueDepth, NO_SAMPLER, pixel, 0).r;
     TemporalOutput Out;
     Out.color = current;
+    float4 silhouette;
+    bool silhouetteResolved = false;
+#ifdef LUX_TEMPORAL_COMPOSITE
+    if (int(gTemporal.jitterDelta.z) == 0 && !water)
+#else
+    if (!water)
+#endif
+        silhouetteResolved = ResolveOpaqueSilhouette(pixel, size, hardwareDepth, current, silhouette);
+    if (silhouetteResolved)
+        Out.color = silhouette;
+#ifdef LUX_TEMPORAL_COMPOSITE
+    const int diagnostic = int(gTemporal.jitterDelta.z);
+    if (eyeDepth <= 0.0f && diagnostic == 0) {
+        Out.depth = float2(0, 0);
+        Out.composite = Out.color;
+        RETURN(Out);
+    }
+#else
+    if (eyeDepth <= 0.0f) {
+        Out.depth = float2(0, 0);
+        RETURN(Out);
+    }
+#endif
     const float4 velocity = LoadTex2D(gMotionVectors, NO_SAMPLER, pixel, 0);
     const float tag = abs(velocity.w);
     Out.depth = float2(water ? -eyeDepth : eyeDepth, tag);
 #ifdef LUX_TEMPORAL_COMPOSITE
-    const int diagnostic = int(gTemporal.jitterDelta.z);
     const float2 displayMotion = (velocity.xy - gTemporal.jitterDelta.xy) * gTemporal.viewport.xy;
-    Out.composite = diagnostic == 0 ? current : float4(0, 0, 0, 1);
+    Out.composite = diagnostic == 0 ? Out.color : float4(0, 0, 0, 1);
     if (diagnostic == 1 && abs(velocity.w) > .5f)
         Out.composite.rgb = velocity.w < 0 ? float3(1, 0, 0) : float3(.5f + .04f * displayMotion.x, .5f + .04f * displayMotion.y, 0);
     if (diagnostic == 4 && eyeDepth > 0.0f) Out.composite.rgb = float3(1, 1, 1);
 #endif
-    if (eyeDepth <= 0.0f || gTemporal.history.x < 0.5f)
+    if (silhouetteResolved || eyeDepth <= 0.0f || gTemporal.history.x < 0.5f)
         RETURN(Out);
 
-    const float2 ndc = In.uv * 2.0f - 1.0f - gTemporal.viewport.zw;
-    const float3 position = eyeDepth * (gTemporal.forward.xyz + ndc.x * gTemporal.right.xyz +
-                                        ndc.y * gTemporal.up.xyz);
-    const float4 clip = mul(gTemporal.previousViewProjection, float4(position, 1.0f));
     if (velocity.w < -0.5f)
         RETURN(Out);
-    const float expectedDepth = velocity.w > 0.5f ? velocity.z : clip.w;
+    float expectedDepth;
+    float2 previousUv;
+    if (velocity.w > 0.5f) {
+        expectedDepth = velocity.z;
+        previousUv = In.position.xy / gTemporal.viewport.xy + velocity.xy;
+    } else {
+        const float2 ndc = In.uv * 2.0f - 1.0f - gTemporal.viewport.zw;
+        const float3 position = eyeDepth * (gTemporal.forward.xyz + ndc.x * gTemporal.right.xyz +
+                                            ndc.y * gTemporal.up.xyz);
+        const float4 clip = mul(gTemporal.previousViewProjection, float4(position, 1.0f));
+        expectedDepth = clip.w;
+        previousUv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+    }
     if (expectedDepth <= 0.0f)
         RETURN(Out);
-    const float2 previousUv = velocity.w > 0.5f ? (In.position.xy / gTemporal.viewport.xy + velocity.xy) : clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
 #ifdef LUX_TEMPORAL_COMPOSITE
     if (diagnostic == 1 && velocity.w == 0) {
         const float2 cameraVelocity = (previousUv - gTemporal.jitterDelta.xy) * gTemporal.viewport.xy - In.position.xy;
@@ -83,37 +186,42 @@ TemporalOutput PS_MAIN(FullscreenOutput In)
     // screen edges, fall back to a renormalized footprint containing only matching samples.
     const int2 base = int2(floor(previous));
     const float2 f = previous - float2(base);
-    const float4 wx = TemporalCubicWeights(f.x);
-    const float4 wy = TemporalCubicWeights(f.y);
     const float epsilon = water ? max(0.023f, expectedDepth * 0.006f) : max(0.045f, expectedDepth * 0.012f);
-    float3 cubic = float3(0, 0, 0), bilinear = float3(0, 0, 0);
+    float4 weights = float4((1.0f - f.x) * (1.0f - f.y), f.x * (1.0f - f.y),
+                            (1.0f - f.x) * f.y, f.x * f.y);
     float confidence = 0.0f;
-    bool continuous = true;
-    UNROLL for (int j = -1; j <= 2; ++j) {
-        UNROLL for (int i = -1; i <= 2; ++i) {
-            const int2 q = base + int2(i, j);
-            if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) {
-                continuous = false;
-                continue;
-            }
-            const float2 d = LoadTex2D(gPreviousDepth, NO_SAMPLER, q, 0).rg;
-            const float z = water ? -d.x : d.x;
-            if (d.y != tag || z <= 0.0f || abs(z - expectedDepth) >= epsilon) {
-                continuous = false;
-                continue;
-            }
-            const float3 c = LoadTex2D(gPreviousColor, NO_SAMPLER, q, 0).rgb;
-            cubic += c * (wx[i + 1] * wy[j + 1]);
-            if (i >= 0 && i <= 1 && j >= 0 && j <= 1) {
-                const float weight = (i == 0 ? 1.0f - f.x : f.x) * (j == 0 ? 1.0f - f.y : f.y);
-                bilinear += c * weight;
-                confidence += weight;
-            }
+    bool continuous = base.x >= 1 && base.y >= 1 && base.x + 2 < size.x && base.y + 2 < size.y;
+    UNROLL for (int i = 0; i < 4; ++i) {
+        const int2 q = base + int2(i % 2, i / 2);
+        if (q.x >= size.x || q.y >= size.y || !TemporalDepthMatch(q, tag, expectedDepth, epsilon, water)) {
+            weights[i] = 0.0f;
+            continuous = false;
         }
+        confidence += weights[i];
     }
     if (confidence < 0.25f)
         RETURN(Out);
-    const float3 rawHistory = continuous ? max(cubic, float3(0, 0, 0)) : bilinear / confidence;
+    if (continuous) {
+        UNROLL for (int j = -1; j <= 2; ++j) {
+            UNROLL for (int i = -1; i <= 2; ++i) {
+                if ((i < 0 || i > 1 || j < 0 || j > 1) &&
+                    !TemporalDepthMatch(base + int2(i, j), tag, expectedDepth, epsilon, water))
+                    continuous = false;
+            }
+        }
+    }
+    float3 rawHistory = float3(0, 0, 0);
+    if (continuous) {
+        rawHistory = TemporalCubicHistory(base, f, 1.0f / gTemporal.viewport.xy);
+    } else {
+        UNROLL for (int i = 0; i < 4; ++i) {
+            if (weights[i] > 0.0f) {
+                const int2 q = base + int2(i % 2, i / 2);
+                rawHistory += LoadTex2D(gPreviousColor, NO_SAMPLER, q, 0).rgb * weights[i];
+            }
+        }
+        rawHistory /= confidence;
+    }
     const float motion = length((previousUv - gTemporal.jitterDelta.xy) * gTemporal.viewport.xy - In.position.xy);
     float weight = 0.0f, reactiveMask = 0.0f;
     if (water) {
@@ -142,9 +250,14 @@ TemporalOutput PS_MAIN(FullscreenOutput In)
                 continue;
             const int2 q = clamp(pixel + int2(x, y), int2(0, 0), size - 1);
             const float depth = LoadTex2D(gCurrentDepth, NO_SAMPLER, q, 0).r;
-            const float zNeighbor = -gTemporal.up.w / max(-gTemporal.right.w - depth, 1e-7f);
+            if (depth >= 1.0f)
+                continue;
+            const float denominator = max(-gTemporal.right.w - depth, 1e-7f);
+            const float depthDifference = abs(-gTemporal.up.w - eyeDepth * denominator);
+            if (depthDifference > epsilonCurrent * denominator)
+                continue;
             const float neighborTag = abs(LoadTex2D(gMotionVectors, NO_SAMPLER, q, 0).w);
-            if (depth >= 1.0f || abs(zNeighbor - eyeDepth) > epsilonCurrent || neighborTag != tag)
+            if (neighborTag != tag)
                 continue;
             const float3 value = TemporalYCoCg(LoadTex2D(gCurrentColor, NO_SAMPLER, q, 0).rgb);
             sum += value;

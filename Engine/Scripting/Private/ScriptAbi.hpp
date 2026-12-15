@@ -9,7 +9,7 @@
 #endif
 
 namespace LuxEngine::Managed {
-inline constexpr uint32 ScriptAbiVersion = 8;
+inline constexpr uint32 ScriptAbiVersion = 11;
 
 struct ScriptCharacterState3D {
     Vec3 position;
@@ -39,6 +39,7 @@ struct NativeApi {
                                        int length, double value);
     int(LUX_SCRIPT_CALL* animationEvent)(uint64 world, uint32 entity, char* destination,
                                          int capacity);
+    int(LUX_SCRIPT_CALL* consumeAnimationEvents)(uint64 world, uint32 entity, int count);
     int(LUX_SCRIPT_CALL* characterMotion)(uint64 world, uint32 entity, const Vec3* velocity,
                                           double jumpSpeed);
     int(LUX_SCRIPT_CALL* getCharacterState)(uint64 world, uint32 entity,
@@ -49,7 +50,10 @@ struct NativeApi {
     int(LUX_SCRIPT_CALL* isGrounded3D)(uint64 world, uint32 entity);
     int(LUX_SCRIPT_CALL* raycast3D)(uint64 world, uint32 ignoreEntity, const Vec3* origin,
                                     const Vec3* direction, float maxDistance, int includeTriggers,
-                                    ScriptRaycastHit3D* hit);
+                                    uint32 targets, ScriptRaycastHit3D* hit);
+    int(LUX_SCRIPT_CALL* overlap3D)(uint64 world, uint32 ignoreEntity, const Vec3* center,
+                                    uint32 shape, const Vec3* dimensions, const Vec3* rotation,
+                                    int includeTriggers, uint32 targets, uint32* ids, int capacity);
 };
 
 struct ManagedApi {
@@ -61,7 +65,7 @@ struct ManagedApi {
     int(LUX_SCRIPT_CALL* setFields)(uint64 context, uint32 entity, const char* fields, int length);
     int(LUX_SCRIPT_CALL* detach)(uint64 context, uint32 entity);
     int(LUX_SCRIPT_CALL* update)(uint64 context, double deltaTime, int isolateFailures);
-    void(LUX_SCRIPT_CALL* unload)(uint64 context);
+    int(LUX_SCRIPT_CALL* unload)(uint64 context);
     int(LUX_SCRIPT_CALL* describe)(uint64 context, const char* type, int length, char* destination,
                                    int capacity);
     int(LUX_SCRIPT_CALL* lastError)(char* destination, int capacity);

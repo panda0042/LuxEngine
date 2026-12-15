@@ -3,8 +3,9 @@
 #include <LuxEngine/Core/Core.hpp>
 #include <LuxEngine/Core/Math.hpp>
 #include <LuxEngine/ECS/ScriptFields.hpp>
-#include <LuxEngine/Renderer/Renderer3D/Renderer3D.hpp>
+#include <LuxEngine/Renderer/RHI/Material3D.hpp>
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,6 +44,7 @@ struct SceneReferenceComponent {
     double streamLoadRadius = 0;
     double streamUnloadRadius = 0;
     bool loaded = true;
+    std::optional<double> streamCenterZ;
 };
 
 struct InstanceSourceComponent {

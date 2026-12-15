@@ -51,6 +51,8 @@ public:
     struct Statistics {
         uint32 drawCalls = 0;
         uint32 quadCount = 0;
+        uint32 skippedBatches = 0;
+        uint32 failedBatches = 0;
     };
 
     class LUX_API Context {

@@ -43,6 +43,32 @@ void RecoverFromColliderConflict() {
           "removing the conflicting component restores capsule simulation");
 }
 
+void GravityFactorWakesBody() {
+    using namespace LuxEngine;
+    for (const bool planar : {false, true}) {
+        PhysicsWorld world(planar);
+        world.ConfigureSimulation(0, true);
+        PhysicsBodyDescription body;
+        body.entity = 1;
+        body.type = BodyType::Dynamic;
+        body.position = {0, 10, 0};
+        body.gravityScale = 0;
+        double step = 1.0 / 60;
+        const auto sync = [&] { return world.Synchronize(std::span(&body, 1)); };
+        Check(sync(), "Create body without gravity");
+        for (int i = 0; i < 240; ++i)
+            world.Step(step, {0, -9.81, 0});
+        Check(world.GetState(1)->position.y == 10, "Zero gravity must keep the body at rest");
+        body.gravityScale = 1;
+        Check(sync(), "Update the gravity factor");
+        for (int i = 0; i < 60; ++i)
+            world.Step(step, {0, -9.81, 0});
+        const auto state = world.GetState(1);
+        Check(state && state->position.y < 6 && state->velocity.y < -9,
+              "Changing the gravity factor must wake the body");
+    }
+}
+
 void SmallBodies() {
     using namespace LuxEngine;
     for (const bool planar : {false, true})
@@ -109,6 +135,33 @@ int Run(int, char**) {
     using namespace LuxEngine;
     {
         PhysicsWorld world;
+        world.ConfigureSimulation(3, true);
+        std::array<PhysicsBodyDescription, 18> bodies;
+        bodies[0].entity = 1;
+        bodies[0].position = {0, -.5, 0};
+        bodies[0].size = {40, 1, 20};
+        for (size_t i = 1; i < bodies.size(); ++i) {
+            bodies[i].entity = static_cast<uint32>(i + 1);
+            bodies[i].type = BodyType::Dynamic;
+            bodies[i].position = {double(i) * 2 - 16, 3, 0};
+        }
+        Check(world.Synchronize(bodies), "Parallel sleeping world synchronizes");
+        bool contacted = false;
+        for (int i = 0; i < 240; ++i) {
+            world.Step(1.0 / 60, {0, -9.81, 0});
+            contacted |= !world.BeganContacts().empty();
+        }
+        Check(contacted && world.GetState(2)->grounded && world.GetState(2)->position.y > .4,
+              "Sleeping bodies preserve grounding after parallel contact collection");
+        world.Remove(1);
+        for (int i = 0; i < 30; ++i)
+            world.Step(1.0 / 60, {0, -9.81, 0});
+        Check(world.GetState(2)->position.y < .1 && !world.GetState(2)->grounded,
+              "Removing the support wakes sleeping dynamics");
+        world.ConfigureSimulation(0, false);
+    }
+    {
+        PhysicsWorld world;
         PhysicsBodyDescription body;
         body.entity = 1;
         const std::span bodies{&body, 1};
@@ -163,6 +216,7 @@ int Run(int, char**) {
         }
     }
     RecoverFromColliderConflict();
+    GravityFactorWakesBody();
     SmallBodies();
     for (const bool planar : {false, true}) {
         PhysicsWorld world(planar);

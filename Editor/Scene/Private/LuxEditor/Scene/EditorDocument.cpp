@@ -164,6 +164,30 @@ bool EditorDocument::Save() {
     return Save(GetActiveTabId());
 }
 
+bool EditorDocument::CanSave(TabId tab, std::string& error) const {
+    error.clear();
+    const auto* state = Find(tab);
+    if (!state) {
+        error = "닫힌 씬입니다.";
+        return false;
+    }
+    std::string data;
+    if (!state->scene->SerializeToString(data)) {
+        error = state->scene->GetLastSerializationError();
+        return false;
+    }
+    if (state->path.empty())
+        return true;
+    const auto revision = ReadSceneFileRevision(PathFromUtf8(state->path), error);
+    if (!revision)
+        return false;
+    if (*revision != state->diskRevision || ConflictsWithOpenTab(state->path, tab)) {
+        error = "저장 대상이 변경되었거나 다른 탭과 충돌합니다: " + state->path;
+        return false;
+    }
+    return true;
+}
+
 bool EditorDocument::Save(TabId tab) {
     error_.clear();
     auto* state = Find(tab);

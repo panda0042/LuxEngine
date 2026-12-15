@@ -535,7 +535,7 @@ void TropicalShore::Upload(LuxEngine::GpuDevice& device, bool photographic) {
     leaves.Upload(device, leaves_, "Could not upload the tropical foliage");
 }
 
-void TropicalShore::Draw(LuxEngine::Renderer3D::Context& renderer) {
+void TropicalShore::Draw(LuxEngine::Renderer3D::Context& renderer, bool continuousSand) {
     const auto model = Mat4::Identity();
     auto material = sandMaterial_;
     const MaterialTextures3D sand{&sand_[0], &sand_[1], &sand_[2]};
@@ -543,8 +543,10 @@ void TropicalShore::Draw(LuxEngine::Renderer3D::Context& renderer) {
         renderer.DrawMesh(beach_, model, material);
     else
         renderer.DrawMeshWithTextures(beach_, model, material, sand);
-    material.roughness = photographic_ ? .56f : .62f;
-    material.normalScale = photographic_ ? .62f : .45f;
+    if (!continuousSand) {
+        material.roughness = photographic_ ? .56f : .62f;
+        material.normalScale = photographic_ ? .62f : .45f;
+    }
     if (photographic_)
         renderer.DrawMesh(shallows_, model, material);
     else

@@ -444,9 +444,14 @@ struct ModelAsset::Impl {
     std::vector<SubmeshSource> sources;
     ModelPose ReadPose(const ModelAsset& model, const ufbx_scene& scene, bool evaluated) const;
     mutable std::mutex poseMutex;
-    mutable int32 cachedClip = -2;
-    mutable double cachedTime = 0.0;
-    mutable ModelPose cachedPose;
+
+    struct PoseEntry {
+        int32 clip = -2;
+        double time = 0;
+        Ref<const ModelPose> pose;
+    };
+
+    mutable PoseEntry latest, previous;
 };
 
 Ref<ModelAsset> ModelAsset::LoadFbx(const std::string& filepath, std::string& error) {
@@ -676,34 +681,54 @@ std::string_view NodeName(const ufbx_node& node) {
         return {};
     return {node.name.data, node.name.length};
 }
+
+ModelPose StaticGltfPose(const ModelAsset& model, double seconds, int32 clip) {
+    Require(std::isfinite(seconds) && clip == -1, "정적 glTF 모델은 기본 자세만 지원합니다.");
+    ModelPose pose;
+    pose.nodeLocalTransforms.reserve(model.nodes.size());
+    pose.nodeWorldTransforms.reserve(model.nodes.size());
+    pose.submeshes.reserve(model.submeshes.size());
+    pose.deformationPositions.resize(model.submeshes.size());
+    for (const auto& node : model.nodes) {
+        pose.nodeLocalTransforms.push_back(node.localTransform);
+        pose.nodeWorldTransforms.push_back(node.worldTransform);
+    }
+    for (size_t index = 0; index < model.submeshes.size(); ++index) {
+        const auto& mesh = model.submeshes[index];
+        pose.submeshes.push_back(mesh.vertices);
+        auto& positions = pose.deformationPositions[index];
+        positions.reserve(mesh.vertices.size());
+        for (const auto& vertex : mesh.vertices)
+            positions.push_back(vertex.position);
+    }
+    return pose;
+}
 } // namespace
 
 bool ModelAsset::Evaluate(double seconds, int32 clip, ModelPose& output, std::string& error) const {
     error.clear();
     try {
         if (staticGltf_) {
-            Require(std::isfinite(seconds) && clip == -1,
-                    "정적 glTF 모델은 기본 자세만 지원합니다.");
-            ModelPose pose;
-            pose.nodeLocalTransforms.reserve(nodes.size());
-            pose.nodeWorldTransforms.reserve(nodes.size());
-            pose.submeshes.reserve(submeshes.size());
-            pose.deformationPositions.resize(submeshes.size());
-            for (const auto& node : nodes) {
-                pose.nodeLocalTransforms.push_back(node.localTransform);
-                pose.nodeWorldTransforms.push_back(node.worldTransform);
-            }
-            for (size_t index = 0; index < submeshes.size(); ++index) {
-                const auto& mesh = submeshes[index];
-                pose.submeshes.push_back(mesh.vertices);
-                auto& positions = pose.deformationPositions[index];
-                positions.reserve(mesh.vertices.size());
-                for (const auto& vertex : mesh.vertices)
-                    positions.push_back(vertex.position);
-            }
-            output = std::move(pose);
+            output = StaticGltfPose(*this, seconds, clip);
             return true;
         }
+        const auto pose = EvaluateShared(seconds, clip, error);
+        if (!pose)
+            return false;
+        output = ModelPose(*pose);
+        return true;
+    } catch (const std::exception& exception) {
+        error = exception.what();
+        return false;
+    }
+}
+
+Ref<const ModelPose> ModelAsset::EvaluateShared(double seconds, int32 clip,
+                                                std::string& error) const {
+    error.clear();
+    try {
+        if (staticGltf_)
+            return CreateRef<ModelPose>(StaticGltfPose(*this, seconds, clip));
         Require(impl_ && impl_->scene, "FBX 모델이 로딩되지 않았습니다.");
         Require(std::isfinite(seconds) && clip >= -1 &&
                     (clip == -1 || static_cast<size_t>(clip) < animations.size()),
@@ -711,10 +736,9 @@ bool ModelAsset::Evaluate(double seconds, int32 clip, ModelPose& output, std::st
         const std::lock_guard poseLock(impl_->poseMutex);
         const double clipTime =
             clip >= 0 ? std::clamp(seconds, 0.0, animations[clip].duration) : 0.0;
-        if (impl_->cachedClip == clip && impl_->cachedTime == clipTime) {
-            ModelPose copy = impl_->cachedPose;
-            output = std::move(copy);
-            return true;
+        for (const auto* entry : {&impl_->latest, &impl_->previous}) {
+            if (entry->clip == clip && entry->time == clipTime && entry->pose)
+                return entry->pose;
         }
         const auto& sourceScene = *impl_->scene;
         Require(clip == -1 || static_cast<size_t>(clip) < sourceScene.anim_stacks.count,
@@ -727,14 +751,22 @@ bool ModelAsset::Evaluate(double seconds, int32 clip, ModelPose& output, std::st
             scene = evaluated.get();
         }
         auto result = impl_->ReadPose(*this, *scene, bool(evaluated));
-        impl_->cachedPose = result;
-        impl_->cachedClip = clip;
-        impl_->cachedTime = clipTime;
-        output = std::move(result);
-        return true;
+        size_t bytes = result.nodeWorldTransforms.size() * sizeof(Mat4) +
+                       result.nodeLocalTransforms.size() * sizeof(ModelTransform);
+        for (const auto& part : result.submeshes)
+            bytes += part.size() * sizeof(ModelVertex);
+        for (const auto& part : result.deformationPositions)
+            bytes += part.size() * sizeof(Vec3);
+        auto snapshot = CreateRef<ModelPose>(std::move(result));
+        if (bytes <= 4 * 1024 * 1024)
+            impl_->previous = std::move(impl_->latest);
+        else
+            impl_->previous = {};
+        impl_->latest = {clip, clipTime, snapshot};
+        return snapshot;
     } catch (const std::exception& exception) {
         error = exception.what();
-        return false;
+        return nullptr;
     }
 }
 

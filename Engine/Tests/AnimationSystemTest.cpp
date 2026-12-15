@@ -3,6 +3,7 @@
 #include <LuxEngine/Physics/PhysicsWorld.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -147,6 +148,19 @@ void AnimationMotion(const std::filesystem::path& root) {
     moving.tracks = {Track(AnimationProperty::Position, 0, 10)};
     const auto path = (root / "moving.luxanim").string();
     Check(moving.Save(path, error), error.c_str());
+    {
+        Scene staging;
+        auto& a = staging.CreateEntity().AddComponent<AnimationComponent>();
+        auto& b = staging.CreateEntity().AddComponent<AnimationComponent>();
+        a.assetPath = path;
+        b.assetPath = path + ".missing";
+        Check(!staging.PrepareAnimationAssets(error) && !error.empty() && !a.asset && !b.asset,
+              "failed warmup retains previous state");
+        b.assetPath = path;
+        Check(staging.PrepareAnimationAssets(error) && a.asset && a.asset == b.asset &&
+                  a.currentTime == 0 && b.currentTime == 0,
+              "warmup shares clip without stepping playback");
+    }
     auto controller = CreateRef<AnimatorController>();
     AnimatorLayer layer;
     layer.entry = "Move";
@@ -1030,6 +1044,125 @@ void ExplicitFbxRoot(const std::filesystem::path& root) {
     }
 }
 
+void AnimatorModelRetry(const std::filesystem::path& root) {
+    const auto run = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto modelPath = root / ("recover-rig-" + std::to_string(run) + ".fbx");
+    const auto idlePath = (root / "recover-idle.luxanim").string();
+    const auto stepPath = (root / "recover-step.luxanim").string();
+    const auto controllerPath = (root / "recover.luxanimator").string();
+    std::string error;
+    auto idle = Clip(1);
+    auto step = Clip(7);
+    step.modelPath = modelPath.string();
+    step.modelClip = 0;
+    step.events = {{.05, "step", "left"}};
+    Check(idle.Save(idlePath, error) && step.Save(stepPath, error), "save retry clips");
+    AnimatorController controller;
+    controller.parameters = {{"Walk", AnimationParameterType::Trigger, 0}};
+    AnimatorLayer layer;
+    layer.entry = "Idle";
+    layer.states = {{"Idle", idlePath}, {"Moving", stepPath}};
+    layer.transitions = {{"Idle", "Moving", 0, -1, {{"Walk", AnimationComparison::Set, 0}}}};
+    controller.layers.push_back(layer);
+    Check(controller.Save(controllerPath, error), "save retry controller");
+    Scene scene;
+    auto actor = scene.CreateEntity("Recover");
+    auto& animator = actor.AddComponent<AnimatorComponent>();
+    animator.controllerPath = controllerPath;
+    scene.UpdateAnimations(.1);
+    Check(animator.player && animator.player->Trigger("Walk"), "set animation trigger");
+    const auto before = animator.player->GetTime();
+    scene.UpdateAnimations(.1);
+    Check(animator.player->GetState() == "Idle" && animator.player->GetTime() == before &&
+              animator.player->GetParameter("Walk") == 1 && animator.pendingEvents.empty() &&
+              actor.GetComponent<TransformComponent>().position.x == 1,
+          "failed transition retains trigger, state, time and transform without a stray event");
+    std::filesystem::copy_file(LUX_FBX_ANIMATED_FIXTURE, modelPath);
+    scene.UpdateAnimations(.1);
+    Check(animator.player->GetState() == "Moving" && animator.player->GetParameter("Walk") == 0 &&
+              animator.pendingEvents.size() == 1 &&
+              actor.GetComponent<TransformComponent>().position.x == 7,
+          "retry transitions and publishes its event after the missing rig is restored");
+    scene.UpdateAnimations(.1);
+    Check(animator.pendingEvents.empty(), "recovered transition delivers no duplicate events");
+}
+
+void MixedModelLifetime() {
+    Scene scene;
+    auto actor = scene.CreateEntity("Owner");
+    auto& clip = actor.AddComponent<AnimationComponent>().clip;
+    clip.modelPath = LUX_FBX_ANIMATED_FIXTURE;
+    clip.modelClip = 0;
+    auto& model = actor.AddComponent<ModelAnimationComponent>();
+    model.modelPath = clip.modelPath;
+    std::string error;
+    auto asset = ModelAsset::LoadFbx(clip.modelPath, error);
+    std::weak_ptr<ModelAsset> tracked = asset;
+    scene.OnUpdate(.02);
+    asset.reset();
+    Check(model.mixedPose && !tracked.expired(), "active mixed rig keeps its source model alive");
+    scene.DestroyEntity(actor);
+    scene.OnUpdate(.02);
+    Check(tracked.expired(), "unused rig data is released after the last owner disappears");
+}
+
+void PoseRecoveryAndIsolation() {
+    Scene scene;
+    auto first = scene.CreateEntity("First");
+    auto second = scene.CreateEntity("Second");
+    auto part = scene.CreateEntity("Body");
+    auto other = scene.CreateEntity("Other");
+    Check(scene.SetParent(part.GetId(), first.GetId(), false) &&
+              scene.SetParent(other.GetId(), second.GetId(), false),
+          "assign rig parents");
+    for (auto entity : {part, other})
+        entity.AddComponent<ModelAnimationComponent>().modelPath = LUX_FBX_ANIMATED_FIXTURE;
+    for (auto entity : {first, second}) {
+        auto& animation = entity.AddComponent<AnimationComponent>();
+        animation.clip.modelPath = LUX_FBX_ANIMATED_FIXTURE;
+        animation.clip.modelClip = 0;
+    }
+    scene.UpdateAnimations(.1);
+    auto& body = part.GetComponent<ModelAnimationComponent>();
+    auto& sibling = other.GetComponent<ModelAnimationComponent>();
+    const auto good = body.mixedPose;
+    const auto revision = body.poseRevision;
+    Check(good && sibling.mixedPose && good != sibling.mixedPose &&
+              body.poseOwner == first.GetId() && sibling.poseOwner == second.GetId(),
+          "two owners of the same asset retain independent mixed poses");
+    auto& clip = first.GetComponent<AnimationComponent>().clip;
+    const auto priorPosition = first.GetComponent<TransformComponent>().position;
+    clip.tracks.push_back(Track(AnimationProperty::Position, 9, 9));
+    clip.events = {{.15, "footstep", "left"}};
+    const auto& player = first.GetComponent<AnimationComponent>();
+    const auto previousTime = player.currentTime;
+    clip.modelClip = 999;
+    scene.UpdateAnimations(.1);
+    Check(player.currentTime == previousTime && player.pendingEvents.empty(),
+          "failed model sample preserves the clip cursor and emits no events");
+    Check(first.GetComponent<TransformComponent>().position == priorPosition,
+          "a rejected model sample does not apply only part of its transform tracks");
+    Check(body.mixedPose == good && body.poseRevision == revision &&
+              sibling.poseRevision == revision + 1,
+          "failed FBX evaluation preserves the last pose while the other rig advances");
+    clip.modelClip = 0;
+    scene.UpdateAnimations(.1);
+    Check(player.pendingEvents.size() == 1 && player.pendingEvents.front().name == "footstep",
+          "retry delivers the deferred event once");
+    Check(first.GetComponent<TransformComponent>().position.x == 9 &&
+              body.mixedPose && body.mixedPose != good && body.poseRevision == revision + 1,
+          "corrected clip publishes one new pose");
+    Check(scene.SetParent(part.GetId(), second.GetId(), false), "reparent mesh during playback");
+    scene.UpdateAnimations(.1);
+    Check(player.pendingEvents.empty(), "a recovered event is not repeated on the next frame");
+    Check(body.poseOwner == second.GetId() && body.mixedPose == sibling.mixedPose,
+          "a changed hierarchy is reflected by the next animation frame");
+    clip.modelPath.clear();
+    second.GetComponent<AnimationComponent>().clip.modelPath.clear();
+    scene.UpdateAnimations(.1);
+    Check(!body.mixedPose && !sibling.mixedPose, "leaving a model clip releases previous poses");
+}
+
 void SkeletalBlend() {
     std::string error;
     auto model = ModelAsset::LoadFbx(LUX_FBX_ANIMATED_FIXTURE, error);
@@ -1107,6 +1240,9 @@ int main() {
         MutedFastLoop();
         TypedDefaultsAndExitTimes(root);
         FadeToLowerLayer(root);
+        AnimatorModelRetry(root);
+        MixedModelLifetime();
+        PoseRecoveryAndIsolation();
         SkeletalBlend();
         FbxReverseOnce();
         ExplicitFbxRoot(root);

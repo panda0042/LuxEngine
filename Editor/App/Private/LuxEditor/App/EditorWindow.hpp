@@ -4,6 +4,7 @@
 #include <LuxEditor/Project/EditorProject.hpp>
 #include <LuxEditor/Scene/EditorDocument.hpp>
 #include <LuxEditor/Scene/EditorSnapshot.hpp>
+#include <LuxEditor/Scene/SceneTabSession.hpp>
 #include <LuxEditor/Scene/SelectionTransform.hpp>
 #include <LuxEditor/Viewport/EditorTool.hpp>
 #include <LuxEngine/Core/Timer.hpp>
@@ -288,10 +289,9 @@ private:
     bool sceneTransitions_ = true;
     LuxUI::TabBar* sceneTabs_ = nullptr;
     LuxUI::ProgressBar* sceneLoadProgress_ = nullptr;
-    std::map<EditorDocument::TabId, EditorSnapshot> cleanScenes_;
-    std::map<EditorDocument::TabId, std::optional<EditorProject>> sceneProjects_;
+    std::map<EditorDocument::TabId, SceneTabSession> tabSessions_;
     const std::chrono::steady_clock::time_point openedAt_ = std::chrono::steady_clock::now();
-    std::map<EditorDocument::TabId, std::chrono::steady_clock::time_point> autosavedAt_;
+    void OpenDetachedRecovery();
     LuxUI::UndoStack* undo_ = nullptr;
     LuxUI::StackedWidget* workspaceStack_ = nullptr;
     ScriptWorkspace* scriptWorkspace_ = nullptr;
@@ -385,6 +385,7 @@ private:
     LuxUI::ComboBox* materialAlphaMode_ = nullptr;
     LuxUI::DoubleSpinBox* materialAlphaCutoff_ = nullptr;
     LuxUI::CheckBox* materialDoubleSided_ = nullptr;
+    LuxUI::CheckBox* materialGpuInstancing_ = nullptr;
     std::array<LuxUI::LineEdit*, 6> materialMapPaths_{};
     std::array<LuxUI::DoubleSpinBox*, 3> emissive_{};
     LuxUI::CheckBox* overrideEmissive_ = nullptr;

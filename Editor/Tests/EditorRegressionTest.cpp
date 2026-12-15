@@ -163,6 +163,7 @@ void TestSparseCopy(LuxUI::Application& app) {
         LuxUI::TemporaryDir files;
         Scene scene;
         auto source = scene.CreateEntity("Sparse");
+        source.AddComponent<MeshRendererComponent>().material.gpuInstancing = true;
         source.AddComponent<SpriteRendererComponent>().color = {.2f, .3f, .4f, 1};
         if (!hasTag)
             source.RemoveComponent<TagComponent>();
@@ -182,8 +183,10 @@ void TestSparseCopy(LuxUI::Application& app) {
             Check(entity.HasComponent<TagComponent>() == hasTag &&
                       entity.HasComponent<TransformComponent>() == hasTransform &&
                       entity.HasComponent<SpriteRendererComponent>() &&
-                      entity.GetComponent<SpriteRendererComponent>().color.y == .3f,
-                  "copy/paste preserves present and absent components");
+                      entity.GetComponent<SpriteRendererComponent>().color.y == .3f &&
+                      entity.HasComponent<MeshRendererComponent>() &&
+                      entity.GetComponent<MeshRendererComponent>().material.gpuInstancing,
+                  "copy/paste preserves present and absent components and GPU instancing");
         };
         checkPasted();
         undo->undo();
@@ -197,7 +200,7 @@ void TestSparseCopy(LuxUI::Application& app) {
         Check(copied.value(LUX_UI_TEXT("hasTag")).toBool() == hasTag &&
                   copied.value(LUX_UI_TEXT("hasTransform")).toBool() == hasTransform,
               "clipboard records component presence explicitly");
-        for (int invalidCase = 0; invalidCase < 5; ++invalidCase) {
+        for (int invalidCase = 0; invalidCase < 6; ++invalidCase) {
             auto invalid = copied;
             if (invalidCase == 0)
                 invalid.insert(LUX_UI_TEXT("version"), 3);
@@ -209,6 +212,11 @@ void TestSparseCopy(LuxUI::Application& app) {
                 invalid.insert(LUX_UI_TEXT("hasTag"), !hasTag);
             if (invalidCase == 4)
                 invalid.insert(LUX_UI_TEXT("hasTransform"), !hasTransform);
+            if (invalidCase == 5) {
+                auto options = invalid.value(LUX_UI_TEXT("materialOptions")).toObject();
+                options.insert(LUX_UI_TEXT("gpuInstancing"), 1);
+                invalid.insert(LUX_UI_TEXT("materialOptions"), options);
+            }
             auto* mime = new LuxUI::MimeData;
             mime->setData(LUX_UI_TEXT("application/x-lux-entity"),
                           LuxUI::JsonDocument(invalid).toJson());

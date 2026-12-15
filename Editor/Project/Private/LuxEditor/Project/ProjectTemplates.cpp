@@ -897,7 +897,7 @@ protected:
         const auto observer = le::ResolveSceneStreamingObserver(*scene_, {}, player_.GetId());
         std::string error;
         bool changed = false;
-        if (!manager_.UpdateStreaming(*scene_, {observer.x, observer.y}, error, &changed)) {
+        if (!manager_.UpdateStreaming3D(*scene_, observer, error, &changed)) {
             if (error != streamingError_)
                 le::Log::Error(error);
             streamingError_ = std::move(error);

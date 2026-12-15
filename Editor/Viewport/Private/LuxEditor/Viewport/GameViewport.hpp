@@ -42,6 +42,7 @@ private:
     std::weak_ptr<int> sceneLifetime_;
     std::function<LuxEngine::Scene*()> sceneProvider_;
     std::shared_ptr<EngineSceneRenderer> renderer_;
+    LuxUI::Timer materialRefreshTimer_;
     LuxUI::Image frame_;
     SpriteImageCache spriteImages_;
     bool paused_ = false;

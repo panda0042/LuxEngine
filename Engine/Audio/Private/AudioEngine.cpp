@@ -15,19 +15,13 @@
 #include <vector>
 
 namespace LuxEngine {
-namespace {
-constexpr uint64 MaxAudioCacheBytes = 64ull * 1024ull * 1024ull;  // 64 MiB total audio cache budget
-constexpr uint64 MaxSingleAudioBytes = 16ull * 1024ull * 1024ull; // 16 MiB max per WAV file
-constexpr size_t MaxCachedAudioFiles = 256;
-constexpr size_t MaxConcurrentSounds = 64;
-
-struct CachedAudio {
+struct AudioClip {
     SDL_AudioSpec spec{};
     Uint8* bytes = nullptr;
     Uint32 length = 0;
     std::string filepath;
 
-    ~CachedAudio() {
+    ~AudioClip() {
         if (bytes) {
             SDL_free(bytes);
             bytes = nullptr;
@@ -35,9 +29,15 @@ struct CachedAudio {
     }
 };
 
+namespace {
+constexpr uint64 MaxAudioCacheBytes = 64ull * 1024ull * 1024ull;  // 64 MiB total audio cache budget
+constexpr uint64 MaxSingleAudioBytes = 16ull * 1024ull * 1024ull; // 16 MiB max per WAV file
+constexpr size_t MaxCachedAudioFiles = 256;
+constexpr size_t MaxConcurrentSounds = 64;
+
 struct Voice {
     SDL_AudioStream* stream = nullptr;
-    std::shared_ptr<CachedAudio> buffer;
+    AudioClipHandle buffer;
     Uint32 cursor = 0;
     bool loop = false;
     float volume = 1.0f;
@@ -54,8 +54,7 @@ struct Voice {
     }
 };
 
-// Thread safety mutex protecting audio engine state, voices, and audio cache
-std::mutex s_AudioMutex;
+std::mutex s_AudioMutex, s_ClipMutex;
 SDL_AudioDeviceID device = 0;
 bool initialized = false;
 float master = 1.0f;
@@ -64,7 +63,7 @@ std::vector<std::unique_ptr<Voice>> sounds;
 
 // LRU Audio Cache Tracking
 struct CacheEntry {
-    std::shared_ptr<CachedAudio> audio;
+    std::shared_ptr<AudioClip> audio;
     std::list<std::string>::iterator lruIt;
     std::filesystem::file_time_type modified;
     uintmax_t fileSize = 0;
@@ -138,7 +137,7 @@ void EvictAudioCacheIfNeeded(uint64 incomingBytes) {
     }
 }
 
-std::shared_ptr<CachedAudio> LoadBuffer(const std::string& file, bool reload = false) {
+std::shared_ptr<AudioClip> LoadBuffer(const std::string& file, bool reload = false) {
     if (file.empty() || file.find('\0') != std::string::npos)
         return nullptr;
     namespace fs = std::filesystem;
@@ -167,7 +166,7 @@ std::shared_ptr<CachedAudio> LoadBuffer(const std::string& file, bool reload = f
         return previous->second.audio;
     }
 
-    auto cached = std::make_shared<CachedAudio>();
+    auto cached = std::make_shared<AudioClip>();
     cached->filepath = key;
     if (!SDL_LoadWAV(key.c_str(), &cached->spec, &cached->bytes, &cached->length) ||
         !cached->bytes || cached->length == 0 || cached->length > MaxSingleAudioBytes ||
@@ -204,12 +203,8 @@ std::shared_ptr<CachedAudio> LoadBuffer(const std::string& file, bool reload = f
     return cached;
 }
 
-std::unique_ptr<Voice> Load(const std::string& file, bool loop, float volume) {
-    if (!initialized || !device || !std::isfinite(volume))
-        return nullptr;
-
-    auto buffer = LoadBuffer(file);
-    if (!buffer)
+std::unique_ptr<Voice> Load(AudioClipHandle buffer, bool loop, float volume) {
+    if (!initialized || !device || !std::isfinite(volume) || !buffer)
         return nullptr;
 
     auto voice = std::make_unique<Voice>();
@@ -235,7 +230,7 @@ std::unique_ptr<Voice> Load(const std::string& file, bool loop, float volume) {
 } // namespace
 
 bool AudioEngine::Init() {
-    std::lock_guard<std::mutex> lock(s_AudioMutex);
+    std::scoped_lock lock(s_ClipMutex, s_AudioMutex);
     if (initialized)
         return true;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
@@ -255,7 +250,7 @@ bool AudioEngine::Init() {
 }
 
 void AudioEngine::Shutdown() {
-    std::lock_guard<std::mutex> lock(s_AudioMutex);
+    std::scoped_lock lock(s_ClipMutex, s_AudioMutex);
     // 1. First detach and destroy all active voices so audio callback stops immediately
     music.reset();
     sounds.clear();
@@ -294,34 +289,56 @@ float AudioEngine::GetMasterVolume() {
     return master;
 }
 
+AudioClipHandle AudioEngine::PrepareClip(const std::string& file) {
+    std::lock_guard lock(s_ClipMutex);
+    return initialized ? LoadBuffer(file) : nullptr;
+}
+
 bool AudioEngine::ReloadClip(const std::string& file) {
-    std::lock_guard lock(s_AudioMutex);
+    std::lock_guard lock(s_ClipMutex);
     return initialized && bool(LoadBuffer(file, true));
 }
 
-bool AudioEngine::PlaySound(const std::string& file, float volume) {
-    std::lock_guard<std::mutex> lock(s_AudioMutex);
-    if (!initialized || !device || !std::isfinite(volume))
-        return false;
-
-    // Prune exhausted or finished voices
+SoundResult AudioEngine::PlayClip(AudioClipHandle clip, float volume) {
+    std::lock_guard lock(s_AudioMutex);
+    if (!initialized || !device)
+        return SoundResult::Unavailable;
+    if (!std::isfinite(volume))
+        return SoundResult::InvalidVolume;
+    if (!clip)
+        return SoundResult::ClipLoadFailed;
     std::erase_if(sounds, [](const auto& sound) { return !sound || !Playing(*sound); });
     if (sounds.size() >= MaxConcurrentSounds)
-        return false;
-
-    auto voice = Load(file, false, volume);
+        return SoundResult::VoiceLimit;
+    auto voice = Load(std::move(clip), false, volume);
     if (!voice)
-        return false;
+        return SoundResult::StreamFailed;
     sounds.push_back(std::move(voice));
-    return true;
+    return SoundResult::Played;
+}
+
+SoundResult AudioEngine::TryPlaySound(const std::string& file, float volume) {
+    if (!std::isfinite(volume))
+        return SoundResult::InvalidVolume;
+    std::lock_guard lock(s_ClipMutex);
+    if (!initialized)
+        return SoundResult::Unavailable;
+    return PlayClip(LoadBuffer(file), volume);
+}
+
+bool AudioEngine::PlaySound(const std::string& file, float volume) {
+    return TryPlaySound(file, volume) == SoundResult::Played;
 }
 
 bool AudioEngine::PlayMusic(const std::string& file, bool loop, float volume) {
-    std::lock_guard<std::mutex> lock(s_AudioMutex);
-    if (!initialized || !device || !std::isfinite(volume))
+    if (!std::isfinite(volume))
         return false;
-
-    auto voice = Load(file, loop, volume);
+    std::lock_guard clipLock(s_ClipMutex);
+    if (!initialized)
+        return false;
+    auto buffer = LoadBuffer(file);
+    std::lock_guard lock(s_AudioMutex);
+    auto voice = Load(std::move(buffer), loop, volume);
     if (!voice)
         return false;
     music = std::move(voice);
@@ -339,12 +356,12 @@ bool AudioEngine::IsMusicPlaying() {
 }
 
 uint64 AudioEngine::GetCacheUsageBytes() {
-    std::lock_guard<std::mutex> lock(s_AudioMutex);
+    std::lock_guard<std::mutex> lock(s_ClipMutex);
     return s_CurrentCacheBytes;
 }
 
 size_t AudioEngine::GetCachedFileCount() {
-    std::lock_guard<std::mutex> lock(s_AudioMutex);
+    std::lock_guard<std::mutex> lock(s_ClipMutex);
     return audioCache.size();
 }
 } // namespace LuxEngine

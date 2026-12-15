@@ -24,10 +24,12 @@ public:
     bool Consume(double step);
     double InterpolationAlpha(double step) const;
     void DropBacklog(double step);
+    double DroppedSeconds() const noexcept;
     void Reset();
 
 private:
     double elapsed_ = 0;
+    double dropped_ = 0;
 };
 
 } // namespace LuxEngine

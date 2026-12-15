@@ -120,23 +120,17 @@ void EditorWindow::PollDevelopmentWorkspace() {
             pauseOnErrorAction_->isChecked())
             TogglePreviewPause();
     }
-    LuxUI::FrameSample sample;
-    sample.updateMs = preview_.LastUpdateMs();
-    if (canvas3D_) {
-        const auto renderer = viewportTabs_->currentWidget() == gameCanvas_
-                                  ? gameCanvas_->GetRenderer()
-                                  : canvas3D_->GetRenderer();
-        if (renderer) {
-            sample.renderMs = renderer->LastRenderMs();
-            if (const auto* device = renderer->GetGpuDevice()) {
-                const auto stats = device->GetFrameStats();
-                sample.gpuMs = stats.gpuTimeMs;
-                sample.drawCalls = stats.drawCalls;
-                sample.gpuBytes = device->GetMemoryStats().allocationBytes;
-            }
-        }
+    const auto active = viewportTabs_->currentWidget();
+    if (const auto game = gameCanvas_->GetRenderer()) {
+        const auto samples = game->TakeFrameSamples();
+        if (active == gameCanvas_)
+            profiler_->SampleFrames(samples);
     }
-    profiler_->Sample(sample);
+    if (const auto scene = canvas3D_->GetRenderer()) {
+        const auto samples = scene->TakeFrameSamples();
+        if (active == canvas3D_ || active == canvas_)
+            profiler_->SampleFrames(samples);
+    }
 }
 
 std::filesystem::path EditorWindow::ResolvePlayAssembly() const {

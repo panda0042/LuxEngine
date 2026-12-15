@@ -4,6 +4,7 @@
 #include <Common/SampleApplication.hpp>
 #include <LuxEngine/Application.hpp>
 #include <LuxEngine/Assets/AssetManager.hpp>
+#include <LuxEngine/Audio/AudioEngine.hpp>
 #include <LuxEngine/EntryPoint.hpp>
 #include <LuxEngine/Renderer/Water/OceanSpectrum.hpp>
 #include <LuxEngine/Renderer/Water/WaterSurface.hpp>
@@ -51,10 +52,12 @@ struct Options {
     bool smoke = false;
     bool benchmark = false;
     bool pacedBenchmark = false;
+    bool uncapped = false;
     bool rayTracing = true;
     bool fixedWindow = false;
     bool beach = false;
     bool cinematic = false;
+    bool showcase = false;
     bool shallowInspection = false;
     bool postProcessing = true;
     bool seaMist = true;
@@ -378,7 +381,7 @@ public:
                     std::span<const uint32> indices) {
         std::vector<Mesh3D> buffers(std::max(2u, gpu.GetInfo().framesInFlight));
         for (auto& mesh : buffers)
-            if (!mesh.Upload(&gpu, vertices, indices))
+            if (!mesh.UploadStreamed(&gpu, vertices, indices))
                 return false;
         buffers_ = std::move(buffers);
         active_ = 0;
@@ -414,7 +417,8 @@ private:
 class LakesideDemo final : public Application {
 public:
     explicit LakesideDemo(Options options)
-        : Application({options.cinematic         ? "LuxEngine · Surf Inspection"
+        : Application({options.showcase          ? "LuxEngine · Twilight Coast"
+                       : options.cinematic       ? "LuxEngine · Surf Inspection"
                        : options.beach           ? "LuxEngine · Turquoise Coast"
                        : options.swimmer.empty() ? "LuxEngine · Lakeside at Noon"
                                                  : "LuxEngine · Haerang Swim",
@@ -422,8 +426,17 @@ public:
           options_(std::move(options)) {}
 
     int Run() {
-        const int result = Application::Run();
-        return result == 0 && IsScripted() && !runFinished_ ? 1 : result;
+        try {
+            const int result = Application::Run();
+            if (result == 0 && IsScripted() && !runFinished_) {
+                std::cerr << "Lakeside run ended before collecting its results.\n";
+                return 1;
+            }
+            return result;
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 1;
+        }
     }
 
 private:
@@ -435,14 +448,29 @@ private:
         return !options_.capture.empty() || !options_.sequence.empty();
     }
 
+    void ToggleSurfAudio() {
+        if (AudioEngine::IsMusicPlaying())
+            AudioEngine::StopMusic();
+        else if (!AudioEngine::PlayMusic(AssetPath("LakesideOcean", "surf.wav"), true, .24f))
+            std::cerr << "Could not play the coastal surf ambience.\n";
+    }
+
     void ConfigureFramePacing() {
+        if (options_.uncapped) {
+            if (!GetGpuDevice().SetVSync(false))
+                throw std::runtime_error("Could not disable VSync for uncapped rendering");
+            std::cout << "Frame limit off | VSync off" << '\n';
+            return;
+        }
         if (!IsOpenOcean() || IsCapturing() || options_.smoke ||
             (options_.benchmark && !options_.pacedBenchmark))
             return;
         const auto display = SDL_GetDisplayForWindow(GetWindow().GetNativeHandle());
         const auto* mode = SDL_GetCurrentDisplayMode(display);
         const double refresh = mode && mode->refresh_rate > 0 ? mode->refresh_rate : 60;
-        const auto interval = static_cast<uint32>(std::max(1., std::ceil(refresh / 90.5)));
+        const auto interval = options_.showcase
+                                  ? static_cast<uint32>(std::max(1l, std::lround(refresh / 60.)))
+                                  : static_cast<uint32>(std::max(1., std::ceil(refresh / 90.5)));
         const double target = refresh / interval;
         auto& gpu = GetGpuDevice();
         const bool nativePacing = interval <= gpu.GetInfo().maxVSyncInterval;
@@ -479,6 +507,11 @@ private:
             beachEye_ = {-12.6, 2.15, 11.2};
             beachYaw_ = .57;
             beachPitch_ = -.065;
+        }
+        if (options_.showcase) {
+            beachEye_ = {-8.2, 2.15 + TropicalBed(-8.2, 12.9), 12.9};
+            beachYaw_ = .24;
+            beachPitch_ = -.087;
         }
         breakersEye_ = previousBreakersEye_ =
             options_.shallowInspection ? ShallowsEye : BreakersEye;
@@ -669,7 +702,7 @@ private:
         settings_.temporalAntialiasing = options_.temporalAntialiasing.value_or(IsOpenOcean());
         settings_.rayTracing.waterReflections = settings_.rayTracing.refractions =
             options_.rayTracing;
-        settings_.rayTracing.shadows = options_.beach && options_.rayTracing;
+        settings_.rayTracing.shadows = options_.beach && options_.rayTracing && !options_.showcase;
         settings_.rayTracing.maxDistance = 48;
         settings_.rayTracing.maxBounces = 1;
         if (options_.cinematic) {
@@ -684,7 +717,7 @@ private:
             settings_.shadowResolution = 4096;
             settings_.shadowRange = 92;
             settings_.shadowNormalBias = .012f;
-            settings_.rayTracing.reflections = options_.rayTracing;
+            settings_.rayTracing.reflections = options_.rayTracing && !options_.showcase;
             settings_.rayTracing.maxDistance = 76;
             settings_.bloomIntensity = .14f;
             settings_.bloomThreshold = 1.24f;
@@ -694,10 +727,35 @@ private:
             settings_.vignette = .12f;
             coastalBreakerHeight_ = 1.48f;
         }
+        if (options_.showcase) {
+            settings_.environmentIntensity = .27f;
+            settings_.environmentColor = {.25, .34, .45};
+            settings_.waterReflection.intensity = .19f;
+            settings_.sun.color = {1, .69, .46};
+            settings_.sun.intensity = 1.75f;
+            settings_.fog = {{.36, .53, .69}, .00105f, 900, .09f, CoastalSeaLevel, .40f, false};
+            settings_.fog.densityVariation = .12f;
+            settings_.fog.multipleScattering = .13f;
+            settings_.fog.historyWeight = .16f;
+            settings_.gtaoRadius = 1.2f;
+            settings_.contactShadowDistance = 2.f;
+            settings_.shadowLightAngularRadius = .013f;
+            settings_.textureLodBias = -.25f;
+            settings_.bloomIntensity = .10f;
+            settings_.physicallyBasedBloom = true;
+            settings_.bloomFireflySuppression = .22f;
+            settings_.localExposure = .14f;
+            settings_.colorGrade.saturation = 1.14f;
+            settings_.colorGrade.contrast = 1.06f;
+            settings_.colorGrade.temperatureK = 6200;
+            settings_.vignette = .08f;
+            if (!IsScripted() && AudioEngine::Init())
+                ToggleSurfAudio();
+        }
         const bool supportsDlss = gpu.GetInfo().dlss;
         if (options_.dlss.value_or(false) && !supportsDlss)
             throw std::runtime_error("DLSS was requested but the D3D12 device could not enable it");
-        settings_.dlss = options_.dlss.value_or(options_.cinematic &&
+        settings_.dlss = options_.dlss.value_or(options_.cinematic && !options_.showcase &&
                                                 settings_.temporalAntialiasing && supportsDlss);
         settings_.dlssQuality = settings_.dlss && options_.dlssQuality;
         settings_.temporalAntialiasing |= settings_.dlss;
@@ -705,6 +763,7 @@ private:
             settings_.bloomIntensity = 0;
             settings_.colorGrade = {};
             settings_.vignette = 0;
+            settings_.localExposure = 0;
         }
         fogDensity_ = settings_.fog.density;
         ResetOrbit();
@@ -805,13 +864,18 @@ private:
                 if (!options_.beach || !beachProbe_)
                     return false;
                 return scene_.AddImpulse3D(beachProbe_, {0, 64, 0});
+            case LuxKey::N:
+                if (!options_.showcase || IsScripted() || !AudioEngine::Init())
+                    return false;
+                ToggleSurfAudio();
+                break;
             case LuxKey::R: {
                 auto& ray = settings_.rayTracing;
                 ray.refractions = ray.waterReflections = !ray.waterReflections;
-                if (options_.beach)
+                if (options_.beach && !options_.showcase)
                     ray.shadows = ray.waterReflections;
                 if (options_.cinematic) {
-                    ray.reflections = ray.waterReflections;
+                    ray.reflections = ray.waterReflections && !options_.showcase;
                     settings_.waterReflection.temporalAntialiasing = ray.waterReflections;
                 }
                 break;
@@ -847,8 +911,8 @@ private:
             beachEye_ += walking * (3.6 * dt / std::max(1., std::sqrt(walking.Dot(walking))));
             beachEye_.x = std::clamp(beachEye_.x, -24., .5);
             beachEye_.z = std::clamp(beachEye_.z, -34., 23.);
-            const double height =
-                1.68 + std::max(CoastalSeaLevel, TropicalBed(beachEye_.x, beachEye_.z));
+            const double height = (options_.showcase ? 2.15 : 1.68) +
+                                  std::max(CoastalSeaLevel, TropicalBed(beachEye_.x, beachEye_.z));
             beachEye_.y = std::lerp(beachEye_.y, height, 1 - std::exp(-6 * dt));
         }
         if (!paused_ && !options_.benchmark && !IsCapturing())
@@ -886,8 +950,13 @@ private:
     void StepLake(double dt) {
         time_ += dt;
         if (time_ - waveSampleTime_ >= 1.0 / 30.0 - 1e-8) {
+            const auto start = std::chrono::steady_clock::now();
             if (!ocean_.Update(static_cast<float>(time_)))
                 throw std::runtime_error("Could not sample the animated lake");
+            if (options_.benchmark)
+                benchmarkFftMs_ = std::chrono::duration<double, std::milli>(
+                                      std::chrono::steady_clock::now() - start)
+                                      .count();
             waveSampleTime_ = time_;
         }
         const OceanBuoyancySettings buoyancy{.radius = BuoyRadius, .drag = 5.5};
@@ -1418,9 +1487,11 @@ private:
     }
 
     void DrawSurfEffects(const PerspectiveCamera& camera, double renderTime) {
-        const auto tick = std::floor(renderTime * (options_.cinematic ? 60 : 30) + 1e-6);
+        const auto tick =
+            std::floor(renderTime * (options_.cinematic && !options_.showcase ? 60 : 30) + 1e-6);
         const auto face = (camera.GetPosition() - camera.GetTarget()).Normalized();
-        if (tick != sprayTick_ || face.Dot(sprayFacing_) < .999) {
+        if (tick != sprayTick_ ||
+            ((paused_ || !options_.showcase) && face.Dot(sprayFacing_) < .999)) {
             const auto& view = camera.GetViewMatrix().elements;
             const Vec3 right{view[0], view[4], view[8]};
             const Vec3 up{view[1], view[5], view[9]};
@@ -1497,6 +1568,10 @@ private:
                                        {.baseColor = &sprayTexture_});
     }
 
+    Vec3 BuoySignalColor(uint32 entity) const {
+        return entity == beachProbe_ ? Vec3{1, .48, .12} : Vec3{.22, .85, .64};
+    }
+
     void UpdateWakeVertices() {
         const Vec3 front{std::sin(swimmerYaw_), 0, std::cos(swimmerYaw_)};
         const Vec3 side{front.z, 0, -front.x};
@@ -1537,8 +1612,16 @@ private:
 
     void OnRender(float) override {
         auto& gpu = GetGpuDevice();
-        if (options_.benchmark && benchmarkFrames_)
+        if (options_.benchmark)
+            benchmarkRenderBegin_ = SDL_GetTicksNS();
+        if (options_.benchmark && benchmarkFrames_) {
+            benchmarkFftMs_ = 0;
+            const auto start = std::chrono::steady_clock::now();
             StepLake(GetFixedUpdateStep());
+            benchmarkSimulationMs_ =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                    .count();
+        }
         const double blend = IsScripted() || paused_ ? 1. : GetRenderInterpolationAlpha();
         const double renderTime = std::max(0., time_ - (1 - blend) * GetFixedUpdateStep());
         const auto actorPosition =
@@ -1580,6 +1663,9 @@ private:
                 Vec3 eye = scripted ? (options_.shallowInspection ? ShallowsEye : BreakersEye)
                                     : previousBreakersEye_ + (breakersEye_ - previousBreakersEye_) *
                                                                  GetRenderInterpolationAlpha();
+                if (options_.benchmark && !options_.shallowInspection)
+                    eye += Vec3{1.2 * std::sin(.55 * time_), .22 * std::sin(.38 * time_),
+                                3 * (std::cos(.35 * time_) - 1)};
                 if (const auto surface = LakeSurface(eye))
                     eye.y = std::max(eye.y, surface->displacement.y + (scripted ? .38 : .18));
                 camera.SetPosition(eye);
@@ -1638,12 +1724,28 @@ private:
         if (IsOpenOcean())
             coastalWater = CoastalWaterFrame{static_cast<float>(std::fmod(renderTime, 256.)),
                                              coastalBreakerHeight_, options_.beach ? 1.f : 0.f};
-        renderer_.BeginScene(camera, settings_, options_.cinematic ? .96f : .9f, {}, coastalWater);
+        const auto entities = scene_.GetEntities();
+        std::array<PointLight, 3> signals{};
+        size_t signalCount = 0;
+        if (options_.showcase)
+            for (auto entity : entities) {
+                if (entity.GetComponent<Rigidbody3DComponent>().type != BodyType::Dynamic ||
+                    signalCount == signals.size())
+                    continue;
+                const auto& p = entity.GetComponent<TransformComponent>().position;
+                signals[signalCount++] = {p + Vec3{0, .47, 0}, BuoySignalColor(entity.GetId()),
+                                          6.5f, 6.f};
+            }
+        renderer_.BeginScene(camera, settings_, options_.cinematic ? .96f : .9f,
+                             std::span(signals).first(signalCount), coastalWater);
         mistVolumes_ = options_.cinematic && options_.seaMist && settings_.fog.density > 0
                            ? SubmitSeaMist()
                            : 0;
+        const auto shoreStart = options_.benchmark ? SDL_GetTicksNS() : 0;
         if (options_.beach)
-            tropicalShore_.Draw(renderer_);
+            tropicalShore_.Draw(renderer_, options_.showcase);
+        if (options_.benchmark)
+            benchmarkShoreMs_ = double(SDL_GetTicksNS() - shoreStart) / 1e6;
         if (!IsOpenOcean()) {
             Material3D earth;
             earth.alphaMode = MaterialAlphaMode::Opaque;
@@ -1674,7 +1776,7 @@ private:
         Material3D marker;
         marker.alphaMode = MaterialAlphaMode::Opaque;
         marker.roughness = .33f;
-        for (auto entity : scene_.GetEntities()) {
+        for (auto entity : entities) {
             if (entity.GetComponent<Rigidbody3DComponent>().type != BodyType::Dynamic)
                 continue;
             const auto& p = entity.GetComponent<TransformComponent>().position;
@@ -1684,6 +1786,18 @@ private:
                                Mat4::Translate(p) * Mat4::RotateX(std::atan2(n.z, n.y)) *
                                    Mat4::RotateZ(-std::atan2(n.x, n.y)),
                                marker);
+            if (options_.showcase) {
+                Material3D housing;
+                housing.albedoColor = {.09, .11, .12, 1};
+                housing.metallic = .7f;
+                housing.roughness = .43f;
+                renderer_.DrawCube(p + Vec3{0, .40, 0}, {.09, .15, .09}, housing);
+                renderer_.DrawCube(p + Vec3{0, .53, 0}, {.16, .034, .16}, housing);
+                Material3D lens;
+                lens.albedoColor = {.10, .10, .10, 1};
+                lens.emissive = BuoySignalColor(entity.GetId()) * 5.5;
+                renderer_.DrawCube(p + Vec3{0, .482, 0}, {.115, .078, .115}, lens);
+            }
         }
         if (swimmer_.IsLoaded())
             swimmer_.Draw(renderer_, actorPosition, actorYaw);
@@ -1713,6 +1827,12 @@ private:
                 water.roughness = .077f;
                 water.normalScale = .36f;
             }
+            if (options_.showcase) {
+                water.albedoColor = {.019, .245, .305, .95};
+                water.water->absorption = {.54, .108, .076};
+                water.roughness = .095f;
+                water.normalScale = .32f;
+            }
             auto distant = water;
             distant.roughness = .10f;
             renderer_.DrawMesh(horizon_, Mat4::Translate(waterCenter), distant);
@@ -1741,7 +1861,12 @@ private:
         }
         if (IsOpenOcean())
             DrawSurfEffects(camera, renderTime);
+        const auto sceneSubmitStart = options_.benchmark ? SDL_GetTicksNS() : 0;
         renderer_.EndScene();
+        if (options_.benchmark) {
+            benchmarkRenderEnd_ = SDL_GetTicksNS();
+            benchmarkSceneSubmitMs_ = double(benchmarkRenderEnd_ - sceneSubmitStart) / 1e6;
+        }
         const auto stats = gpu.GetFrameStats();
         if (IsCapturing() && renderer_.IsEnvironmentReady() && stats.waterReflectionPasses == 1 &&
             (!options_.cinematic || renderer_.IsWaterReflectionReady())) {
@@ -1762,6 +1887,13 @@ private:
         if (!IsScripted()) {
             PaceFrame(now);
             return;
+        }
+        if (options_.benchmark && !frames_ && !benchmarkFrames_) {
+            const auto firstFrame = std::chrono::steady_clock::now();
+            std::cout << "first_present_ms="
+                      << std::chrono::duration<double, std::milli>(firstFrame - start_).count()
+                      << '\n';
+            start_ = firstFrame;
         }
         auto& gpu = GetGpuDevice();
         const auto stats = gpu.GetFrameStats();
@@ -1788,6 +1920,8 @@ private:
                 throw std::runtime_error("Lakeside asset error: " + renderer_.GetLastAssetError());
             if (options_.dlss.value_or(false) && !stats.dlssPasses)
                 throw std::runtime_error("DLSS was requested but did not render this frame");
+            if (options_.showcase && !options_.dlss.value_or(false) && stats.dlssPasses)
+                throw std::runtime_error("The native showcase rendered a DLSS pass");
             if (captureRequested_) {
                 if (!options_.sequence.empty()) {
                     char filename[24];
@@ -1814,7 +1948,11 @@ private:
                           << options_.postProcessing << " | mist volumes " << mistVolumes_
                           << " | foam half-life "
                           << options_.foamHalfLife.value_or(options_.cinematic ? 1.35 : 0.)
-                          << " | wave impacts " << beachImpacts_ << '\n';
+                          << " | wave impacts " << beachImpacts_;
+                if (options_.showcase)
+                    std::cout << " | showcase 1 | fog passes " << stats.volumetricFogPasses
+                              << " | draw calls " << stats.drawCalls;
+                std::cout << '\n';
             } else if (options_.beach) {
                 std::cout << gpu.GetInfo().deviceName << " | beach smoke | wave impacts "
                           << beachImpacts_ << " | ray-traced passes " << stats.rayTracedPasses
@@ -1850,6 +1988,8 @@ private:
             throw std::runtime_error("Lakeside benchmark did not render the expected frame");
         if (options_.dlss.value_or(false) && !stats.dlssPasses)
             throw std::runtime_error("DLSS was requested but did not render the benchmark frame");
+        if (options_.showcase && !options_.dlss.value_or(false) && stats.dlssPasses)
+            throw std::runtime_error("The native benchmark rendered a DLSS pass");
         if (++benchmarkFrames_ < WarmupFrames)
             return;
         if (stats.gpuTimingFrame > lastTimingFrame_) {
@@ -1862,6 +2002,16 @@ private:
                 lastPresented_ = presented;
                 frameTimes_.push_back(stats.gpuTimeMs);
                 shadowTimes_.push_back(stats.gpuShadowTimeMs);
+                simulationTimes_.push_back(benchmarkSimulationMs_);
+                uploadWaitTimes_.push_back(stats.uploadWaitMs);
+                gpuWaitTimes_.push_back(stats.cpuWaitMs);
+                renderCpuTimes_.push_back(double(benchmarkRenderEnd_ - benchmarkRenderBegin_) /
+                                          1e6);
+                submitAndPresentTimes_.push_back(double(presented - benchmarkRenderEnd_) / 1e6);
+                shoreCpuTimes_.push_back(benchmarkShoreMs_);
+                sceneSubmitTimes_.push_back(benchmarkSceneSubmitMs_);
+                if (benchmarkFftMs_ > 0)
+                    fftTimes_.push_back(benchmarkFftMs_);
             }
         }
         if (frameTimes_.size() == Samples) {
@@ -1871,6 +2021,12 @@ private:
             std::sort(frameTimes_.begin(), frameTimes_.end());
             std::sort(shadowTimes_.begin(), shadowTimes_.end());
             std::sort(presentTimes_.begin(), presentTimes_.end());
+            const auto p95 = [](std::vector<double>& times) {
+                if (times.empty())
+                    return 0.;
+                std::sort(times.begin(), times.end());
+                return times[static_cast<size_t>(std::ceil(times.size() * .95)) - 1];
+            };
             uint32 width = 0, height = 0;
             GetWindow().GetFramebufferSize(width, height);
             std::cout << "Lakeside " << gpu.GetInfo().deviceName << " | " << width << 'x' << height
@@ -1890,7 +2046,14 @@ private:
                       << options_.cinematic << " | mist volumes " << mistVolumes_
                       << " | present ms p95 " << presentTimes_[presentTimes_.size() * 95 / 100 - 1]
                       << " p99 " << presentTimes_[presentTimes_.size() * 99 / 100 - 1]
-                      << " | beach " << options_.beach << " | ocean grid "
+                      << " | CPU simulation ms p95 " << p95(simulationTimes_)
+                      << " | CPU FFT update ms p95 " << p95(fftTimes_) << " | upload wait ms p95 "
+                      << p95(uploadWaitTimes_) << " | CPU GPU wait ms p95 " << p95(gpuWaitTimes_)
+                      << " | CPU render ms p95 " << p95(renderCpuTimes_) << " | shore CPU ms p95 "
+                      << p95(shoreCpuTimes_) << " | scene recording ms p95 "
+                      << p95(sceneSubmitTimes_) << " | submit and present ms p95 "
+                      << p95(submitAndPresentTimes_) << " | beach " << options_.beach
+                      << " | ocean grid "
                       << (options_.beach  ? options_.oceanGrid
                           : IsOpenOcean() ? 256
                                           : 128)
@@ -1929,6 +2092,12 @@ private:
     uint32 benchmarkWidth_ = 0, benchmarkHeight_ = 0;
     uint64 lastTimingFrame_ = 0, lastPresented_ = 0, framePeriod_ = 0, frameDeadline_ = 0;
     std::vector<double> frameTimes_, shadowTimes_, presentTimes_;
+    std::vector<double> simulationTimes_, uploadWaitTimes_, fftTimes_;
+    std::vector<double> gpuWaitTimes_, renderCpuTimes_, submitAndPresentTimes_;
+    std::vector<double> shoreCpuTimes_, sceneSubmitTimes_;
+    uint64 benchmarkRenderBegin_ = 0, benchmarkRenderEnd_ = 0;
+    double benchmarkSimulationMs_ = 0, benchmarkFftMs_ = 0;
+    double benchmarkShoreMs_ = 0, benchmarkSceneSubmitMs_ = 0;
     double time_ = 0, waveSampleTime_ = 0;
     float coastalBreakerHeight_ = 0;
     std::chrono::steady_clock::time_point start_, firstTimingSample_;
@@ -2000,13 +2169,15 @@ int Run(int argc, char** argv) {
         "[--tick 0..600] [--view default|shore|waterline|breakers|shallows|aerial|swimmer] "
         "[--pitch RADIANS] "
         "[--rt on|off] [--taa on|off] [--dlss on|off|quality] [--post on|off] "
-        "[--fixed-window] [--swimmer PATH.fbx] [--sea-mist on|off] [--foam-half-life SECONDS] "
-        "[--beach | --cinematic] [--ocean-grid 128|256] [--size WIDTHxHEIGHT]\n";
+        "[--uncapped] [--fixed-window] [--swimmer PATH.fbx] [--sea-mist on|off] "
+        "[--foam-half-life SECONDS] "
+        "[--beach | --cinematic | --showcase] [--ocean-grid 128|256] [--size WIDTHxHEIGHT]\n";
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << usage
                   << "WASD: swim and walk. Right drag: orbit. Wheel: zoom. Home: reset camera. "
                      "V: wave camera. Space: pause. F: fog. R: water rays. "
-                     "C: radiance cascades. P: launch the beach buoy. Escape: quit.\n";
+                     "C: radiance cascades. P: launch the beach buoy. "
+                     "N: showcase surf audio. Escape: quit.\n";
         return 0;
     }
     const auto invalidOptions = [usage] {
@@ -2015,15 +2186,21 @@ int Run(int argc, char** argv) {
     };
     Options options;
     bool explicitView = false, explicitSize = false, explicitGrid = false;
+    bool explicitRayTracing = false;
     for (int index = 1; index < argc; ++index) {
         const std::string_view name(argv[index]);
         if (name == "--fixed-window") {
             options.fixedWindow = true;
             continue;
         }
-        if (name == "--beach" || name == "--cinematic") {
+        if (name == "--uncapped") {
+            options.uncapped = true;
+            continue;
+        }
+        if (name == "--beach" || name == "--cinematic" || name == "--showcase") {
             options.beach = true;
-            options.cinematic |= name == "--cinematic";
+            options.cinematic |= name != "--beach";
+            options.showcase |= name == "--showcase";
             continue;
         }
         if (name == "--smoke-test" || name == "--benchmark" || name == "--benchmark-paced") {
@@ -2111,6 +2288,7 @@ int Run(int argc, char** argv) {
             explicitGrid = true;
         } else if (name == "--rt" && (value == "on" || value == "off")) {
             options.rayTracing = value == "on";
+            explicitRayTracing = true;
         } else if (name == "--taa" && (value == "on" || value == "off")) {
             options.temporalAntialiasing = value == "on";
         } else if (name == "--dlss" && (value == "on" || value == "off" || value == "quality")) {
@@ -2124,6 +2302,8 @@ int Run(int argc, char** argv) {
             return invalidOptions();
         }
     }
+    if (options.uncapped && options.pacedBenchmark)
+        return invalidOptions();
     if (unsigned(options.smoke) + unsigned(options.benchmark) + unsigned(!options.capture.empty()) +
             unsigned(!options.sequence.empty()) >
         1)
@@ -2132,12 +2312,19 @@ int Run(int argc, char** argv) {
         (!options.beach && (explicitGrid || options.view == CameraView::Aerial ||
                             options.view == CameraView::Breakers)))
         return invalidOptions();
+    if (options.showcase && !explicitGrid)
+        options.oceanGrid = 128;
+    if (options.showcase && !explicitRayTracing)
+        options.rayTracing = false;
     if (options.smoke && !explicitSize) {
         options.width = 640;
         options.height = 360;
     } else if (options.view == CameraView::Aerial && !explicitSize) {
         options.width = 1080;
         options.height = 1920;
+    } else if (options.showcase && !explicitSize) {
+        options.width = 1280;
+        options.height = 720;
     }
     if (options.swimmer.empty() && !options.beach) {
         const auto bundled = PathFromUtf8(AssetPath("HaerangSwim", "swimmer.fbx"));

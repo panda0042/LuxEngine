@@ -10,10 +10,17 @@
 #include <fstream>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 
 namespace LuxEngine {
 namespace {
@@ -58,26 +65,113 @@ struct FileStamp {
     fs::path resolved;
     fs::file_time_type modified;
     uintmax_t size = 0;
+#if defined(_WIN32)
+    struct NativeIdentity {
+        uint64_t written;
+        uint64_t fileIndex;
+        uint32_t volume;
+        bool operator==(const NativeIdentity&) const = default;
+    };
+
+    std::optional<NativeIdentity> native;
+#endif
 };
 
+#if defined(_WIN32)
+std::optional<FileStamp> ProbeWindowsFile(const fs::path& path) {
+    const auto raw = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (raw == INVALID_HANDLE_VALUE)
+        return std::nullopt;
+    const std::unique_ptr<void, decltype(&CloseHandle)> file(raw, CloseHandle);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file.get(), &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)))
+        return std::nullopt;
+    std::array<wchar_t, 512> local{};
+    const auto canonicalName = [&](wchar_t* output, DWORD capacity) {
+        return GetFinalPathNameByHandleW(file.get(), output, capacity,
+                                         FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    };
+    const auto length = canonicalName(local.data(), static_cast<DWORD>(local.size()));
+    if (!length)
+        return std::nullopt;
+    std::wstring large;
+    std::wstring_view name;
+    if (length < local.size()) {
+        name = {local.data(), length};
+    } else {
+        large.resize(length);
+        const auto written = canonicalName(large.data(), length);
+        if (!written || written >= length)
+            return std::nullopt;
+        name = {large.data(), written};
+    }
+    fs::path resolved;
+    if (name.starts_with(L"\\\\?\\UNC\\")) {
+        resolved = std::wstring(L"\\\\") + std::wstring(name.substr(8));
+    } else if (name.starts_with(L"\\\\?\\") && name.size() >= 7 && name[5] == L':' &&
+               name[6] == L'\\') {
+        resolved = name.substr(4);
+    } else {
+        return std::nullopt;
+    }
+    const auto combine = [](DWORD high, DWORD low) { return (uint64_t{high} << 32) | low; };
+    return FileStamp{path,
+                     std::move(resolved),
+                     {},
+                     combine(info.nFileSizeHigh, info.nFileSizeLow),
+                     FileStamp::NativeIdentity{combine(info.ftLastWriteTime.dwHighDateTime,
+                                                       info.ftLastWriteTime.dwLowDateTime),
+                                               combine(info.nFileIndexHigh, info.nFileIndexLow),
+                                               info.dwVolumeSerialNumber}};
+}
+#endif
+
+std::optional<FileStamp> ProbeFile(const fs::path& path) {
+#if defined(_WIN32)
+    if (auto native = ProbeWindowsFile(path))
+        return native;
+#endif
+    std::error_code error;
+    auto resolved = fs::canonical(path, error);
+    if (error)
+        return std::nullopt;
+    const fs::directory_entry entry(resolved, error);
+    if (error || !entry.is_regular_file(error) || error)
+        return std::nullopt;
+    const auto size = entry.file_size(error);
+    if (error)
+        return std::nullopt;
+    const auto modified = entry.last_write_time(error);
+    if (error)
+        return std::nullopt;
+    return FileStamp{path, std::move(resolved), modified, size};
+}
+
 FileStamp Stamp(const fs::path& path) {
-    const auto resolved = fs::canonical(path);
-    Require(fs::is_regular_file(resolved), "glTF 리소스가 일반 파일이 아닙니다.");
-    const auto size = fs::file_size(resolved);
+    auto stamp = ProbeFile(path);
+    Require(stamp.has_value(), "glTF 리소스가 일반 파일이 아닙니다.");
+    const auto size = stamp->size;
     Require(size > 0 && size <= MaxFileBytes,
             "glTF 리소스는 비어 있지 않고 64 MiB 이하여야 합니다.");
-    return {path, resolved, fs::last_write_time(resolved), size};
+    return std::move(*stamp);
+}
+
+bool SameFileStamp(const FileStamp& expected, const FileStamp& actual) {
+    if (actual.resolved != expected.resolved || actual.size != expected.size)
+        return false;
+#if defined(_WIN32)
+    if (expected.native || actual.native)
+        return expected.native == actual.native;
+#endif
+    return expected.modified == actual.modified;
 }
 
 bool Current(const FileStamp& stamp) {
-    std::error_code status;
-    const auto resolved = fs::canonical(stamp.requested, status);
-    if (status || resolved != stamp.resolved || !fs::is_regular_file(resolved, status) || status)
-        return false;
-    const auto size = fs::file_size(resolved, status);
-    if (status || size != stamp.size)
-        return false;
-    return fs::last_write_time(resolved, status) == stamp.modified && !status;
+    const auto actual = ProbeFile(stamp.requested);
+    return actual && SameFileStamp(stamp, *actual);
 }
 
 std::vector<uint8> Snapshot(const FileStamp& stamp) {
@@ -645,7 +739,7 @@ struct Importer {
 
 struct CachedModel {
     std::weak_ptr<ModelAsset> model;
-    std::vector<FileStamp> files;
+    std::shared_ptr<const std::vector<FileStamp>> files;
 };
 
 std::mutex cacheMutex;
@@ -677,30 +771,45 @@ Ref<ModelAsset> ModelAsset::ReadGltf(const std::string& filepath, std::string& e
                 "glTF 원본 경로가 올바르지 않습니다.");
         const auto requested = fs::absolute(Path(filepath));
         const auto requestedKey = Utf8(requested);
+        std::shared_ptr<const std::vector<FileStamp>> checkedFiles;
+        Ref<ModelAsset> direct;
         {
             const std::lock_guard lock(cacheMutex);
             if (const auto found = requestedModels.find(requestedKey);
                 found != requestedModels.end())
                 fallback = found->second.lock();
-            if (!fallback)
-                if (const auto found = cache.find(requestedKey); found != cache.end())
-                    fallback = found->second.model.lock();
+            if (const auto found = cache.find(requestedKey); found != cache.end()) {
+                direct = found->second.model.lock();
+                if (!fallback)
+                    fallback = direct;
+                if (direct && found->second.files->front().requested == requested)
+                    checkedFiles = found->second.files;
+            }
         }
+        if (checkedFiles && std::ranges::all_of(*checkedFiles, Current))
+            return direct;
         auto stamp = Stamp(requested);
         const auto key = Utf8(stamp.resolved);
+        CachedModel canonical;
         {
             const std::lock_guard lock(cacheMutex);
-            const auto found = cache.find(key);
-            if (found != cache.end()) {
-                if (auto model = found->second.model.lock()) {
-                    if (std::ranges::all_of(found->second.files, Current)) {
-                        RememberRequestedModel(requestedKey, key, model);
-                        return model;
-                    }
-                    if (!fallback)
-                        fallback = std::move(model);
+            if (const auto found = cache.find(key); found != cache.end())
+                canonical = found->second;
+        }
+        if (auto model = canonical.model.lock()) {
+            if (canonical.files != checkedFiles &&
+                std::ranges::all_of(*canonical.files, [&](const FileStamp& file) {
+                    return file.requested == requested ? SameFileStamp(file, stamp) : Current(file);
+                })) {
+                const std::lock_guard lock(cacheMutex);
+                if (const auto found = cache.find(key);
+                    found != cache.end() && found->second.files == canonical.files) {
+                    RememberRequestedModel(requestedKey, key, model);
+                    return model;
                 }
             }
+            if (!fallback)
+                fallback = std::move(model);
         }
         auto bytes = Snapshot(stamp);
         ResourceFiles files{stamp.resolved.parent_path(), {std::move(stamp)}};
@@ -732,7 +841,7 @@ Ref<ModelAsset> ModelAsset::ReadGltf(const std::string& filepath, std::string& e
             const auto found = cache.find(key);
             if (found != cache.end()) {
                 if (auto existing = found->second.model.lock();
-                    existing && std::ranges::all_of(found->second.files, Current)) {
+                    existing && std::ranges::all_of(*found->second.files, Current)) {
                     RememberRequestedModel(requestedKey, key, existing);
                     return existing;
                 }
@@ -742,7 +851,9 @@ Ref<ModelAsset> ModelAsset::ReadGltf(const std::string& filepath, std::string& e
                 if (cache.size() >= MaxExternalFiles)
                     cache.erase(cache.begin());
             }
-            cache.insert_or_assign(key, CachedModel{model, std::move(files.stamps)});
+            cache.insert_or_assign(
+                key, CachedModel{model, std::make_shared<const std::vector<FileStamp>>(
+                                            std::move(files.stamps))});
             RememberRequestedModel(requestedKey, key, model);
         }
         return model;

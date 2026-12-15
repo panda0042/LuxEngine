@@ -36,6 +36,7 @@ public:
     void Shutdown() noexcept;
 
     void Close();
+    double GetDroppedUpdateSeconds() const noexcept;
 
     virtual void OnEvent(Event& e);
 

@@ -86,6 +86,135 @@ void ScenePhysicsWorld::RememberKinematicLocalPoses(const Scene& scene) {
     }
 }
 
+const char* ScenePhysicsWorld::DescribeBody(const Scene& scene, Scene::WorldMatrices& transforms,
+                                            uint32 id, bool planar, PhysicsBodyDescription& body,
+                                            TransformComponent& transform) {
+    const auto* capsule =
+        planar ? nullptr : scene.TryGetComponent<CapsuleCollider3DComponent>(id);
+    const auto* box = planar ? nullptr : scene.TryGetComponent<BoxCollider3DComponent>(id);
+    const auto* mesh =
+        planar ? nullptr : scene.TryGetComponent<TriangleMeshCollider3DComponent>(id);
+    const auto* rigid3D = planar ? nullptr : scene.TryGetComponent<Rigidbody3DComponent>(id);
+    const auto* rigid2D = planar ? scene.TryGetComponent<Rigidbody2DComponent>(id) : nullptr;
+    if ((capsule && box) || (mesh && (box || capsule)))
+        return mesh ? "Triangle mesh and another 3D collider cannot coexist"
+                    : "Box and Capsule colliders cannot coexist";
+    if (mesh && rigid3D && rigid3D->type != BodyType::Static)
+        return "Triangle mesh requires a static body";
+    const auto* local = scene.TryGetComponent<TransformComponent>(id);
+    if (!local)
+        return "missing collider transform";
+    const bool parented = scene.GetParent(id) != 0;
+    const auto matrix = parented ? transforms.World(id) : local->GetTransform();
+    if (!FiniteMatrix(matrix))
+        return "non-finite world transform";
+    if (!OrthogonalPhysicsAxes(matrix, planar ? 2 : 3))
+        return "degenerate or sheared collider transform is unsupported";
+    try {
+        transform = parented ? transforms.Transform(id, matrix) : *local;
+    } catch (const std::logic_error&) {
+        return "invalid world transform";
+    }
+    body.entity = id;
+    body.position = transform.position;
+    body.rotation = transform.rotation;
+    if (planar) {
+        const auto& collider = scene.GetComponent<BoxCollider2DComponent>(id);
+        body.size = {collider.size.x * std::abs(transform.scale.x),
+                     collider.size.y * std::abs(transform.scale.y), .2f};
+        body.offset = {collider.offset.x * transform.scale.x,
+                       collider.offset.y * transform.scale.y, 0};
+        body.trigger = collider.isTrigger;
+        if (rigid2D) {
+            body.type = rigid2D->type;
+            body.velocity = {rigid2D->velocity.x, rigid2D->velocity.y, 0};
+            body.gravityScale = rigid2D->gravityScale;
+            body.mass = rigid2D->mass;
+        }
+    } else {
+        if (mesh) {
+            body.shape = ColliderShape3D::TriangleMesh;
+            body.size = transform.scale;
+            body.mesh = mesh->mesh;
+        } else {
+            const Vec3 scale{std::abs(transform.scale.x), std::abs(transform.scale.y),
+                             std::abs(transform.scale.z)};
+            if (capsule) {
+                if (!UniformScale(scale))
+                    return "Capsule requires uniform world scale";
+                body.shape = ColliderShape3D::Capsule;
+                body.radius = capsule->radius * scale.y;
+                body.halfHeight = capsule->halfHeight * scale.y;
+            } else
+                body.size = {box->size.x * scale.x, box->size.y * scale.y,
+                             box->size.z * scale.z};
+            const auto& offset = capsule ? capsule->offset : box->offset;
+            body.offset = {offset.x * transform.scale.x, offset.y * transform.scale.y,
+                           offset.z * transform.scale.z};
+            body.trigger = capsule ? capsule->isTrigger : box->isTrigger;
+        }
+        if (rigid3D) {
+            body.type = rigid3D->type;
+            body.velocity = rigid3D->velocity;
+            body.gravityScale = rigid3D->gravityScale;
+            body.mass = rigid3D->mass;
+        }
+    }
+    return nullptr;
+}
+
+const char* ScenePhysicsWorld::DescribeCharacter(const Scene& scene,
+                                                 Scene::WorldMatrices& transforms, uint32 id,
+                                                 const TransformComponent* local, uint32 parent,
+                                                 CharacterController3DComponent& settings,
+                                                 Vec3& position) {
+    if (!local)
+        return "requires a Transform component";
+    TransformComponent pose = *local;
+    if (parent) {
+        try {
+            const auto matrix = transforms.World(id);
+            if (!FiniteMatrix(matrix) || !OrthogonalPhysicsAxes(matrix, 3))
+                return "non-finite, degenerate or sheared world transform";
+            pose = transforms.Transform(id, matrix);
+        } catch (const std::logic_error&) {
+            return "invalid world transform";
+        }
+    } else if (!std::isfinite(pose.rotation.x) || !std::isfinite(pose.rotation.y) ||
+               !std::isfinite(pose.rotation.z) || !std::isfinite(pose.scale.x) ||
+               !std::isfinite(pose.scale.y) || !std::isfinite(pose.scale.z)) {
+        return "non-finite world transform";
+    }
+    if (!UniformScale(pose.scale))
+        return "requires uniform world scale";
+    position = pose.position;
+    const double scale = std::abs(pose.scale.y);
+    settings = scene.GetComponent<CharacterController3DComponent>(id);
+    settings.radius *= scale;
+    settings.halfHeight *= scale;
+    settings.stepHeight *= scale;
+    return nullptr;
+}
+
+const char* ScenePhysicsWorld::ValidateAuthoredBody(const Scene& scene,
+                                                    Scene::WorldMatrices& transforms, uint32 id,
+                                                    bool planar) {
+    if (scene.HasComponent<CharacterController3DComponent>(id)) {
+        CharacterController3DComponent settings;
+        Vec3 position;
+        if (const auto* error = DescribeCharacter(scene, transforms, id,
+                                                  scene.TryGetComponent<TransformComponent>(id),
+                                                  scene.GetParent(id), settings, position))
+            return error;
+        return PhysicsWorld::CharacterValidationError(settings, position);
+    }
+    PhysicsBodyDescription body;
+    TransformComponent transform;
+    if (const auto* error = DescribeBody(scene, transforms, id, planar, body, transform))
+        return error;
+    return PhysicsWorld::BodyValidationError(body);
+}
+
 void ScenePhysicsWorld::Step(Scene& scene, std::span<const uint32> entities, double dt,
                              uint32 index, uint32 count,
                              const std::unordered_map<uint32, Vec3>& rootMotion,
@@ -98,13 +227,14 @@ void ScenePhysicsWorld::Step(Scene& scene, std::span<const uint32> entities, dou
     }
     error_.clear();
     const auto& settings = scene.GetSettings();
+    world_.ConfigureSimulation(settings.physicsWorkers, settings.physicsSleeping);
     const auto gravity2D =
         settings.overrideGravity ? settings.gravity : PhysicsEngine::GetGravity2D();
     const auto gravity = planar_                    ? Vec3{gravity2D.x, gravity2D.y, 0}
                          : settings.overrideGravity ? settings.gravity3D
                                                     : PhysicsEngine::GetGravity3D();
-    std::vector<PhysicsBodyDescription> descriptions;
-    descriptions.reserve(entities.size());
+    descriptions_.clear();
+    descriptions_.reserve(entities.size());
 
     struct AppliedMotion {
         Vec3 drive;
@@ -113,101 +243,21 @@ void ScenePhysicsWorld::Step(Scene& scene, std::span<const uint32> entities, dou
 
     std::unordered_map<uint32, AppliedMotion> animationVelocities;
     active_.clear();
+    worldPoseBodies_.clear();
+    Scene::WorldMatrices transforms(scene);
     for (const auto id : entities) {
         auto* rigid2D = planar_ ? scene.TryGetComponent<Rigidbody2DComponent>(id) : nullptr;
         if (rigid2D)
             rigid2D->isGrounded = false;
-        const auto* capsule =
-            planar_ ? nullptr : scene.TryGetComponent<CapsuleCollider3DComponent>(id);
-        const auto* box = planar_ ? nullptr : scene.TryGetComponent<BoxCollider3DComponent>(id);
-        const auto* mesh =
-            planar_ ? nullptr : scene.TryGetComponent<TriangleMeshCollider3DComponent>(id);
-        const auto* rigid3D = planar_ ? nullptr : scene.TryGetComponent<Rigidbody3DComponent>(id);
-        if ((capsule && box) || (mesh && (box || capsule))) {
-            if (error_.empty())
-                error_ = "Jolt physics entity #" + std::to_string(id) +
-                         (mesh ? ": Triangle mesh and another 3D collider cannot coexist"
-                               : ": Box and Capsule colliders cannot coexist");
+        if (!scene.HasComponent<TransformComponent>(id))
             continue;
-        }
-        if (mesh && rigid3D && rigid3D->type != BodyType::Static) {
-            if (error_.empty())
-                error_ = "Jolt physics entity #" + std::to_string(id) +
-                         ": Triangle mesh requires a static body";
-            continue;
-        }
-        {
-            const auto matrix = scene.GetWorldMatrix(id);
-            if (!FiniteMatrix(matrix)) {
-                if (error_.empty())
-                    error_ = "Jolt physics entity #" + std::to_string(id) +
-                             ": non-finite world transform";
-                continue;
-            }
-            if (!OrthogonalPhysicsAxes(matrix, planar_ ? 2 : 3)) {
-                if (error_.empty())
-                    error_ = "Jolt physics entity #" + std::to_string(id) +
-                             ": degenerate or sheared collider transform is unsupported";
-                continue;
-            }
-        }
+        const bool parented = scene.GetParent(id) != 0;
         TransformComponent transform;
-        try {
-            transform = scene.GetWorldTransform(id);
-        } catch (const std::logic_error&) {
-            if (error_.empty())
-                error_ = "Jolt physics entity #" + std::to_string(id) + ": invalid world transform";
-            continue;
-        }
         PhysicsBodyDescription body;
-        body.entity = id;
-        body.position = transform.position;
-        body.rotation = transform.rotation;
-        if (planar_) {
-            const auto& collider = scene.GetComponent<BoxCollider2DComponent>(id);
-            body.size = {collider.size.x * std::abs(transform.scale.x),
-                         collider.size.y * std::abs(transform.scale.y), .2f};
-            body.offset = {collider.offset.x * transform.scale.x,
-                           collider.offset.y * transform.scale.y, 0};
-            body.trigger = collider.isTrigger;
-            if (rigid2D) {
-                body.type = rigid2D->type;
-                body.velocity = {rigid2D->velocity.x, rigid2D->velocity.y, 0};
-                body.gravityScale = rigid2D->gravityScale;
-                body.mass = rigid2D->mass;
-            }
-        } else {
-            if (mesh) {
-                body.shape = ColliderShape3D::TriangleMesh;
-                body.size = transform.scale;
-                body.mesh = mesh->mesh;
-            } else {
-                const Vec3 scale{std::abs(transform.scale.x), std::abs(transform.scale.y),
-                                 std::abs(transform.scale.z)};
-                if (capsule) {
-                    if (!UniformScale(scale)) {
-                        if (error_.empty())
-                            error_ = "Jolt physics entity #" + std::to_string(id) +
-                                     ": Capsule requires uniform world scale";
-                        continue;
-                    }
-                    body.shape = ColliderShape3D::Capsule;
-                    body.radius = capsule->radius * scale.y;
-                    body.halfHeight = capsule->halfHeight * scale.y;
-                } else
-                    body.size = {box->size.x * scale.x, box->size.y * scale.y,
-                                 box->size.z * scale.z};
-                const auto& offset = capsule ? capsule->offset : box->offset;
-                body.offset = {offset.x * transform.scale.x, offset.y * transform.scale.y,
-                               offset.z * transform.scale.z};
-                body.trigger = capsule ? capsule->isTrigger : box->isTrigger;
-            }
-            if (rigid3D) {
-                body.type = rigid3D->type;
-                body.velocity = rigid3D->velocity;
-                body.gravityScale = rigid3D->gravityScale;
-                body.mass = rigid3D->mass;
-            }
+        if (const auto* error = DescribeBody(scene, transforms, id, planar_, body, transform)) {
+            if (error_.empty())
+                error_ = "Jolt physics entity #" + std::to_string(id) + ": " + error;
+            continue;
         }
         if (index == 0 && !characters.empty() && body.type == BodyType::Kinematic) {
             const auto previous = previousKinematicLocals_.find(id);
@@ -224,7 +274,7 @@ void ScenePhysicsWorld::Step(Scene& scene, std::span<const uint32> entities, dou
                          ancestor = scene.GetParent(ancestor))
                         authoredHierarchy =
                             scene.GetPhysicsCollider(ancestor) == Scene::PhysicsCollider::None;
-                    const auto parentWorld = scene.GetWorldMatrix(parent);
+                    const auto parentWorld = transforms.World(parent);
                     if (authoredHierarchy && FiniteMatrix(parentWorld) &&
                         !std::ranges::equal(parentWorld.elements,
                                             previous->second.parentWorld.elements)) {
@@ -267,10 +317,21 @@ void ScenePhysicsWorld::Step(Scene& scene, std::span<const uint32> entities, dou
             animationVelocities.emplace(
                 id, AppliedMotion{velocity, body.velocity + gravity * (body.gravityScale * dt)});
         }
-        descriptions.push_back(body);
+        if (body.type != BodyType::Static || parented)
+            worldPoseBodies_.push_back(id);
+        descriptions_.push_back(std::move(body));
         active_.push_back(id);
     }
-    if (!world_.Synchronize(descriptions, dt) && error_.empty())
+    capacityExceeded_ = descriptions_.size() > PhysicsWorld::MaxBodies;
+    if (capacityExceeded_) {
+        error_ = "Jolt body limit exceeded (" + std::to_string(descriptions_.size()) + "/" +
+                 std::to_string(PhysicsWorld::MaxBodies) + "), simulation paused";
+        if (error_ != lastError_)
+            Log::Warn(error_);
+        lastError_ = error_;
+        return;
+    }
+    if (!world_.Synchronize(descriptions_, dt) && error_.empty())
         error_ = world_.GetLastError();
     world_.Step(dt, gravity, !characters.empty());
     if (error_.empty())
@@ -337,7 +398,9 @@ void ScenePhysicsWorld::StepCharacters(Scene& scene, std::span<const uint32> cha
                                        uint32 index, uint32 count,
                                        const std::unordered_map<uint32, Vec3>& rootMotion,
                                        const Vec3& gravity) {
-    std::vector<uint32> ancestors;
+    Scene::WorldMatrices transforms(scene);
+    preparedCharacters_.clear();
+    preparedCharacters_.reserve(characters.size());
     for (const auto id : characters) {
         auto& motion = scene.characterMotions_[id];
         const double jump = std::exchange(motion.jumpSpeed, 0.0);
@@ -353,45 +416,44 @@ void ScenePhysicsWorld::StepCharacters(Scene& scene, std::span<const uint32> cha
             continue;
         }
         const auto* local = scene.TryGetComponent<TransformComponent>(id);
-        if (!local) {
-            reject("requires a Transform component");
+        const auto directParent = scene.GetParent(id);
+        CharacterController3DComponent settings;
+        Vec3 position;
+        if (const auto* error =
+                DescribeCharacter(scene, transforms, id, local, directParent, settings, position)) {
+            reject(error);
             continue;
         }
-        const auto matrix = scene.GetWorldMatrix(id);
-        if (!FiniteMatrix(matrix) || !OrthogonalPhysicsAxes(matrix, 3)) {
-            reject("non-finite, degenerate or sheared world transform");
-            continue;
-        }
-        TransformComponent pose;
-        try {
-            pose = scene.GetWorldTransform(id);
-        } catch (const std::logic_error&) {
-            reject("invalid world transform");
-            continue;
-        }
-        if (!UniformScale(pose.scale)) {
-            reject("requires uniform world scale");
-            continue;
-        }
-        const double scale = std::abs(pose.scale.y);
-        auto settings = scene.GetComponent<CharacterController3DComponent>(id);
-        settings.radius *= scale;
-        settings.halfHeight *= scale;
-        settings.stepHeight *= scale;
         auto velocity = motion.horizontalVelocity;
         if (const auto animated = rootMotion.find(id); animated != rootMotion.end()) {
             velocity.x += animated->second.x / (dt * count);
             velocity.z += animated->second.z / (dt * count);
         }
-        CharacterController3DState state;
-        const auto directParent = scene.GetParent(id);
         const auto& last = motion.lastLocalPosition;
         const bool preserveVerticalVelocity = directParent && directParent == motion.lastParent &&
                                               last && SameCoordinates(local->position, *last);
+        if (world_.PrepareCharacter(id, settings, position, velocity, jump, dt, gravity,
+                                    preserveVerticalVelocity)) {
+            preparedCharacters_.push_back({id, position, velocity, jump});
+        } else {
+            motion.lastLocalPosition.reset();
+            if (error_.empty())
+                error_ = world_.GetLastError();
+            world_.RemoveCharacter(id);
+        }
+    }
+
+    std::vector<uint32> ancestors;
+    for (const auto& actor : preparedCharacters_) {
         ancestors.clear();
-        for (auto parent = directParent; parent; parent = scene.GetParent(parent))
+        for (auto parent = scene.GetParent(actor.id); parent; parent = scene.GetParent(parent))
             ancestors.push_back(parent);
-        const auto supportMotionFilter = [this, &ancestors, &pose, dt, index,
+        if (ancestors.empty() && inheritedKinematicMotion_.empty()) {
+            scene.characterMotions_.at(actor.id).state =
+                world_.AdvanceCharacter(actor.id, actor.velocity, actor.jump, dt, gravity, {});
+            continue;
+        }
+        const auto supportMotionFilter = [this, &ancestors, &actor, dt, index,
                                           count](uint32 platform, const Vec3& velocity) {
             if (std::ranges::find(ancestors, platform) != ancestors.end())
                 return Vec3{};
@@ -402,33 +464,34 @@ void ScenePhysicsWorld::StepCharacters(Scene& scene, std::span<const uint32> cha
             const auto& localMotion = inherited->second.localMotion;
             if (!localMotion)
                 return Vec3{};
-            const auto localVelocity = localMotion->StepVelocity(pose.position, dt, index, count);
+            const auto localVelocity = localMotion->StepVelocity(actor.position, dt, index, count);
             return std::hypot(localVelocity.x, localVelocity.y, localVelocity.z) <=
                            PhysicsWorld::MaxLinearVelocity
                        ? localVelocity
                        : velocity;
         };
-        if (world_.MoveCharacter(id, settings, pose.position, velocity, jump, dt, gravity, state,
-                                 supportMotionFilter, preserveVerticalVelocity))
-            motion.state = state;
-        else {
-            motion.lastLocalPosition.reset();
-            if (error_.empty())
-                error_ = world_.GetLastError();
-            world_.RemoveCharacter(id);
-        }
+        scene.characterMotions_.at(actor.id).state = world_.AdvanceCharacter(
+            actor.id, actor.velocity, actor.jump, dt, gravity, supportMotionFilter);
     }
 }
 
-std::unordered_map<uint32, TransformComponent>
-ScenePhysicsWorld::GetWorldPoses(const Scene& scene, std::span<const uint32> characters) const {
-    std::unordered_map<uint32, TransformComponent> poses;
-    poses.reserve(active_.size() + characters.size());
-    for (const auto id : active_) {
+const ScenePhysicsWorld::Poses&
+ScenePhysicsWorld::GetWorldPoses(const Scene& scene, std::span<const uint32> characters) {
+    auto& poses = poses_;
+    poses.clear();
+    if (capacityExceeded_)
+        return poses;
+    const auto count = worldPoseBodies_.size() + characters.size();
+    if (poses.bucket_count() < count)
+        poses.reserve(count);
+    Scene::WorldMatrices transforms(scene);
+    for (const auto id : worldPoseBodies_) {
         const auto state = world_.GetState(id);
-        if (!state || !scene.IsAlive(id))
+        const auto* local = scene.TryGetComponent<TransformComponent>(id);
+        if (!state || !local)
             continue;
-        auto transform = scene.GetWorldTransform(id);
+        auto transform =
+            scene.GetParent(id) ? transforms.Transform(id, transforms.World(id)) : *local;
         if (planar_) {
             transform.position.x = state->position.x;
             transform.position.y = state->position.y;
@@ -442,7 +505,8 @@ ScenePhysicsWorld::GetWorldPoses(const Scene& scene, std::span<const uint32> cha
     for (const auto id : characters) {
         CharacterController3DState state;
         if (scene.GetCharacterState3D(id, state)) {
-            auto transform = scene.GetWorldTransform(id);
+            auto transform = scene.GetParent(id) ? transforms.Transform(id, transforms.World(id))
+                                                 : scene.GetWorldTransform(id);
             transform.position = state.position;
             poses.emplace(id, transform);
         }
@@ -451,7 +515,8 @@ ScenePhysicsWorld::GetWorldPoses(const Scene& scene, std::span<const uint32> cha
 }
 
 const std::vector<Collision3DEvent>& ScenePhysicsWorld::BeganContacts() const {
-    return world_.BeganContacts();
+    static const std::vector<Collision3DEvent> empty;
+    return capacityExceeded_ ? empty : world_.BeganContacts();
 }
 
 const std::string& ScenePhysicsWorld::GetLastError() const {
@@ -474,9 +539,15 @@ bool ScenePhysicsWorld::IsGrounded(uint32 entity) const {
     return state && state->grounded;
 }
 
+bool ScenePhysicsWorld::Overlap3D(Vec3 center, const OverlapShape3D& shape,
+                                  std::vector<uint32>& results, uint32 ignoreEntity,
+                                  bool includeTriggers, PhysicsQueryTargets targets) const {
+    return world_.Overlap3D(center, shape, results, ignoreEntity, includeTriggers, targets);
+}
+
 bool ScenePhysicsWorld::Raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit3D& hit,
-                                uint32 ignoreEntity, bool includeTriggers) const {
-    return world_.Raycast(origin, direction, maxDistance, hit, ignoreEntity, includeTriggers);
+                                uint32 ignoreEntity, bool includeTriggers, PhysicsQueryTargets targets) const {
+    return world_.Raycast(origin, direction, maxDistance, hit, ignoreEntity, includeTriggers, targets);
 }
 
 } // namespace LuxEngine

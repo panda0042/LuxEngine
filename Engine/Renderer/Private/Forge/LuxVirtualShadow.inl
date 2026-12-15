@@ -154,6 +154,7 @@ void TrackVirtualShadowPages(LuxForgeDevice* device, const LuxForgeScene& scene,
         if (draw.alphaMode == 1) {
             mix(key, device->textures[draw.texture ? draw.texture : device->whiteTexture].revision);
             mix(key, bits(draw.alphaCutoff));
+            mix(key, bits(scene.skyLighting[2]));
             mix(key, bits(draw.albedo[3]));
             mix(key, draw.sampling);
             mix(key, temporal);

@@ -1,5 +1,6 @@
 #include <LuxEngine/Core/Log.hpp>
 #include <SDL3/SDL_log.h>
+#include <algorithm>
 #include <deque>
 #include <mutex>
 #ifdef _WIN32
@@ -26,11 +27,10 @@ uint64_t Log::LatestSequence() {
 
 std::vector<LogEntry> Log::ReadAfter(uint64_t sequence) {
     std::lock_guard lock(logMutex);
-    std::vector<LogEntry> result;
-    for (const auto& entry : history)
-        if (entry.sequence > sequence)
-            result.push_back(entry);
-    return result;
+    if (sequence >= nextSequence || history.empty())
+        return {};
+    const auto count = std::min<uint64_t>(nextSequence - sequence, history.size());
+    return {history.end() - static_cast<std::ptrdiff_t>(count), history.end()};
 }
 
 void Log::ConfigureUtf8Output() noexcept {

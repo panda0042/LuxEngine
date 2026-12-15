@@ -1,12 +1,17 @@
 #include "LuxSceneResources.h"
 #include "LuxVegetationWind.h"
+#include "LuxTerrainLod.h"
 #include "LuxCoastalBreaker.h"
 
-float3 MotionBreaker(float2 xz, float time, float height, bool spilling) {
-    if (height <= 0.0f || xz.x <= -14.0f || xz.x >= 16.0f || abs(xz.y) >= 31.0f)
+float3 MotionBreaker(float2 xz, float time, float height, bool spilling, float4 arc) {
+    if (height <= 0.0f)
         return float3(0, 0, 0);
     CoastalBreakerSample b;
-    if (spilling)
+    if (arc.z > 0.0f) {
+        const float z = xz.y - arc.y;
+        const float d = xz.x - arc.x - CoastalArcOffset(z, arc.z, arc.w);
+        b = EvaluateArcBreaker(d, z, time, height, arc.z);
+    } else if (spilling)
         b = EvaluateCoastalSpillingBreakerSample(xz.x, xz.y, time, height, false);
     else
         b = EvaluateCoastalBreaker(xz.x, xz.y, time, height);
@@ -29,30 +34,45 @@ STRUCT(MotionVertex)
     DATA(float4, currentClip, TEXCOORD0);
     DATA(float4, previousClip, TEXCOORD1);
     DATA(float3, uvAlpha, TEXCOORD2);
+    DATA(FLAT(uint), drawIndex, TEXCOORD6);
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
-MotionVertex VS_MAIN(MotionInput In)
+MotionVertex VS_MAIN(MotionInput In, SV_InstanceID(uint) instanceId)
 {
     INIT_MAIN;
     MotionVertex Out;
-    Out.uvAlpha = float3(In.uv, In.color.a * gDraw.albedo.a);
     const float4 local = float4(In.position, 1.0f);
-    float4 world = mul(gDraw.model, local);
+    const uint drawIndex = SceneDrawIndex(instanceId, gDraw.visibility.x);
+    Out.drawIndex = drawIndex;
+    Out.uvAlpha = float3(In.uv, In.color.a * InstanceField(drawIndex, albedo).a);
+    const float4x4 model = InstanceField(drawIndex, model);
+    float4 world = mul(model, local);
+    if (In.vertexData.x < 0.0f) {
+        const float dy = TerrainHeightOffset(In.vertexData, world.xz - gScene.camera.xz);
+        world += mul(model, float4(0, dy, 0, 0));
+    }
     world.xyz += MotionBreaker(world.xz + gDraw.coastalBreaker.xy,
-                               gDraw.coastalBreaker.w, gDraw.coastalBreaker.z, gScene.coastalShore.x > 0.0f);
+                               gDraw.coastalBreaker.w, gDraw.coastalBreaker.z,
+                               gScene.coastalShore.x > 0.0f, gScene.coastalArc);
     world.xyz += WindOffset(world.xyz, In.vertexData.x, gScene.wind.z);
     Out.currentClip = mul(gDraw.viewProjection, world);
     Out.position = Out.currentClip;
-    const float4 previous = float4(gDraw.previousWind.z > 0.5f ? In.vertexData.yzw : In.previousPosition, 1.0f);
-    const float2 phase = float2(dot(previous, gDraw.previousPhaseX), dot(previous, gDraw.previousPhaseZ));
-    const float3 crest = MotionBreaker(phase + gDraw.previousCoast.xy,
-                                       gDraw.previousCoast.z, gDraw.previousDeformation.w, gDraw.previousWind.w > 0.5f);
-    const float3 previousBend = EvaluateWind(phase + crest.xz, In.vertexData.x, gDraw.previousWind.x,
-                                             gDraw.previousDeformation.xy, gDraw.previousDeformation.z) +
-                                ContactBend(phase,In.vertexData.x,gDraw.previousDeformation.z,gScene.previousContacts[0]) +
-                                ContactBend(phase,In.vertexData.x,gDraw.previousDeformation.z,gScene.previousContacts[1]);
-    Out.previousClip = mul(gDraw.previousMvp, previous) +
-                       mul(gDraw.previousWindProjection, float4(crest + previousBend, 0.0f));
+    const float4 wind = InstanceField(drawIndex, previousWind);
+    const float4 coast = InstanceField(drawIndex, previousCoast);
+    const float4 deformation = InstanceField(drawIndex, previousDeformation);
+    float4 previous = float4(wind.z > 0.5f ? In.vertexData.yzw : In.previousPosition, 1.0f);
+    if (In.vertexData.x < 0.0f)
+        previous.y += TerrainHeightOffset(In.vertexData, world.xz - gDraw.lod.yz);
+    const float2 phase = float2(dot(previous, InstanceField(drawIndex, previousPhaseX)),
+                                dot(previous, InstanceField(drawIndex, previousPhaseZ)));
+    const float3 crest = MotionBreaker(phase + coast.xy, coast.z, deformation.w, wind.w > 0.5f,
+                                        gScene.previousCoastalArc);
+    const float3 previousBend = EvaluateWind(phase + crest.xz, In.vertexData.x, wind.x,
+                                             deformation.xy, deformation.z) +
+                                ContactBend(phase, In.vertexData.x, deformation.z, gScene.previousContacts[0]) +
+                                ContactBend(phase, In.vertexData.x, deformation.z, gScene.previousContacts[1]);
+    Out.previousClip = mul(InstanceField(drawIndex, previousMvp), previous) +
+                       mul(InstanceField(drawIndex, previousWindProjection), float4(crest + previousBend, 0.0f));
     RETURN(Out);
 }

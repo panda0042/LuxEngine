@@ -29,6 +29,7 @@ public:
     bool PrepareInstances();
     bool Update(double deltaTime);
     bool DescribeFields(const std::string& typeName, std::vector<ScriptFieldDescription>& fields);
+    bool RefreshFields(const std::string& typeName, ScriptFieldMap& fields);
     void Shutdown();
     bool IsRunning() const;
     const std::string& GetLastError() const;

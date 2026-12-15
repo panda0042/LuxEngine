@@ -140,20 +140,11 @@ void EditorWindow::InspectScriptFields() {
     LuxEngine::ScriptRuntime runtime;
     LuxEngine::ScriptRuntimeConfig config;
     config.assemblyPath = PathFromUtf8(file.toUtf8().toStdString());
-    std::vector<LuxEngine::ScriptFieldDescription> fields;
+    auto values = script->fields;
     if (!runtime.Initialize(document_.GetScene(), config) ||
-        !runtime.DescribeFields(typeName, fields)) {
+        !runtime.RefreshFields(typeName, values)) {
         ShowError(LUX_UI_TEXT("C# 필드"), LuxUI::String::fromUtf8(runtime.GetLastError().c_str()));
         return;
-    }
-    LuxEngine::ScriptFieldMap values;
-    for (auto& description : fields) {
-        const auto old = script->fields.find(description.name);
-        values.emplace(description.name,
-                       old != script->fields.end() &&
-                               old->second.index() == description.defaultValue.index()
-                           ? old->second
-                           : description.defaultValue);
     }
     RecordEdit(LUX_UI_TEXT("C# 필드 불러오기"), [this, id, values = std::move(values)] {
         document_.GetScene().GetComponent<LuxEngine::ScriptComponent>(id).fields = values;

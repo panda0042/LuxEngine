@@ -130,7 +130,9 @@ template <typename Tuple, typename Callback> void ForEachType(Callback&& callbac
                        std::make_index_sequence<std::tuple_size_v<Tuple>>{});
 }
 
-const std::unordered_set<std::type_index>& SceneComponentTypes() {
+} // namespace
+
+const std::unordered_set<std::type_index>& Scene::SceneComponentTypes() {
     static const auto types = [] {
         std::unordered_set<std::type_index> result;
         ForEachType<SceneComponents>([&]<typename T> { result.emplace(typeid(T)); });
@@ -138,7 +140,6 @@ const std::unordered_set<std::type_index>& SceneComponentTypes() {
     }();
     return types;
 }
-} // namespace
 
 bool Scene::SetSettings(const SceneSettings& value) {
     const auto bounded = [](double v, double limit) {
@@ -153,7 +154,11 @@ bool Scene::SetSettings(const SceneSettings& value) {
         !Finite(value.gravity3D) || !bounded(value.gravity3D.x, 100000) ||
         !bounded(value.gravity3D.y, 100000) || !bounded(value.gravity3D.z, 100000) ||
         !std::isfinite(value.fixedStep) || value.fixedStep < 1.0f / 240 || value.fixedStep > .25f ||
-        value.physicsSubsteps < 1 || value.physicsSubsteps > 16)
+        value.physicsSubsteps < 1 || value.physicsSubsteps > 16 || value.physicsWorkers > 8)
+        return false;
+    if (value.renderLayer.size() > 96 ||
+        value.renderLayer.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") !=
+            std::string::npos)
         return false;
     if (!ValidateRender3DSettings(value.render3D))
         return false;
@@ -169,6 +174,23 @@ bool Scene::SetSettings(const SceneSettings& value) {
 uint32 Scene::GetParent(uint32 child) const {
     const auto* hierarchy = TryGetComponent<HierarchyComponent>(child);
     return hierarchy ? hierarchy->parent : 0;
+}
+
+Scene::ChildIndex Scene::BuildChildIndex() const {
+    ChildIndex children;
+    const auto pool = pools_.find(typeid(HierarchyComponent));
+    if (pool == pools_.end()) {
+        children[0].assign(entities_.begin(), entities_.end());
+    } else {
+        const auto& links = static_cast<const Pool<HierarchyComponent>&>(*pool->second).values;
+        for (const auto id : entities_) {
+            const auto link = links.find(id);
+            children[link == links.end() ? 0 : link->second.parent].push_back(id);
+        }
+    }
+    for (auto& [parent, ids] : children)
+        std::sort(ids.begin(), ids.end());
+    return children;
 }
 
 std::vector<uint32> Scene::GetChildren(uint32 parent) const {
@@ -192,9 +214,7 @@ std::vector<uint32> Scene::GetChildren(uint32 parent) const {
 }
 
 std::vector<Entity> Scene::GetEntitiesInHierarchyOrder() {
-    std::unordered_map<uint32, std::vector<uint32>> children;
-    for (const auto& entity : GetEntities())
-        children[GetParent(entity.GetId())].push_back(entity.GetId());
+    auto children = BuildChildIndex();
     std::vector<Entity> result;
     result.reserve(entities_.size());
     std::vector<uint32> pending(children[0].rbegin(), children[0].rend());
@@ -235,6 +255,10 @@ bool Scene::ValidateHierarchy() const {
 
 Mat4 Scene::GetWorldMatrix(uint32 id) const {
     RequireAlive(id);
+    if (!GetParent(id)) {
+        const auto* transform = TryGetComponent<TransformComponent>(id);
+        return transform ? transform->GetTransform() : Mat4{};
+    }
     std::vector<uint32> chain;
     uint32 cursor = id;
     while (cursor) {
@@ -248,6 +272,15 @@ Mat4 Scene::GetWorldMatrix(uint32 id) const {
         if (const auto* transform = TryGetComponent<TransformComponent>(*it))
             matrix = matrix * transform->GetTransform();
     return matrix;
+}
+
+TransformComponent Scene::WorldMatrices::Transform(uint32 id, const Mat4& world) const {
+    if (!scene_.GetParent(id))
+        return scene_.GetWorldTransform(id);
+    TransformComponent result;
+    if (!Decompose(world, result, false))
+        throw std::logic_error("Invalid world transform");
+    return result;
 }
 
 TransformComponent Scene::GetWorldTransform(uint32 id) const {
@@ -385,7 +418,7 @@ bool Scene::CopyEntityComponents(const Scene& source, uint32 sourceId, uint32 ta
         return true;
     const auto& supported = SceneComponentTypes();
     for (const auto& [type, pool] : source.pools_)
-        if (pool->Contains(sourceId) && !supported.contains(type))
+        if (pool->Contains(sourceId) && !pool->RuntimeOnly() && !supported.contains(type))
             return false;
     Scene prepared;
     try {
@@ -442,6 +475,29 @@ bool Scene::CopyEntityComponents(const Scene& source, uint32 sourceId, uint32 ta
     return true;
 }
 
+std::unique_ptr<Scene> Scene::CloneRuntimeState() {
+    if (!ValidateForSerialization())
+        throw std::runtime_error("씬 상태를 복사할 수 없습니다: " + serializationError_);
+    auto copy = std::make_unique<Scene>();
+    copy->entities_ = entities_;
+    copy->nextEntityId_ = nextEntityId_;
+    copy->sourcePath_ = sourcePath_;
+    copy->settings_ = settings_;
+    copy->referenceIdentities_ = referenceIdentities_;
+    copy->entitiesByReferenceIdentity_ = entitiesByReferenceIdentity_;
+    ForEachType<SceneComponents>([&]<typename T> {
+        if (auto found = pools_.find(typeid(T)); found != pools_.end())
+            copy->GetPool<T>().values = static_cast<const Pool<T>&>(*found->second).values;
+    });
+    ForEachComponent<AnimatorComponent>([&](uint32 id, const AnimatorComponent& animator) {
+        auto& next = copy->GetComponent<AnimatorComponent>(id);
+        next.player = animator.player;
+        next.loadedPath = animator.loadedPath;
+        next.pendingEvents = animator.pendingEvents;
+    });
+    return copy;
+}
+
 bool Scene::ApplyState(Scene& prepared) {
     return ApplyState(prepared, false);
 }
@@ -464,13 +520,20 @@ bool Scene::ApplyState(Scene& prepared, bool preserveScriptRuntime) {
     std::vector<uint32> removedBodies;
     try {
         std::string validation;
-        if (!SerializeToString(validation) || !prepared.SerializeToString(validation))
+        if ((!preserveScriptRuntime && !SerializeToString(validation)) ||
+            !prepared.SerializeToString(validation))
             return false;
         nextLifetime = std::make_shared<int>(0);
         preparedLifetime = std::make_shared<int>(0);
         if (!preserveScriptRuntime)
             nextScriptLifetime = std::make_shared<int>(0);
         preparedScriptLifetime = std::make_shared<int>(0);
+        if (preserveScriptRuntime) {
+            for (const auto& [type, pool] : pools_)
+                if (pool->RuntimeOnly() && prepared.pools_.contains(type))
+                    return false;
+            prepared.pools_.reserve(prepared.pools_.size() + pools_.size());
+        }
         removedBodies.reserve(entities_.size());
         for (const auto id : entities_) {
             if (!CanKeepPhysicsBody(prepared, id))
@@ -483,6 +546,17 @@ bool Scene::ApplyState(Scene& prepared, bool preserveScriptRuntime) {
         RemovePhysicsBody(id);
     const bool timingChanged = settings_.fixedStep != prepared.settings_.fixedStep ||
                                settings_.physicsSubsteps != prepared.settings_.physicsSubsteps;
+    if (preserveScriptRuntime) {
+        for (auto it = pools_.begin(); it != pools_.end();) {
+            auto current = it++;
+            if (!current->second->RuntimeOnly())
+                continue;
+            for (const auto id : entities_)
+                if (!prepared.IsAlive(id))
+                    current->second->Erase(id);
+            prepared.pools_.insert(pools_.extract(current));
+        }
+    }
     pools_.swap(prepared.pools_);
     entities_.swap(prepared.entities_);
     referenceIdentities_.swap(prepared.referenceIdentities_);
@@ -505,7 +579,6 @@ bool Scene::ApplyState(Scene& prepared, bool preserveScriptRuntime) {
     std::erase_if(collisionEvents3D_, [this](const auto& event) {
         return !IsAlive(event.entityA) || !IsAlive(event.entityB);
     });
-    updateBuffer_.clear();
     modelAssets_.clear();
     prepared.modelAssets_.clear();
     prepared.physics2D_.reset();
@@ -514,7 +587,6 @@ bool Scene::ApplyState(Scene& prepared, bool preserveScriptRuntime) {
     prepared.ResetPhysicsTiming();
     prepared.collisionEvents2D_.clear();
     prepared.collisionEvents3D_.clear();
-    prepared.updateBuffer_.clear();
     return true;
 }
 
@@ -630,7 +702,7 @@ bool Scene::CommitRegion(Scene& staged, const std::unordered_set<uint32>& anchor
 
     const auto& supported = SceneComponentTypes();
     for (const auto& [type, pool] : pools_)
-        if (!pool->Empty() && !supported.contains(type))
+        if (!pool->Empty() && !pool->RuntimeOnly() && !supported.contains(type))
             for (const auto id : affected)
                 if (!staged.IsAlive(id) && pool->Contains(id))
                     throw std::runtime_error(

@@ -49,10 +49,10 @@ void PrepareWaterTemporalFrame(LuxForgeDevice* device, const LuxForgeScene& scen
 void RecordWaterTemporal(LuxForgeDevice* device, const LuxForgeScene& scene, uint64_t frame,
                          const WaterTemporalFrame& state) {
     auto& temporal = device->waterTemporal;
-    temporal.reflection[state.output].lastUsedFrame = temporal.guide[state.output].lastUsedFrame =
+    temporal.lighting[state.output].lastUsedFrame = temporal.guide[state.output].lastUsedFrame =
         frame;
     if (state.historyValid) {
-        temporal.reflection[temporal.index].lastUsedFrame =
+        temporal.lighting[temporal.index].lastUsedFrame =
             temporal.guide[temporal.index].lastUsedFrame = frame;
         ++device->frameStats.waterTemporalHistoryPasses;
     }

@@ -104,8 +104,8 @@ EditorWindow::EditorWindow(LuxUI::Widget* parent)
                 context.reset();
             const auto id = document_.OpenTab(path);
             if (id) {
-                sceneProjects_[id] = context;
-                cleanScenes_[id] = SnapshotScene(id);
+                tabSessions_[id].project = context;
+                tabSessions_[id].clean = SnapshotScene(id);
             }
             if (context && (!id || context->HasNewerAutosave(PathFromUtf8(path)))) {
                 const auto autosave = context->GetAutosaveFile(PathFromUtf8(path));
@@ -125,7 +125,7 @@ EditorWindow::EditorWindow(LuxUI::Widget* parent)
             const auto id = recovery.tab ? recovery.tab : document_.NewTab();
             document_.ActivateTab(id);
             if (document_.Recover(recovery.path, PathUtf8(recovery.autosave))) {
-                sceneProjects_[id] = recovery.context;
+                tabSessions_[id].project = recovery.context;
                 RememberSceneBaseline(false);
                 undo_->resetClean();
             } else if (!recovery.tab)
@@ -135,7 +135,7 @@ EditorWindow::EditorWindow(LuxUI::Widget* parent)
     document_.ActivateTab(active);
     project_ = activeProject;
     RememberSceneBaseline(!document_.IsDirty());
-    sceneProjects_[document_.GetActiveTabId()] = project_;
+    tabSessions_[document_.GetActiveTabId()].project = project_;
     ApplyProjectPreferences();
     RefreshAll();
 }
@@ -211,6 +211,8 @@ void EditorWindow::BuildMenus() {
                          {}, [this] { RestoreCurrentProject(); });
     add(file, LUX_UI_TEXT("복원 전 자동 저장본 열기..."), LUX_UI_TEXT("openPreRestoreAutosave"), {},
         [this] { OpenPreRestoreAutosave(); });
+    add(file, LUX_UI_TEXT("임시 복구본 열기..."), LUX_UI_TEXT("openDetachedRecovery"), {},
+        [this] { OpenDetachedRecovery(); });
     rescanAction_ = add(file, LUX_UI_TEXT("리소스 재검색"), LUX_UI_TEXT("rescanResources"), {},
                         [this] { RescanProjectResources(); });
     file->addSeparator();
@@ -963,6 +965,8 @@ void EditorWindow::RefreshInspector() {
                                          material.alphaMode == LuxEngine::MaterialAlphaMode::Mask);
         materialDoubleSided_->setChecked(material.doubleSided);
         materialDoubleSided_->setEnabled(mesh);
+        materialGpuInstancing_->setChecked(material.gpuInstancing);
+        materialGpuInstancing_->setEnabled(mesh);
         overrideEmissive_->setChecked(material.overrideEmissive ||
                                       material.emissive.Dot(material.emissive) > 0);
         overrideEmissive_->setEnabled(mesh);
@@ -1153,8 +1157,7 @@ void EditorWindow::DeleteEntity() {
     const auto ids = document_.GetSelection();
     RecordEdit(LUX_UI_TEXT("엔티티 삭제"), [this, ids] {
         auto& scene = document_.GetScene();
-        for (const auto id : ids)
-            scene.DestroyEntity({id, &scene});
+        scene.DestroyEntities(ids);
         document_.Select(std::nullopt);
     });
     RefreshAll();
@@ -1174,11 +1177,47 @@ void EditorWindow::OnNameChanged() {
         RefreshInspector();
         return;
     }
-    RecordEdit(LUX_UI_TEXT("이름 변경"), [this, value] {
-        document_.GetSelected().GetComponent<LuxEngine::TagComponent>().tag = value;
-        document_.MarkDirty();
-    });
-    RefreshHierarchy();
+    CancelViewportEdit();
+    const auto tab = document_.GetActiveTabId();
+    const auto id = selected.GetId();
+    auto* tag = document_.GetScene().TryGetComponent<LuxEngine::TagComponent>(id);
+    if (!tag)
+        return;
+    if (!document_.IsDirty() && tabSessions_[tab].clean.isEmpty())
+        RememberSceneBaseline(tab, true);
+    const auto previous = tag->tag;
+    tag->tag = value;
+    const auto after = SnapshotScene(tab);
+    if (after.isEmpty()) {
+        tag->tag = previous;
+        RefreshInspector();
+        Log(LUX_UI_TEXT("이름을 저장할 수 없어 변경을 취소했습니다."), true);
+        return;
+    }
+    const auto selection = document_.GetSelection(tab);
+    const auto restore = [this, tab, id, selection](const std::string& name) {
+        auto* scene = document_.GetScene(tab);
+        auto* current = scene ? scene->TryGetComponent<LuxEngine::TagComponent>(id) : nullptr;
+        if (!current)
+            return;
+        current->tag = name;
+        document_.SetSelection(tab, selection, id);
+        UpdateSceneDirty(tab, SnapshotScene(tab));
+        SwitchSceneDocument(tab, false);
+        RefreshAll();
+    };
+    PushSceneCommand(new SceneEditCommand(
+        LUX_UI_TEXT("이름 변경"), [restore, previous] { restore(previous); },
+        [restore, value] { restore(value); }, {tab},
+        previous.size() + value.size() + 2 * selection.size() * sizeof(id)));
+    UpdateSceneDirty(tab, after);
+    auto* item = hierarchy_->currentItem();
+    if (hierarchySearch_->text().isEmpty() && item &&
+        item->data(0, LuxUI::Flags::UserRole).toUInt() == id) {
+        const LuxUI::SignalBlocker block(hierarchy_);
+        item->setText(0, Q(value));
+    } else
+        RefreshHierarchy();
     canvas_->RefreshScene();
     canvas3D_->RefreshScene();
     UpdateChrome();
@@ -1266,6 +1305,8 @@ void EditorWindow::OnMeshChanged(const LuxUI::Widget* field) {
                 material.alphaCutoff = static_cast<float>(materialAlphaCutoff_->value());
             else if (field == materialDoubleSided_)
                 material.doubleSided = materialDoubleSided_->isChecked();
+            else if (field == materialGpuInstancing_)
+                material.gpuInstancing = materialGpuInstancing_->isChecked();
             else if (field == materialSpecularAntialiasing_)
                 material.specularAntialiasing = materialSpecularAntialiasing_->isChecked();
             else if (field == materialNormalScale_)
@@ -1455,7 +1496,7 @@ void EditorWindow::RecordEdit(const LuxUI::String& name, const std::function<voi
     CancelViewportEdit();
     const auto before = SnapshotScene();
     if (!document_.IsDirty() && !before.isEmpty())
-        cleanScenes_[document_.GetActiveTabId()] = before;
+        tabSessions_[document_.GetActiveTabId()].clean = before;
     if (before.isEmpty()) {
         Log(LUX_UI_TEXT("편집 기록 실패 (%1): 편집 전 장면 스냅샷을 생성하지 못했습니다.")
                 .arg(name),
@@ -1504,38 +1545,8 @@ void EditorWindow::CopyEntity() {
     LuxEngine::Entity selected = document_.GetSelected();
     if (!selected)
         return;
-    const auto* sprite = selected.TryGetComponent<LuxEngine::SpriteRendererComponent>();
-    const auto* camera = selected.TryGetComponent<LuxEngine::CameraComponent>();
-    const auto* animation = selected.TryGetComponent<LuxEngine::AnimationComponent>();
-    const bool needsFullAnimation = animation && [&] {
-        const auto& clip = animation->clip;
-        const auto name = Q(clip.name);
-        return !animation->assetPath.empty() || animation->rootMotion || animation->speed != 1 ||
-               name.isEmpty() || name.trimmed() != name || !clip.tracks.empty() ||
-               !clip.events.empty() || clip.wrap != LuxEngine::AnimationWrap::Loop ||
-               clip.framesPerSecond != 30 || !clip.modelPath.empty() || clip.modelClip != -1 ||
-               !clip.rootMotionTarget.empty() || !clip.spriteSheet.empty() ||
-               clip.spriteColumns != 1 || clip.spriteRows != 1;
-    }();
-    const auto* renderMesh = selected.TryGetComponent<LuxEngine::MeshRendererComponent>();
-    const bool needsFullMaterial = renderMesh && (renderMesh->material.terrainLayer ||
-                                                  !renderMesh->material.heightTexture.empty() ||
-                                                  renderMesh->material.parallaxDepth > 0);
-    if ((sprite && (!sprite->texturePath.empty() || sprite->frame || sprite->columns != 1 ||
-                    sprite->rows != 1)) ||
-        (camera && (camera->nearClip != .1f || camera->farClip != 1000000.0)) ||
-        needsFullMaterial || needsFullAnimation ||
-        selected.HasComponent<LuxEngine::AnimatorComponent>() ||
-        selected.HasComponent<LuxEngine::ModelAnimationComponent>() ||
-        selected.HasComponent<LuxEngine::ScriptComponent>() ||
-        selected.HasComponent<LuxEngine::CapsuleCollider3DComponent>() ||
-        selected.HasComponent<LuxEngine::CharacterController3DComponent>() ||
-        selected.HasComponent<LuxEngine::TriangleMeshCollider3DComponent>() ||
-        document_.GetScene().GetParent(selected.GetId()) ||
-        !document_.GetScene().GetChildren(selected.GetId()).empty() ||
-        selected.HasComponent<LuxEngine::SceneReferenceComponent>() ||
-        (selected.HasComponent<LuxEngine::HierarchyComponent>() &&
-         selected.GetComponent<LuxEngine::HierarchyComponent>().group)) {
+    LuxUI::ByteArray payload;
+    {
         LuxEngine::Scene subtree;
         const auto ids = subtree.ImportEntities(document_.GetScene(), {selected.GetId()});
         for (auto object : subtree.GetEntities()) {
@@ -1569,15 +1580,22 @@ void EditorWindow::CopyEntity() {
             Log(LUX_UI_TEXT("계층을 복사하지 못했습니다."), true);
             return;
         }
-        const auto payload =
-            LuxUI::ByteArray::number(static_cast<qulonglong>(ids.at(selected.GetId()))) + '\n' +
-            LuxUI::ByteArray(serialized.data(), static_cast<qsizetype>(serialized.size()));
+        payload = LuxUI::ByteArray::number(static_cast<qulonglong>(ids.at(selected.GetId()))) +
+                  '\n' +
+                  LuxUI::ByteArray(serialized.data(), static_cast<qsizetype>(serialized.size()));
         if (payload.size() > 64 * 1024 * 1024) {
             Log(LUX_UI_TEXT("복사할 계층이 허용 크기를 넘었습니다."), true);
             return;
         }
-        auto* mime = new LuxUI::MimeData;
-        mime->setData(LUX_UI_TEXT("application/x-lux-scene-subtree"), payload);
+    }
+    auto* mime = new LuxUI::MimeData;
+    mime->setData(LUX_UI_TEXT("application/x-lux-scene-subtree"), payload);
+    if (document_.GetScene().GetParent(selected.GetId()) ||
+        !document_.GetScene().GetChildren(selected.GetId()).empty() ||
+        selected.HasComponent<LuxEngine::SceneReferenceComponent>() ||
+        selected.HasComponent<LuxEngine::ScriptComponent>() ||
+        selected.HasComponent<LuxEngine::AnimatorComponent>() ||
+        selected.HasComponent<LuxEngine::ModelAnimationComponent>()) {
         LuxUI::Application::clipboard()->setMimeData(mime);
         return;
     }
@@ -1607,6 +1625,7 @@ void EditorWindow::CopyEntity() {
         options.insert(LUX_UI_TEXT("alphaMode"), static_cast<int>(m.alphaMode));
         options.insert(LUX_UI_TEXT("alphaCutoff"), m.alphaCutoff);
         options.insert(LUX_UI_TEXT("doubleSided"), m.doubleSided);
+        options.insert(LUX_UI_TEXT("gpuInstancing"), m.gpuInstancing);
         options.insert(LUX_UI_TEXT("normalScale"), m.normalScale);
         options.insert(LUX_UI_TEXT("occlusionStrength"), m.occlusionStrength);
         options.insert(LUX_UI_TEXT("mipmaps"), m.textureSampling.mipmaps);
@@ -1718,7 +1737,6 @@ void EditorWindow::CopyEntity() {
         animObj.insert(LUX_UI_TEXT("keyframes"), keysArr);
         object.insert(LUX_UI_TEXT("animation"), animObj);
     }
-    auto* mime = new LuxUI::MimeData;
     mime->setData(LUX_UI_TEXT("application/x-lux-entity"),
                   LuxUI::JsonDocument(object).toJson(LuxUI::JsonDocument::Compact));
     LuxUI::Application::clipboard()->setMimeData(mime);
@@ -2002,6 +2020,8 @@ bool ValidateClipboardJson(const LuxUI::JsonObject& object, ValidatedClipboardEn
                 mode.toDouble() != mode.toInt() || !address.isDouble() || address.toDouble() < 0 ||
                 address.toDouble() > 1 || address.toDouble() != address.toInt() ||
                 !options.value(LUX_UI_TEXT("doubleSided")).isBool() ||
+                (options.contains(LUX_UI_TEXT("gpuInstancing")) &&
+                 !options.value(LUX_UI_TEXT("gpuInstancing")).isBool()) ||
                 !options.value(LUX_UI_TEXT("mipmaps")).isBool() ||
                 !options.value(LUX_UI_TEXT("anisotropic")).isBool() ||
                 !ParseFiniteNumber(options.value(LUX_UI_TEXT("alphaCutoff")),
@@ -2015,6 +2035,7 @@ bool ValidateClipboardJson(const LuxUI::JsonObject& object, ValidatedClipboardEn
             }
             comp.material.alphaMode = static_cast<LuxEngine::MaterialAlphaMode>(mode.toInt());
             comp.material.doubleSided = options.value(LUX_UI_TEXT("doubleSided")).toBool();
+            comp.material.gpuInstancing = options.value(LUX_UI_TEXT("gpuInstancing")).toBool();
             comp.material.textureSampling.mipmaps = options.value(LUX_UI_TEXT("mipmaps")).toBool();
             comp.material.textureSampling.addressMode =
                 static_cast<LuxEngine::TextureAddressMode>(address.toInt());

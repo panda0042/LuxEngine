@@ -7,12 +7,15 @@
 #endif
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
+#include <Jolt/Core/JobSystemThreadPool.h>
+#include <Jolt/Core/STLLocalAllocator.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/RayCast.h>
@@ -20,6 +23,7 @@
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 #include <LuxEngine/Core/Log.hpp>
@@ -36,7 +40,6 @@
 
 namespace LuxEngine {
 namespace {
-constexpr size_t MaxBodies = 16384;
 constexpr double MaxBodyExtent = 10000;
 
 void JoltTrace(const char* format, ...) {
@@ -180,30 +183,60 @@ JPH::RefConst<JPH::Shape> CreateTriangleMesh(const TriangleMeshCollider3DData& m
     return result.Get();
 }
 
+constexpr JPH::ObjectLayer QueryCharacter = 2;
+constexpr JPH::ObjectLayer BlockingCharacter = 3;
+constexpr JPH::BroadPhaseLayer CharacterBroadPhase(2);
+
+struct QueryLayers final : JPH::BroadPhaseLayerFilter {
+    PhysicsQueryTargets targets;
+
+    explicit QueryLayers(PhysicsQueryTargets selection) : targets(selection) {}
+
+    bool ShouldCollide(JPH::BroadPhaseLayer layer) const override {
+        return targets == PhysicsQueryTargets::All ||
+               (layer == CharacterBroadPhase ? targets == PhysicsQueryTargets::Characters
+                                             : targets == PhysicsQueryTargets::Bodies);
+    }
+};
+
+struct CharacterMovementFilter final : JPH::ObjectLayerFilter {
+    bool blocking;
+
+    explicit CharacterMovementFilter(bool enabled) : blocking(enabled) {}
+
+    bool ShouldCollide(JPH::ObjectLayer layer) const override {
+        return layer < QueryCharacter || (blocking && layer == BlockingCharacter);
+    }
+};
+
 struct Layers final : JPH::BroadPhaseLayerInterface {
     JPH::uint GetNumBroadPhaseLayers() const override {
-        return 2;
+        return 3;
     }
 
     JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer layer) const override {
-        return JPH::BroadPhaseLayer(layer == 0 ? 0 : 1);
+        return layer >= QueryCharacter ? CharacterBroadPhase
+                                       : JPH::BroadPhaseLayer(layer == 0 ? 0 : 1);
     }
 #if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
     const char* GetBroadPhaseLayerName(JPH::BroadPhaseLayer layer) const override {
-        return layer == JPH::BroadPhaseLayer(0) ? "Static" : "Moving";
+        return layer == CharacterBroadPhase       ? "Characters"
+               : layer == JPH::BroadPhaseLayer(0) ? "Static"
+                                                  : "Moving";
     }
 #endif
 };
 
 struct BroadFilter final : JPH::ObjectVsBroadPhaseLayerFilter {
     bool ShouldCollide(JPH::ObjectLayer layer, JPH::BroadPhaseLayer broad) const override {
-        return layer != 0 || broad == JPH::BroadPhaseLayer(1);
+        return layer < QueryCharacter && broad != CharacterBroadPhase &&
+               (layer != 0 || broad == JPH::BroadPhaseLayer(1));
     }
 };
 
 struct PairFilter final : JPH::ObjectLayerPairFilter {
     bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
-        return a != 0 || b != 0;
+        return a < QueryCharacter && b < QueryCharacter && (a != 0 || b != 0);
     }
 };
 
@@ -226,6 +259,8 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
         PhysicsBodyDescription description;
         PhysicsBodyState state;
         bool movingToTarget = false;
+        bool staticPoseDirty = true;
+        Vec3 staticRotation;
     };
 
     struct CharacterEntry {
@@ -234,6 +269,9 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
         float halfHeight = 0;
         float maxSlope = 0;
         float verticalVelocity = 0;
+        bool blocking = false;
+        bool refreshContacts = true;
+        float stepHeight = 0;
     };
 
     bool planar;
@@ -243,7 +281,12 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
     JPH::PhysicsSystem system;
     JPH::TempAllocatorImpl allocator{16 * 1024 * 1024};
     JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
+    std::unique_ptr<JPH::JobSystemThreadPool> parallelJobs;
+    std::mutex contactMutex;
+    uint32 workers = 0;
+    bool wakeSleeping = false;
     std::map<uint32, Entry> entries;
+    std::vector<const PhysicsBodyDescription*> incoming;
     std::map<uint32, CharacterEntry> characters;
     std::vector<Collision3DEvent> contacts, began;
     std::set<std::tuple<uint32, uint32, bool>> previousContacts;
@@ -251,9 +294,14 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
     std::string characterError;
 
     explicit Impl(bool plane) : planar(plane) {
-        system.Init(static_cast<JPH::uint>(MaxBodies), 0, 65536, 16384, layers, broadFilter,
+        // A replacement capsule can coexist with the previous one until creation succeeds.
+        const auto capacity = planar ? MaxBodies : 2 * MaxBodies + 1;
+        system.Init(static_cast<JPH::uint>(capacity), 0, 65536, 16384, layers, broadFilter,
                     pairFilter);
         system.SetContactListener(this);
+        auto options = system.GetPhysicsSettings();
+        options.mAllowSleeping = false;
+        system.SetPhysicsSettings(options);
     }
 
     ~Impl() override {
@@ -267,6 +315,7 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
         const auto it = entries.find(id);
         if (it == entries.end())
             return;
+        wakeSleeping = true;
         auto& bodies = system.GetBodyInterface();
         bodies.RemoveBody(it->second.body);
         bodies.DestroyBody(it->second.body);
@@ -292,6 +341,14 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
         entry.movingToTarget = false;
     }
 
+    void WakeAll() {
+        auto& bodies = system.GetBodyInterface();
+        for (const auto& [id, entry] : entries)
+            if (entry.description.type == BodyType::Dynamic && !bodies.IsActive(entry.body))
+                bodies.ActivateBody(entry.body);
+        wakeSleeping = false;
+    }
+
     void Contact(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold) {
         Collision3DEvent event;
         event.entityA = static_cast<uint32>(a.GetUserData());
@@ -301,7 +358,11 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
         event.point = {static_cast<double>(point.GetX()), static_cast<double>(point.GetY()),
                        static_cast<double>(point.GetZ())};
         event.isTrigger = a.IsSensor() || b.IsSensor();
-        contacts.push_back(event);
+        if (workers) {
+            const std::lock_guard lock(contactMutex);
+            contacts.push_back(event);
+        } else
+            contacts.push_back(event);
     }
 
     void OnContactAdded(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& m,
@@ -321,6 +382,41 @@ PhysicsWorld::PhysicsWorld(bool planar) {
 }
 
 PhysicsWorld::~PhysicsWorld() = default;
+
+void PhysicsWorld::ConfigureSimulation(uint32 workers, bool sleeping) {
+    workers = std::min(workers, 8u);
+    if (impl_->workers != workers) {
+        auto jobs = workers ? std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs,
+                                                                         JPH::cMaxPhysicsBarriers,
+                                                                         static_cast<int>(workers))
+                            : nullptr;
+        impl_->parallelJobs = std::move(jobs);
+        impl_->workers = workers;
+    }
+    auto settings = impl_->system.GetPhysicsSettings();
+    if (settings.mAllowSleeping != sleeping) {
+        settings.mAllowSleeping = sleeping;
+        impl_->system.SetPhysicsSettings(settings);
+        if (!sleeping)
+            impl_->WakeAll();
+    }
+}
+
+const char* PhysicsWorld::BodyValidationError(const PhysicsBodyDescription& body) {
+    if (!body.entity || body.type < BodyType::Static || body.type > BodyType::Kinematic)
+        return "invalid body type or entity";
+    if (!Valid(body.position, 1e15) || !Valid(body.rotation) || !Valid(body.offset))
+        return "invalid body transform or collider offset";
+    if (!Valid(body.velocity, MaxLinearVelocity))
+        return "invalid body velocity (maximum magnitude per axis is 200000)";
+    if (!(body.mass >= .001f && body.mass <= 1000000))
+        return "invalid body mass (0.001~1000000)";
+    if (!(std::abs(body.gravityScale) <= 10000))
+        return "invalid gravity scale (-10000~10000)";
+    if (!ValidColliderDimensions(body))
+        return "invalid collider dimensions after world scaling";
+    return nullptr;
+}
 
 bool PhysicsWorld::ValidTriangleMesh(const TriangleMeshCollider3DData& mesh) {
     if (mesh.vertices.size() < 3 || mesh.vertices.size() > MaxTriangleMeshVertices ||
@@ -352,19 +448,32 @@ bool PhysicsWorld::Synchronize(std::span<const PhysicsBodyDescription> input, do
     impl_->error.clear();
     impl_->characterError.clear();
     bool valid = true;
+    size_t errors = 0;
     const auto report = [&](uint32 id, const char* reason) {
         valid = false;
-        if (impl_->error.empty())
-            impl_->error = "Jolt physics entity #" + std::to_string(id) + ": " + reason;
+        if (++errors <= 8) {
+            if (!impl_->error.empty())
+                impl_->error += "\n";
+            impl_->error += "Jolt physics entity #" + std::to_string(id) + ": " + reason;
+        }
     };
-    std::map<uint32, PhysicsBodyDescription> incoming;
-    std::set<uint32> seen;
+    auto& incoming = impl_->incoming;
+    incoming.clear();
+    incoming.reserve(std::min(input.size(), MaxBodies));
+    const bool ordered =
+        std::adjacent_find(input.begin(), input.end(), [](const auto& a, const auto& b) {
+            return a.entity >= b.entity;
+        }) == input.end();
+    std::map<uint32, bool> duplicates;
     for (const auto& description : input) {
         const auto id = description.entity;
-        if (!seen.insert(id).second) {
-            incoming.erase(id);
-            report(id, "duplicate entity ID");
-            continue;
+        if (!ordered) {
+            const auto [seen, inserted] = duplicates.try_emplace(id, false);
+            if (!inserted) {
+                seen->second = true;
+                report(id, "duplicate entity ID");
+                continue;
+            }
         }
         const auto shape = description.shape;
         if (shape != ColliderShape3D::Box && shape != ColliderShape3D::Capsule &&
@@ -381,31 +490,33 @@ bool PhysicsWorld::Synchronize(std::span<const PhysicsBodyDescription> input, do
             report(id, "triangle mesh collider requires a non-trigger static 3D body");
             continue;
         }
-        if (!id || !Valid(description.position, 1e15) || !Valid(description.rotation) ||
-            !Valid(description.velocity, MaxLinearVelocity) || !Valid(description.offset) ||
-            !ValidColliderDimensions(description) || !std::isfinite(description.mass) ||
-            description.mass < .001f || description.mass > 1000000 ||
-            !std::isfinite(description.gravityScale) ||
-            std::abs(description.gravityScale) > 10000 || description.type < BodyType::Static ||
-            description.type > BodyType::Kinematic) {
-            report(id, "invalid body type, transform, velocity, mass or collider dimensions "
-                       "(0.000001~10000)");
+        if (const auto* error = BodyValidationError(description)) {
+            report(id, error);
             continue;
         }
-        incoming.emplace(id, description);
+        incoming.push_back(&description);
     }
-    while (incoming.size() > MaxBodies) {
-        const auto last = std::prev(incoming.end());
-        report(last->first, "16384-body world limit exceeded");
-        incoming.erase(last);
+    if (!ordered) {
+        std::erase_if(incoming, [&](const auto* body) { return duplicates.at(body->entity); });
+        std::ranges::sort(incoming, {}, &PhysicsBodyDescription::entity);
     }
+    if (incoming.size() > MaxBodies) {
+        impl_->error = "Jolt body limit exceeded (" + std::to_string(incoming.size()) + "/" +
+                       std::to_string(MaxBodies) + "), world unchanged";
+        return false;
+    }
+    auto retained = incoming.begin();
     for (auto it = impl_->entries.begin(); it != impl_->entries.end();) {
         const auto id = (it++)->first;
-        if (!incoming.contains(id))
+        while (retained != incoming.end() && (*retained)->entity < id)
+            ++retained;
+        if (retained == incoming.end() || (*retained)->entity != id)
             impl_->Remove(id);
     }
     auto& bodies = impl_->system.GetBodyInterface();
-    for (auto [id, description] : incoming) {
+    for (const auto* authored : incoming) {
+        auto description = *authored;
+        const auto id = description.entity;
         if (description.type == BodyType::Static)
             description.velocity = {};
         if (impl_->planar) {
@@ -463,7 +574,7 @@ bool PhysicsWorld::Synchronize(std::span<const PhysicsBodyDescription> input, do
             settings.mMaxLinearVelocity = MaxLinearVelocity;
             if (motion == JPH::EMotionType::Dynamic && !description.trigger)
                 settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
-            settings.mAllowSleeping = false;
+            settings.mAllowSleeping = description.type == BodyType::Dynamic && !description.trigger;
             settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
             settings.mMassPropertiesOverride.mMass = description.mass;
             auto* body = bodies.CreateBody(settings);
@@ -472,18 +583,25 @@ bool PhysicsWorld::Synchronize(std::span<const PhysicsBodyDescription> input, do
                 continue;
             }
             bodies.AddBody(body->GetID(), JPH::EActivation::Activate);
+            if (description.type == BodyType::Static)
+                impl_->wakeSleeping = true;
             found = impl_->entries
                         .emplace(id, Impl::Entry{body->GetID(),
                                                  description,
                                                  {description.position, description.rotation,
                                                   description.velocity, false}})
                         .first;
+            found->second.staticRotation = description.rotation;
         }
         auto& entry = found->second;
+        const auto& previousRotation =
+            description.type == BodyType::Static ? entry.staticRotation : entry.state.rotation;
         const bool poseChanged = !Same(entry.state.position, description.position) ||
-                                 !Same(entry.state.rotation, description.rotation);
+                                 !Same(previousRotation, description.rotation);
         const bool hadKinematicTarget = entry.movingToTarget;
         if (poseChanged || hadKinematicTarget) {
+            if (description.type != BodyType::Dynamic)
+                impl_->wakeSleeping = true;
             const auto position =
                 JPH::RVec3(description.position.x, description.position.y, description.position.z);
             const auto rotation = JPH::Quat::sEulerAngles(Vector(description.rotation));
@@ -496,6 +614,10 @@ bool PhysicsWorld::Synchronize(std::span<const PhysicsBodyDescription> input, do
                 entry.state.position = description.position;
                 entry.state.rotation = description.rotation;
                 entry.movingToTarget = false;
+                if (description.type == BodyType::Static) {
+                    entry.staticPoseDirty = true;
+                    entry.staticRotation = description.rotation;
+                }
             }
         }
         if (!entry.movingToTarget &&
@@ -507,10 +629,17 @@ bool PhysicsWorld::Synchronize(std::span<const PhysicsBodyDescription> input, do
                 bodies.SetLinearVelocity(entry.body, Vector(description.velocity));
             entry.state.velocity = description.velocity;
         }
-        if (description.type != BodyType::Static)
+        if (description.type != BodyType::Static &&
+            entry.description.gravityScale != description.gravityScale) {
             bodies.SetGravityFactor(entry.body, description.gravityScale);
+            if (description.type == BodyType::Dynamic)
+                bodies.ActivateBody(entry.body);
+        }
         entry.description = description;
     }
+    incoming.clear();
+    if (errors > 8)
+        impl_->error += "\nAdditional errors: " + std::to_string(errors - 8);
     return valid;
 }
 
@@ -531,30 +660,63 @@ void PhysicsWorld::Step(double dt, Vec3 gravity, bool keepKinematicTargetVelocit
         impl_->error = "Invalid Jolt time step or gravity";
         return;
     }
-    impl_->system.SetGravity(Vector(gravity));
-    if (impl_->system.Update(static_cast<float>(dt), 1, &impl_->allocator, &impl_->jobs) !=
+    const bool sleeping = impl_->system.GetPhysicsSettings().mAllowSleeping;
+    const auto acceleration = Vector(gravity);
+    if (sleeping && (impl_->wakeSleeping || impl_->system.GetGravity() != acceleration))
+        impl_->WakeAll();
+    impl_->system.SetGravity(acceleration);
+    JPH::JobSystem* jobs = impl_->parallelJobs
+                               ? static_cast<JPH::JobSystem*>(impl_->parallelJobs.get())
+                               : &impl_->jobs;
+    if (impl_->system.Update(static_cast<float>(dt), 1, &impl_->allocator, jobs) !=
         JPH::EPhysicsUpdateError::None) {
         impl_->error = "Jolt 물리 시뮬레이션 버퍼가 부족합니다.";
         throw std::runtime_error(impl_->error);
     }
+    if (impl_->workers)
+        std::sort(impl_->contacts.begin(), impl_->contacts.end(), [](const auto& a, const auto& b) {
+            const auto key = [](const auto& event) {
+                return std::tuple{event.entityA, event.entityB, event.isTrigger,
+                                  event.point.x, event.point.y, event.point.z};
+            };
+            return key(a) < key(b);
+        });
     std::set<std::tuple<uint32, uint32, bool>> currentContacts;
     for (const auto& contact : impl_->contacts) {
         const auto pair = std::tuple{std::min(contact.entityA, contact.entityB),
                                      std::max(contact.entityA, contact.entityB), contact.isTrigger};
-        if (currentContacts.insert(pair).second && !impl_->previousContacts.contains(pair))
+        auto retained = impl_->previousContacts.extract(pair);
+        if (retained)
+            currentContacts.insert(std::move(retained));
+        else if (currentContacts.insert(pair).second)
             impl_->began.push_back(contact);
     }
-    impl_->previousContacts = std::move(currentContacts);
     auto& bodies = impl_->system.GetBodyInterface();
+    if (sleeping)
+        for (auto it = impl_->previousContacts.begin(); it != impl_->previousContacts.end();) {
+            const auto retained = it++;
+            const auto& pair = *retained;
+            const auto a = impl_->entries.find(std::get<0>(pair));
+            const auto b = impl_->entries.find(std::get<1>(pair));
+            if (a != impl_->entries.end() && b != impl_->entries.end() &&
+                !bodies.IsActive(a->second.body) && !bodies.IsActive(b->second.body))
+                currentContacts.insert(impl_->previousContacts.extract(retained));
+        }
+    impl_->previousContacts = std::move(currentContacts);
     for (auto& [id, entry] : impl_->entries) {
+        if (entry.description.type == BodyType::Static && !entry.staticPoseDirty)
+            continue;
         if (!keepKinematicTargetVelocity)
             impl_->RestoreKinematicVelocity(entry);
+        const bool wasGrounded = entry.state.grounded;
         const auto p = bodies.GetPosition(entry.body);
         entry.state = {{static_cast<double>(p.GetX()), static_cast<double>(p.GetY()),
                         static_cast<double>(p.GetZ())},
                        Vector(bodies.GetRotation(entry.body).GetEulerAngles()),
                        Vector(bodies.GetLinearVelocity(entry.body)),
-                       false};
+                       sleeping && wasGrounded && entry.description.type == BodyType::Dynamic &&
+                           !bodies.IsActive(entry.body)};
+        entry.staticPoseDirty = false;
     }
     for (const auto& contact : impl_->contacts) {
         if (contact.isTrigger)
@@ -578,17 +740,30 @@ void PhysicsWorld::RestoreKinematicVelocities() {
 bool PhysicsWorld::MoveCharacter(uint32 entity, const CharacterController3DComponent& settings,
                                  Vec3 position, Vec3 horizontalVelocity, double jumpSpeed,
                                  double dt, Vec3 gravity, CharacterController3DState& state) {
-    return MoveCharacter(entity, settings, position, horizontalVelocity, jumpSpeed, dt, gravity,
-                         state, {}, false);
+    state = {};
+    if (!PrepareCharacter(entity, settings, position, horizontalVelocity, jumpSpeed, dt, gravity,
+                          false))
+        return false;
+    state = AdvanceCharacter(entity, horizontalVelocity, jumpSpeed, dt, gravity, {});
+    return true;
 }
 
-bool PhysicsWorld::MoveCharacter(
-    uint32 entity, const CharacterController3DComponent& settings, Vec3 position,
-    Vec3 horizontalVelocity, double jumpSpeed, double dt, Vec3 gravity,
-    CharacterController3DState& state,
-    const std::function<Vec3(uint32, const Vec3&)>& supportMotionFilter,
-    bool preserveVerticalVelocity) {
-    state = {};
+const char* PhysicsWorld::CharacterValidationError(const CharacterController3DComponent& settings,
+                                                   Vec3 position) {
+    if (!Valid(position, 1e15))
+        return "invalid character position";
+    if (!ValidCapsuleDimensions(settings.radius, settings.halfHeight))
+        return "invalid character capsule dimensions after world scaling";
+    if (!(settings.maxSlopeRadians >= 0 && settings.maxSlopeRadians < std::numbers::pi / 2))
+        return "invalid character slope";
+    if (!(settings.stepHeight >= 0 && settings.stepHeight <= MaxBodyExtent))
+        return "invalid character step height after world scaling";
+    return nullptr;
+}
+
+bool PhysicsWorld::PrepareCharacter(uint32 entity, const CharacterController3DComponent& settings,
+                                    Vec3 position, Vec3 horizontalVelocity, double jumpSpeed,
+                                    double dt, Vec3 gravity, bool preserveVerticalVelocity) {
     impl_->characterError.clear();
     const auto fail = [&](const char* reason) {
         impl_->characterError = "Jolt character #" + std::to_string(entity) + ": " + reason;
@@ -596,13 +771,10 @@ bool PhysicsWorld::MoveCharacter(
     };
     if (!entity || impl_->planar)
         return fail("character requires a valid entity in a 3D physics world");
-    if (!ValidCapsuleDimensions(settings.radius, settings.halfHeight) ||
-        !(settings.maxSlopeRadians >= 0 && settings.maxSlopeRadians < std::numbers::pi / 2) ||
-        !(settings.stepHeight >= 0 && settings.stepHeight <= MaxBodyExtent))
-        return fail("invalid capsule dimensions, slope or step height");
-    if (!Valid(position, 1e15) || !Valid(horizontalVelocity, MaxLinearVelocity) ||
-        !Valid(gravity) || !(jumpSpeed >= 0 && jumpSpeed <= MaxLinearVelocity) ||
-        !(dt >= 1e-6 && dt <= .25))
+    if (const auto* reason = CharacterValidationError(settings, position))
+        return fail(reason);
+    if (!Valid(horizontalVelocity, MaxLinearVelocity) || !Valid(gravity) ||
+        !(jumpSpeed >= 0 && jumpSpeed <= MaxLinearVelocity) || !(dt >= 1e-6 && dt <= .25))
         return fail("invalid position, velocity, jump, gravity or time step");
     if (impl_->characters.size() >= MaxBodies && !impl_->characters.contains(entity))
         return fail("16384-character world limit exceeded");
@@ -615,10 +787,7 @@ bool PhysicsWorld::MoveCharacter(
                                      std::acos(std::nextafter(0.9999f, 0.0f)),
                                      std::nextafter(std::numbers::pi_v<float> * .5f, 0.0f));
     const JPH::RVec3 start(position.x, position.y, position.z);
-    const auto movingLayer = JPH::ObjectLayer(1);
-    const auto broadFilter = impl_->system.GetDefaultBroadPhaseLayerFilter(movingLayer);
-    const auto layerFilter = impl_->system.GetDefaultLayerFilter(movingLayer);
-    const BodyQueryFilter bodyFilter(entity, false);
+    const auto characterLayer = settings.collideWithCharacters ? BlockingCharacter : QueryCharacter;
 
     const bool newShape =
         !entry.character || entry.radius != radius || entry.halfHeight != halfHeight;
@@ -626,6 +795,8 @@ bool PhysicsWorld::MoveCharacter(
     if (newShape) {
         JPH::CharacterVirtualSettings nativeSettings;
         nativeSettings.mShape = new JPH::CapsuleShape(halfHeight, radius);
+        nativeSettings.mInnerBodyShape = nativeSettings.mShape;
+        nativeSettings.mInnerBodyLayer = characterLayer;
         nativeSettings.mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), halfHeight);
         nativeSettings.mMaxSlopeAngle = maxSlope;
         nativeSettings.mCharacterPadding = std::min(nativeSettings.mCharacterPadding, radius * .2f);
@@ -634,8 +805,16 @@ bool PhysicsWorld::MoveCharacter(
         nativeSettings.mCollisionTolerance =
             std::min(nativeSettings.mCollisionTolerance, radius * .01f);
         nativeSettings.mMinTimeRemaining = .5e-6f;
-        entry.character = new JPH::CharacterVirtual(&nativeSettings, start, JPH::Quat::sIdentity(),
-                                                    entity, &impl_->system);
+        JPH::Ref<JPH::CharacterVirtual> next = new JPH::CharacterVirtual(
+            &nativeSettings, start, JPH::Quat::sIdentity(), entity, &impl_->system);
+        if (next->GetInnerBodyID().IsInvalid()) {
+            if (!entry.character)
+                impl_->characters.erase(entity);
+            return fail("character query body allocation failed");
+        }
+        impl_->system.GetBodyInterface().DeactivateBody(next->GetInnerBodyID());
+        entry.character = std::move(next);
+        entry.blocking = settings.collideWithCharacters;
         entry.radius = radius;
         entry.halfHeight = halfHeight;
         entry.maxSlope = maxSlope;
@@ -643,6 +822,11 @@ bool PhysicsWorld::MoveCharacter(
         refresh = true;
     }
     auto& character = *entry.character;
+    if (entry.blocking != settings.collideWithCharacters) {
+        impl_->system.GetBodyInterface().SetObjectLayer(character.GetInnerBodyID(), characterLayer);
+        entry.blocking = settings.collideWithCharacters;
+        refresh = true;
+    }
     const auto samePositionAxis = [](double current, double requested) {
         const double magnitude = std::abs(current);
         const double ulp =
@@ -663,10 +847,30 @@ bool PhysicsWorld::MoveCharacter(
         entry.maxSlope = maxSlope;
         refresh = true;
     }
+    entry.refreshContacts = refresh;
+    entry.stepHeight = static_cast<float>(settings.stepHeight);
+    return true;
+}
+
+CharacterController3DState PhysicsWorld::AdvanceCharacter(
+    uint32 entity, Vec3 horizontalVelocity, double jumpSpeed, double dt, Vec3 gravity,
+    const std::function<Vec3(uint32, const Vec3&)>& supportMotionFilter) {
+    auto& entry = impl_->characters.at(entity);
+    auto& character = *entry.character;
+    const QueryLayers broadFilter(entry.blocking ? PhysicsQueryTargets::All
+                                                 : PhysicsQueryTargets::Bodies);
+    const CharacterMovementFilter layerFilter(entry.blocking);
+    const BodyQueryFilter bodyFilter(entity, false);
     const auto groundBody = character.GetGroundBodyID();
     const bool removedGround =
         !groundBody.IsInvalid() && !impl_->system.GetBodyInterface().IsAdded(groundBody);
-    if (refresh || removedGround)
+    const bool hadCharacterContact =
+        entry.blocking &&
+        std::ranges::any_of(character.GetActiveContacts(), [&](const auto& contact) {
+            return contact.mHadCollision &&
+                   !impl_->entries.contains(static_cast<uint32>(contact.mUserData));
+        });
+    if (entry.refreshContacts || removedGround || hadCharacterContact)
         character.RefreshContacts(broadFilter, layerFilter, bodyFilter, {}, impl_->allocator);
     else
         character.UpdateGroundVelocity();
@@ -695,7 +899,7 @@ bool PhysicsWorld::MoveCharacter(
     character.SetLinearVelocity(velocity);
 
     JPH::CharacterVirtual::ExtendedUpdateSettings movement;
-    const auto stepHeight = static_cast<float>(settings.stepHeight);
+    const auto stepHeight = entry.stepHeight;
     movement.mWalkStairsStepUp = {0, grounded && !jumping ? stepHeight : 0, 0};
     movement.mStickToFloorStepDown = {0, jumping ? 0 : -stepHeight, 0};
     character.ExtendedUpdate(step, Vector(gravity), movement, broadFilter, layerFilter, bodyFilter,
@@ -703,6 +907,7 @@ bool PhysicsWorld::MoveCharacter(
 
     const auto end = character.GetPosition();
     const auto delta = end - oldPosition;
+    CharacterController3DState state;
     state.position = {end.GetX(), end.GetY(), end.GetZ()};
     state.velocity = {delta.GetX() / dt, delta.GetY() / dt, delta.GetZ() / dt};
     state.grounded = character.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
@@ -712,7 +917,7 @@ bool PhysicsWorld::MoveCharacter(
         state.grounded ? 0
                        : static_cast<float>(std::clamp(state.velocity.y, -double(MaxLinearVelocity),
                                                        double(MaxLinearVelocity)));
-    return true;
+    return state;
 }
 
 void PhysicsWorld::RemoveCharacter(uint32 entity) {
@@ -737,13 +942,15 @@ const std::string& PhysicsWorld::GetLastError() const {
 }
 
 bool PhysicsWorld::Raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit3D& hit,
-                           uint32 ignoreEntity, bool includeTriggers) const {
+                           uint32 ignoreEntity, bool includeTriggers,
+                           PhysicsQueryTargets targets) const {
     hit = {};
     const double length =
         std::hypot(static_cast<double>(direction.x), static_cast<double>(direction.y),
                    static_cast<double>(direction.z));
-    if (!Valid(origin, 1e15) || !std::isfinite(length) || length < 1e-12 ||
-        !std::isfinite(maxDistance) || maxDistance <= 0 || maxDistance > 100000)
+    if (targets > PhysicsQueryTargets::Characters || !Valid(origin, 1e15) ||
+        !std::isfinite(length) || length < 1e-12 || !std::isfinite(maxDistance) ||
+        maxDistance <= 0 || maxDistance > 100000)
         return false;
     const Vec3 unit{static_cast<float>(direction.x / length),
                     static_cast<float>(direction.y / length),
@@ -752,7 +959,7 @@ bool PhysicsWorld::Raycast(Vec3 origin, Vec3 direction, float maxDistance, Rayca
     const BodyQueryFilter filter(ignoreEntity, includeTriggers);
     const JPH::RRayCast ray(JPH::RVec3(origin.x, origin.y, origin.z), Vector(unit * maxDistance));
     JPH::RayCastResult result;
-    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, result, {}, {}, filter))
+    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, result, QueryLayers(targets), {}, filter))
         return false;
     JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), result.mBodyID);
     if (!lock.Succeeded())
@@ -764,6 +971,75 @@ bool PhysicsWorld::Raycast(Vec3 origin, Vec3 direction, float maxDistance, Rayca
                      ? unit * -1.f
                      : Vector(lock.GetBody().GetWorldSpaceSurfaceNormal(
                            result.mSubShapeID2, ray.GetPointOnRay(result.mFraction)));
+    return true;
+}
+
+bool OverlapShape3D::IsValid(Vec3 center) const {
+    if (!Valid(center, 1e15) || !Valid(rotation) || !Valid(dimensions, MaxBodyExtent))
+        return false;
+    switch (type) {
+    case Type::Sphere:
+        return dimensions.x >= PhysicsWorld::MinBodyExtent;
+    case Type::Box:
+        return std::min({dimensions.x, dimensions.y, dimensions.z}) >= PhysicsWorld::MinBodyExtent;
+    case Type::Capsule:
+        return ValidCapsuleDimensions(dimensions.x, dimensions.y);
+    }
+    return false;
+}
+
+bool PhysicsWorld::Overlap3D(Vec3 center, const OverlapShape3D& shape, std::vector<uint32>& results,
+                             uint32 ignoreEntity, bool includeTriggers,
+                             PhysicsQueryTargets targets) const {
+    if (impl_->planar || targets > PhysicsQueryTargets::Characters || !shape.IsValid(center))
+        return false;
+
+    struct Collector final : JPH::CollideShapeCollector {
+        uint32 entity = 0;
+        JPH::Array<uint32, JPH::STLLocalAllocator<uint32, 64>> ids;
+
+        void OnBody(const JPH::Body& body) override {
+            entity = static_cast<uint32>(body.GetUserData());
+        }
+
+        void AddHit(const JPH::CollideShapeResult&) override {
+            if (entity) {
+                ids.push_back(entity);
+                entity = 0;
+            }
+        }
+    } collector;
+
+    const JPH::RVec3 origin(center.x, center.y, center.z);
+    const auto pose =
+        JPH::RMat44::sRotationTranslation(JPH::Quat::sEulerAngles(Vector(shape.rotation)), origin);
+    const BodyQueryFilter filter(ignoreEntity, includeTriggers);
+    const auto query = [&](const JPH::Shape& volume) {
+        volume.SetEmbedded();
+        impl_->system.GetNarrowPhaseQuery().CollideShape(&volume, JPH::Vec3::sReplicate(1.f), pose,
+                                                         {}, origin, collector,
+                                                         QueryLayers(targets), {}, filter);
+    };
+    const auto size = shape.dimensions;
+    switch (shape.type) {
+    case OverlapShape3D::Type::Sphere:
+        query(JPH::SphereShape(static_cast<float>(size.x)));
+        break;
+    case OverlapShape3D::Type::Box:
+        query(JPH::BoxShape(Vector(size * .5), 0.f));
+        break;
+    case OverlapShape3D::Type::Capsule:
+        query(JPH::CapsuleShape(static_cast<float>(size.y), static_cast<float>(size.x)));
+        break;
+    }
+    auto& ids = collector.ids;
+    if (ids.empty()) {
+        results.clear();
+        return true;
+    }
+    std::sort(ids.begin(), ids.end());
+    const auto last = std::unique(ids.begin(), ids.end());
+    results.assign(ids.begin(), last);
     return true;
 }
 

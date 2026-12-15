@@ -23,6 +23,11 @@ struct RawMeshData {
     bool hasTexCoords = false;
 };
 
+struct TextureAssetState {
+    uint64 revision = 0;
+    std::string error;
+};
+
 class LUX_API AssetManager {
 public:
     static void Init();
@@ -37,6 +42,10 @@ public:
     static bool ValidateTextureFile(const std::string& filepath, int* outWidth = nullptr,
                                     int* outHeight = nullptr);
 
+    static bool ProbeTextureDimensions(const std::string& filepath, int& outWidth, int& outHeight);
+    static bool ProbeTextureDimensions(std::span<const uint8> encoded, int& outWidth,
+                                       int& outHeight);
+
     // Decodes valid texture pixels to RGBA buffer on CPU without requiring a GPU device.
     static bool DecodeTextureCpu(const std::string& filepath, int& outWidth, int& outHeight,
                                  std::vector<uint8>& outRgbaPixels);
@@ -44,6 +53,7 @@ public:
                                  std::vector<uint8>& outRgbaPixels);
 
     static bool LoadShaderBytes(const std::string& filepath, std::vector<uint8>& outBytes);
+    static Ref<const RawMeshData> LoadMeshShared(const std::string& filepath, bool reload = false);
     static bool LoadMesh(const std::string& filepath, RawMeshData& outMesh, bool reload = false);
     static bool ValidateMeshFile(const std::string& filepath, bool* hasTexCoords = nullptr);
     static bool ReloadMesh(const std::string& filepath, std::string& error,
@@ -52,6 +62,8 @@ public:
     static bool IsBaseColorTextureFile(const std::string& filepath);
     static uint64 GetMeshRevision(const std::string& filepath);
     static uint64 GetTextureRevision(const std::string& filepath);
+    static uint64 GetTextureChangeSerial() noexcept;
+    static TextureAssetState GetTextureState(const std::string& filepath);
     static std::string GetAssetError(const std::string& filepath, bool texture = false);
     static bool GetMeshBounds(const std::string& filepath, Vec3& minimum, Vec3& maximum);
 
@@ -68,12 +80,11 @@ public:
     static size_t GetCacheMemoryBudget();
 
 private:
-    static bool LoadMeshImpl(const std::string& filepath, RawMeshData& outMesh, bool reload,
-                             std::string& error, bool requireTexCoords = false);
+    static bool LoadMeshImpl(const std::string& filepath, Ref<const RawMeshData>& outMesh,
+                             bool reload, std::string& error, bool requireTexCoords = false);
     static bool FitsCacheBudget(size_t incomingBytes);
     static void EvictUnusedUnderBudget(size_t incomingBytes);
 
-    static std::unordered_map<std::string, Ref<const RawMeshData>> s_MeshCache;
     static size_t s_TextureCacheMemoryBytes;
     static size_t s_MeshCacheMemoryBytes;
     static size_t s_CacheMemoryBudget;

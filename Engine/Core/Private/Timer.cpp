@@ -20,8 +20,11 @@ double Timer::ElapsedMilliseconds() const {
 }
 
 void FixedStepAccumulator::AddElapsed(double seconds) {
-    if (std::isfinite(seconds) && seconds > 0)
-        elapsed_ += std::min(seconds, .25);
+    if (std::isfinite(seconds) && seconds > 0) {
+        const double accepted = std::min(seconds, .25);
+        dropped_ += seconds - accepted;
+        elapsed_ += accepted;
+    }
 }
 
 bool FixedStepAccumulator::Consume(double step) {
@@ -38,12 +41,18 @@ double FixedStepAccumulator::InterpolationAlpha(double step) const {
 }
 
 void FixedStepAccumulator::DropBacklog(double step) {
-    if (elapsed_ >= step)
-        Reset();
+    if (std::isfinite(step) && step > 0 && elapsed_ >= step) {
+        dropped_ += elapsed_;
+        elapsed_ = 0;
+    }
+}
+
+double FixedStepAccumulator::DroppedSeconds() const noexcept {
+    return dropped_;
 }
 
 void FixedStepAccumulator::Reset() {
-    elapsed_ = 0;
+    elapsed_ = dropped_ = 0;
 }
 
 } // namespace LuxEngine

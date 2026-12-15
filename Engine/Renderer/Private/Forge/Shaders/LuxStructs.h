@@ -14,23 +14,25 @@ STRUCT(LuxDraw) {
     DATA(float4, water, None); // RGB absorption per world unit and index of refraction
     DATA(float4, textureOptions, None);
     DATA(float4, coastalBreaker, None);
-    DATA(float4, surfaceWeather, None); // wet film saturation, water ripple slope strength
+    DATA(float4, surfaceWeather, None); // wet film, water ripples, rainfall, foliage snow
     DATA(float4, foliage, None);        // wind displacement (m), RGB subsurface radius (m)
     DATA(float4x4, previousMvp, None);
     DATA(float4x4, previousWindProjection, None);
     DATA(float4, emissive, None); // linear HDR radiance and textured flag
     // POM depth in metres, layer height contrast, base and layer height flags.
     DATA(float4, relief, None);
-    DATA(float4, previousWind, None); // time, surface ID, FFT history flag, stable coverage seed
+    DATA(float4, previousWind, None); // time, surface ID, FFT history flag, shore runup
     DATA(float4, previousPhaseX, None);
     DATA(float4, previousPhaseZ, None);
     DATA(float4, previousDeformation, None); // old wind.xy, amplitude, breaker height
     DATA(float4, lobes, None);
     DATA(float4, optics, None);
     DATA(float4, specular, None);
-    DATA(float4, lod, None);
+    DATA(float4, lod, None); // transition, previous camera XZ, stable coverage seed
     DATA(float4, projectionOptions, None);
     DATA(float4, previousCoast, None); // old unwrapped-minus-wrapped origin, breaker time
+    DATA(float4, visibility, None);
+    DATA(float4, instancePadding[10], None); // match the aligned per-draw buffer stride
 };
 
 STRUCT(LuxScreenLightingData) {
@@ -81,6 +83,11 @@ STRUCT(LuxSceneData) {
     DATA(float4, waterTemporal, None);
     DATA(float4, waterPreviousCamera, None);
     DATA(float4, coastalShore, None);
+    DATA(float4x4, previousDiffuseViewProjection, None);
+    DATA(float4, diffuseTemporal, None);
+    DATA(float4, coastalArc, None);
+    DATA(float4, previousCoastalArc, None);
+    DATA(float4, coastalLocal, None);
 };
 
 #endif

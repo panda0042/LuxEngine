@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <fstream>
 #include <regex>
 #include <set>
 #include <system_error>
@@ -461,7 +462,8 @@ std::optional<int> ParseBuildProgress(const std::string& line) {
 std::optional<PackageResult> CreateDistributionArchive(const fs::path& executable,
                                                        const fs::path& archive,
                                                        const std::string& rootName,
-                                                       std::string& error) {
+                                                       std::string& error, fs::path manifest,
+                                                       std::stop_token cancel) {
     error.clear();
     if (!IsFile(executable)) {
         error = "빌드된 실행 파일이 없습니다. 먼저 빌드하세요.";
@@ -485,13 +487,47 @@ std::optional<PackageResult> CreateDistributionArchive(const fs::path& executabl
         return std::nullopt;
     }
     const fs::path root = executable.parent_path();
+    const auto cancelled = [&] {
+        if (!cancel.stop_requested())
+            return false;
+        error = "배포 패키지 생성을 취소했습니다.";
+        return true;
+    };
+    std::set<std::string> required;
+    if (manifest.empty()) {
+        const auto config = PathUtf8(root.filename());
+        if (config == "Debug" || config == "Release") {
+            const auto candidate = root.parent_path() / ("lux-content-" + config + ".txt");
+            if (fs::exists(candidate, pathError))
+                manifest = candidate;
+            if (pathError) {
+                error = "콘텐츠 목록을 확인할 수 없습니다.";
+                return std::nullopt;
+            }
+        }
+    }
+    if (!manifest.empty()) {
+        std::ifstream input(manifest, std::ios::binary);
+        std::string line;
+        while (std::getline(input, line)) {
+            if (cancelled())
+                return std::nullopt;
+            if (line.ends_with('\r'))
+                line.pop_back();
+            if (!line.empty())
+                required.insert("Content/" + line);
+        }
+        if (input.bad() || !input.eof() || required.empty()) {
+            error = "콘텐츠 목록을 읽을 수 없습니다: " + PathUtf8(manifest);
+            return std::nullopt;
+        }
+    }
     std::vector<std::pair<fs::path, fs::path>> files; // absolute, relative
     uint64_t total = 0;
     std::error_code ec;
-    for (fs::recursive_directory_iterator
-             it(root, fs::directory_options::skip_permission_denied, ec),
-         end;
-         !ec && it != end; it.increment(ec)) {
+    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        if (cancelled())
+            return std::nullopt;
         const fs::path relative = it->path().lexically_relative(root);
         const auto inputPath = fs::weakly_canonical(it->path(), ec);
         if (ec)
@@ -517,12 +553,19 @@ std::optional<PackageResult> CreateDistributionArchive(const fs::path& executabl
             return std::nullopt;
         }
         total += size;
+        required.erase(GenericPathUtf8(relative));
         files.emplace_back(it->path(), relative);
     }
     if (ec) {
         error = "빌드 폴더를 읽을 수 없습니다: " + ErrorMessageUtf8(ec);
         return std::nullopt;
     }
+    if (!required.empty()) {
+        error = "빌드 콘텐츠가 누락되었습니다: " + *required.begin();
+        return std::nullopt;
+    }
+    if (cancelled())
+        return std::nullopt;
     std::sort(files.begin(), files.end(),
               [](const auto& a, const auto& b) { return a.second < b.second; });
 
@@ -537,7 +580,18 @@ std::optional<PackageResult> CreateDistributionArchive(const fs::path& executabl
         return std::nullopt;
     }
     bool ok = true;
+    if (cancel.stop_possible())
+        zip_register_cancel_callback_with_state(
+            zip,
+            [](zip_t*, void* token) -> int {
+                return static_cast<std::stop_token*>(token)->stop_requested() ? 1 : 0;
+            },
+            nullptr, &cancel);
     for (const auto& [absolute, relative] : files) {
+        if (cancelled()) {
+            ok = false;
+            break;
+        }
         const std::string source = PathUtf8(absolute);
         zip_source_t* data = zip_source_file(zip, source.c_str(), 0, -1);
         const std::string name = rootName + "/" + GenericPathUtf8(relative);
@@ -556,19 +610,15 @@ std::optional<PackageResult> CreateDistributionArchive(const fs::path& executabl
     } else if (!ok) {
         zip_discard(zip);
     }
-    if (!ok) {
+    if (cancelled() || !ok) {
         fs::remove(temporary, ec);
         return std::nullopt;
     }
     fs::rename(temporary, archive, ec);
-    if (ec) { // rename does not replace an existing file on every platform
-        fs::remove(archive, ec);
-        ec.clear();
-        fs::rename(temporary, archive, ec);
-    }
     if (ec) {
-        fs::remove(temporary, ec);
-        error = "ZIP 파일을 최종 위치로 옮길 수 없습니다.";
+        error = "ZIP 파일을 최종 위치로 옮길 수 없습니다: " + ErrorMessageUtf8(ec);
+        std::error_code cleanup;
+        fs::remove(temporary, cleanup);
         return std::nullopt;
     }
     return PackageResult{archive, static_cast<uint64_t>(files.size()), total};

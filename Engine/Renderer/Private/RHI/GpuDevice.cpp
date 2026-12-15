@@ -138,8 +138,9 @@ bool GpuDevice::DrawIndexed(const GpuBuffer& vertices, const GpuBuffer& indices,
                             const Mat4& viewProjection, const Mat4& model, const Vec4& albedo,
                             GpuTexture* texture, float metallic, float roughness, bool pbr) {
     if (!backend_ || indexCount == 0 || indexCount % 3 != 0 ||
-        vertices.type_ != BufferType::Vertex || indices.type_ != BufferType::Index ||
-        !vertices.BelongsTo(*this) || !indices.BelongsTo(*this) ||
+        (vertices.type_ != BufferType::Vertex && vertices.type_ != BufferType::StreamVertex) ||
+        indices.type_ != BufferType::Index || !vertices.BelongsTo(*this) ||
+        !indices.BelongsTo(*this) ||
         static_cast<uint64>(indexCount) * sizeof(uint32) > indices.sizeBytes_)
         return false;
     if (texture && !texture->BelongsTo(*this))

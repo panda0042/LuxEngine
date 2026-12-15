@@ -465,6 +465,7 @@ void EditorWindow::BuildLayout() {
     body->setSpacing(8);
     auto* nameRow = new LuxUI::FormLayout;
     name_ = new LuxUI::LineEdit(inspectorBody_);
+    name_->setObjectName(LUX_UI_TEXT("entityName"));
     nameRow->addRow(LUX_UI_TEXT("이름"), name_);
     body->addLayout(nameRow);
     sceneReferencePanel_ = new LuxUI::GroupBox(LUX_UI_TEXT("씬 참조"), inspectorBody_);
@@ -695,6 +696,13 @@ void EditorWindow::BuildLayout() {
     meshLayout->addRow(LUX_UI_TEXT("표면 모드"), materialAlphaMode_);
     meshLayout->addRow(LUX_UI_TEXT("알파 임계값"), materialAlphaCutoff_);
     meshLayout->addRow(materialDoubleSided_);
+    materialGpuInstancing_ = new LuxUI::CheckBox(LUX_UI_TEXT("GPU 인스턴싱"), meshGroup);
+    materialGpuInstancing_->setObjectName(LUX_UI_TEXT("materialGpuInstancing"));
+    materialGpuInstancing_->setToolTip(
+        LUX_UI_TEXT("같은 메시와 호환되는 재질을 연속으로 그릴 때 묶어서 처리합니다."));
+    meshLayout->addRow(materialGpuInstancing_);
+    connect(materialGpuInstancing_, &LuxUI::CheckBox::toggled, this,
+            [this] { OnMeshChanged(materialGpuInstancing_); });
     overrideEmissive_ = new LuxUI::CheckBox(LUX_UI_TEXT("모델 발광 재정의"), meshGroup);
     overrideEmissive_->setObjectName(LUX_UI_TEXT("materialOverrideEmissive"));
     overrideEmissive_->setToolTip(
@@ -1096,10 +1104,10 @@ void EditorWindow::SaveWorkspaceLayout() {
             continue;
         LuxUI::JsonObject record;
         record.insert(LUX_UI_TEXT("path"), LuxUI::String::fromUtf8(tab.path));
-        const auto context = sceneProjects_.find(tab.id);
-        if (context != sceneProjects_.end() && context->second)
+        const auto context = tabSessions_.find(tab.id);
+        if (context != tabSessions_.end() && context->second.project)
             record.insert(LUX_UI_TEXT("project"),
-                          LuxUI::String::fromUtf8(PathUtf8(context->second->GetFile())));
+                          LuxUI::String::fromUtf8(PathUtf8(context->second.project->GetFile())));
         scenes.push_back(record);
     }
     settings.setValue(LUX_UI_TEXT("openSceneDocuments"),

@@ -97,6 +97,7 @@ bool ValidateRender3DSettings(const Render3DSettings& s) {
             s.waterReflection.faceSize == 512) &&
            bounded(s.radianceCascades.strength, 0, 1) &&
            bounded(s.radianceCascades.spacing, .5, 64) && bounded(s.gtaoRadius, 0, 100) &&
+           s.dlssPreset <= DlssPreset::UltraPerformance &&
            s.temporalDebugView <= TemporalDebugView::Transparency &&
            bounded(s.temporalSharpness, 0, 1) && bounded(s.motionBlurShutter, 0, 1) &&
            bounded(s.vignette, 0, 1) && bounded(s.filmGrain, 0, 1) &&
@@ -201,10 +202,12 @@ bool IsDefaultRender3DSettings(const Render3DSettings& s) {
             v.fog.color.z, v.fog.density, v.fog.maxDistance, v.fog.heightFalloff, v.fog.baseHeight,
             v.fog.anisotropy, v.fog.rayTracedShadows, v.fog.densityVariation,
             v.fog.multipleScattering, v.fog.historyWeight, v.fog.volumes, v.rayTracing.restirDirect,
-            v.rayTracing.restirIndirect, v.virtualShadows, v.waterReflection.environmentPath,
+            v.rayTracing.restirIndirect, v.virtualShadows, v.gpuFrustumCulling,
+            v.waterReflection.environmentPath,
             v.waterReflection.rotation, v.waterReflection.intensity, v.waterReflection.faceSize,
+            v.waterReflection.temporalAntialiasing, v.rayTracing.inheritWaterReflections,
             v.radianceCascades.strength, v.radianceCascades.spacing, v.screenSpaceAntialiasing,
-            v.temporalAntialiasing, v.temporalDebugView, v.temporalSharpness, v.motionBlurShutter,
+            v.temporalAntialiasing, v.dlss, v.dlssQuality, v.dlssPreset, v.temporalDebugView, v.temporalSharpness, v.motionBlurShutter,
             v.rayTracing.waterReflections, v.rayTracing.temporalRestir, v.rayTracing.denoiser,
             v.vignette, v.filmGrain, v.chromaticAberration, v.lensDistortion, v.lensFlareStrength,
             v.gtaoRadius, v.contactShadowDistance, v.shadowLightAngularRadius,

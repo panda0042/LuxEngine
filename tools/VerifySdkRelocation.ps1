@@ -109,6 +109,23 @@ try {
         throw "MinimalGame.exe (Debug) not found in $consumerBuild"
     }
     Assert-LuxWindowsRuntime -Directory (Split-Path $debugExe)
+    $debugOutput = Split-Path -Parent $debugExe
+    $stagedConfig = Join-Path $debugOutput 'gpu.cfg'
+    $stagedShader = Join-Path $debugOutput 'DIRECT3D12/luxtone.frag'
+    $runtimeFiles = @('gpu.cfg', 'DIRECT3D12/luxtone.frag', 'LuxForge.dll', 'managed/LuxEngine.ScriptCore.dll')
+    $hashes = @{}
+    foreach ($relative in $runtimeFiles) {
+        $hashes[$relative] = (Get-FileHash -LiteralPath (Join-Path $debugOutput $relative)).Hash
+    }
+    Set-Content -LiteralPath $stagedConfig -Value 'Stale test output' -Encoding Ascii
+    Remove-Item -LiteralPath $stagedShader
+    & $cmakeExe --build $consumerBuild --config Debug --target MinimalGame
+    if ($LASTEXITCODE -ne 0) { throw "Incremental consumer build failed" }
+    foreach ($relative in $runtimeFiles) {
+        if ((Get-FileHash -LiteralPath (Join-Path $debugOutput $relative)).Hash -ne $hashes[$relative]) {
+            throw "Incremental consumer build did not restore $relative"
+        }
+    }
     Write-Host "Running $debugExe..."
     & $debugExe
     if ($LASTEXITCODE -ne 0) { throw "MinimalGame.exe (Debug) execution failed: exit code $LASTEXITCODE" }

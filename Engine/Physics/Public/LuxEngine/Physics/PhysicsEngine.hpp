@@ -58,6 +58,7 @@ struct CharacterController3DComponent {
     double halfHeight = 0.55;
     double maxSlopeRadians = ToRadians(45);
     double stepHeight = 0.35;
+    bool collideWithCharacters = false;
 };
 
 struct Collision2DEvent {

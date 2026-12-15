@@ -7,6 +7,8 @@ set(LUXRUNTIME_SOURCES
     Private/Runtime.cpp
     Public/LuxEngine/Runtime/ScenePlayer.hpp
     Private/ScenePlayer.cpp
+    Public/LuxEngine/Runtime/SceneLayer.hpp
+    Private/SceneLayer.cpp
 )
 
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${LUXRUNTIME_SOURCES})

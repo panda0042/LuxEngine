@@ -27,6 +27,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify source build inputs
+        run: python tools/ci/CheckDelivery.py
       - name: Install Pinned Formatter
         run: python -m pip install clang-format==21.1.8
       - name: Check Changed C++ Formatting

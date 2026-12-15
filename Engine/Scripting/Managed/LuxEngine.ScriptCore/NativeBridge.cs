@@ -4,7 +4,6 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text;
-using System.Text.Json;
 
 namespace LuxEngine {
 
@@ -20,14 +19,17 @@ internal unsafe struct NativeApi {
     public delegate* unmanaged[Cdecl]<int, int> IsKeyPressed;
     public delegate* unmanaged[Cdecl]<ulong, uint, int, byte*, int, double, double> Animation;
     public delegate* unmanaged[Cdecl]<ulong, uint, byte*, int, int> AnimationEvent;
+    public delegate* unmanaged[Cdecl]<ulong, uint, int, int> ConsumeAnimationEvents;
     public delegate* unmanaged[Cdecl]<ulong, uint, Vector3d*, double, int> CharacterMotion;
     public delegate* unmanaged[Cdecl]<ulong, uint, CharacterState3D*, int> GetCharacterState;
     public delegate* unmanaged[Cdecl]<ulong, uint, Vector3d*, int> GetVelocity3D;
     public delegate* unmanaged[Cdecl]<ulong, uint, Vector3d*, int> SetVelocity3D;
     public delegate* unmanaged[Cdecl]<ulong, uint, Vector3d*, int> AddImpulse3D;
     public delegate* unmanaged[Cdecl]<ulong, uint, int> IsGrounded3D;
-    public delegate* unmanaged[Cdecl]<ulong, uint, Vector3d*, Vector3d*, float, int, RaycastHit3D*, int>
+    public delegate* unmanaged[Cdecl]<ulong, uint, Vector3d*, Vector3d*, float, int, uint, RaycastHit3D*, int>
         Raycast3D;
+    public delegate* unmanaged[Cdecl]<ulong, uint, Vector3d*, uint, Vector3d*, Vector3d*, int, uint,
+                                     uint*, int, int> Overlap3D;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -39,7 +41,7 @@ internal unsafe struct ManagedApi {
     public delegate* unmanaged[Cdecl]<ulong, uint, byte*, int, int> SetFields;
     public delegate* unmanaged[Cdecl]<ulong, uint, int> Detach;
     public delegate* unmanaged[Cdecl]<ulong, double, int, int> Update;
-    public delegate* unmanaged[Cdecl]<ulong, void> Unload;
+    public delegate* unmanaged[Cdecl]<ulong, int> Unload;
     public delegate* unmanaged[Cdecl]<ulong, byte*, int, byte*, int, int> Describe;
     public delegate* unmanaged[Cdecl]<byte*, int, int> LastError;
 }
@@ -75,10 +77,12 @@ public static unsafe class NativeBridge {
         internal required ScriptAssembly Loader;
         internal required Assembly Assembly;
         internal readonly SortedDictionary<uint, Instance> Instances = new();
+        internal KeyValuePair<uint, Instance>[]? Snapshot;
+        internal byte[] EventBuffer = new byte[4096];
     }
 
     private static NativeApi native;
-    private const uint ScriptAbiVersion = 8;
+    private const uint ScriptAbiVersion = 11;
     private static readonly Dictionary<ulong, World> worlds = new();
     private static ulong nextId;
     private static string lastError = string.Empty;
@@ -163,12 +167,21 @@ public static unsafe class NativeBridge {
     }
 
     internal static bool Raycast3D(ulong world, uint entity, Vector3d origin, Vector3d direction,
-                                   float maxDistance, bool includeTriggers, out RaycastHit3D hit) {
+                                   float maxDistance, bool includeTriggers, out RaycastHit3D hit,
+                                   PhysicsQueryTargets targets) {
         RaycastHit3D value;
         bool found = native.Raycast3D(world, entity, &origin, &direction, maxDistance,
-                                     includeTriggers ? 1 : 0, &value) != 0;
+                                     includeTriggers ? 1 : 0, (uint)targets, &value) != 0;
         hit = found ? value : default;
         return found;
+    }
+
+    internal static int Overlap3D(ulong world, uint entity, Vector3d center, uint shape,
+                                  Vector3d dimensions, Vector3d rotation, Span<uint> output,
+                                  bool includeTriggers, PhysicsQueryTargets targets) {
+        fixed (uint* ids = output)
+            return native.Overlap3D(world, entity, &center, shape, &dimensions, &rotation,
+                                    includeTriggers ? 1 : 0, (uint)targets, ids, output.Length);
     }
 
     internal static Vector4 GetSpriteColor(ulong world, uint entity) {
@@ -246,6 +259,7 @@ public static unsafe class NativeBridge {
             binding.Apply(Encoding.UTF8.GetString(new ReadOnlySpan<byte>(fields, fieldLength)));
             script.Create();
             world.Instances.Add(entity, new Instance(script, binding));
+            world.Snapshot = null;
             return 1;
         } catch (Exception error) {
             lastError = error.ToString();
@@ -292,9 +306,45 @@ public static unsafe class NativeBridge {
     }
 
     private static void Remove(World world, uint entity) {
-            if (!world.Instances.Remove(entity, out Instance? instance))
+        if (!world.Instances.Remove(entity, out Instance? instance))
+            return;
+        world.Snapshot = null;
+        instance.Script.Destroy();
+    }
+
+    private static void DeliverEvents(World world, uint entity, EntityScript script) {
+        while (true) {
+            int length;
+            fixed (byte* destination = world.EventBuffer)
+                length = native.AnimationEvent(world.NativeId, entity, destination,
+                                               world.EventBuffer.Length);
+            if (length == 0)
                 return;
-            instance.Script.Destroy();
+            if (length < 0 || length > 1024 * 1024)
+                throw new InvalidOperationException("Invalid animation event batch.");
+            if (length > world.EventBuffer.Length) {
+                world.EventBuffer = new byte[length];
+                continue;
+            }
+            ReadOnlySpan<byte> data = world.EventBuffer.AsSpan(0, length);
+            int invoked = 0;
+            try {
+                while (!data.IsEmpty) {
+                    int nameLength = BitConverter.ToInt32(data);
+                    int payloadLength = BitConverter.ToInt32(data.Slice(4));
+                    data = data.Slice(8);
+                    string name = Encoding.UTF8.GetString(data.Slice(0, nameLength));
+                    data = data.Slice(nameLength);
+                    string payload = Encoding.UTF8.GetString(data.Slice(0, payloadLength));
+                    data = data.Slice(payloadLength);
+                    ++invoked;
+                    script.AnimationEvent(name, payload);
+                }
+            } finally {
+                if (invoked > 0 && native.ConsumeAnimationEvents(world.NativeId, entity, invoked) == 0)
+                    throw new InvalidOperationException("Animation event queue changed during delivery.");
+            }
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -314,8 +364,9 @@ public static unsafe class NativeBridge {
     private static int Update(ulong id, double deltaTime, int isolateFailures) {
         try {
             World world = Find(id);
-            var errors = new StringBuilder();
-            foreach ((uint entity, Instance instance) in world.Instances.ToArray()) {
+            StringBuilder? errors = null;
+            world.Snapshot ??= world.Instances.ToArray();
+            foreach ((uint entity, Instance instance) in world.Snapshot) {
                 if (!IsAlive(world.NativeId, entity)) {
                     Remove(world, entity);
                     continue;
@@ -325,30 +376,17 @@ public static unsafe class NativeBridge {
                 EntityScript script = instance.Script;
                 var callback = "OnAnimationEvent";
                 try {
-                    for (int count = 0; count < 4096; ++count) {
-                        int length = native.AnimationEvent(world.NativeId, entity, null, 0);
-                        if (length <= 0)
-                            break;
-                        if (length > 1024 * 1024)
-                            throw new InvalidOperationException(
-                                "Animation event exceeds the size limit.");
-                        byte[] data = new byte[length];
-                        fixed (byte* destination = data)
-                            native.AnimationEvent(world.NativeId, entity, destination, length);
-                        using JsonDocument value = JsonDocument.Parse(data);
-                        script.AnimationEvent(
-                            value.RootElement.GetProperty("name").GetString()!,
-                            value.RootElement.GetProperty("payload").GetString()!);
-                    }
+                    DeliverEvents(world, entity, script);
                     callback = "OnUpdate";
                     script.Update(deltaTime);
                 } catch (Exception error) when (isolateFailures != 0) {
                     instance.UpdateFaulted = true;
+                    errors ??= new StringBuilder();
                     if (errors.Length < 12000)
                         errors.AppendLine($"Entity #{entity} {script.GetType().FullName}.{callback}: {error}");
                 }
             }
-            if (errors.Length == 0)
+            if (errors == null)
                 return 1;
             lastError = errors.ToString();
             return 2;
@@ -360,27 +398,35 @@ public static unsafe class NativeBridge {
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
 
-    private static void Unload(ulong id) {
-            if (!worlds.Remove(id, out World? world))
-                return;
-            try {
-                foreach (uint entity in world.Instances.Keys.ToArray()) {
-                    try {
-                        Remove(world, entity);
-                    } catch (Exception error) {
-                        lastError = error.ToString();
-                    }
+    private static int Unload(ulong id) {
+        if (!worlds.Remove(id, out World? world))
+            return 1;
+        try {
+            StringBuilder? errors = null;
+            foreach (uint entity in world.Instances.Keys.ToArray()) {
+                try {
+                    Remove(world, entity);
+                } catch (Exception error) {
+                    errors ??= new StringBuilder();
+                    errors.AppendLine($"World {id} entity #{entity}: {error}");
                 }
-            } finally {
-                world.Instances.Clear();
-                world.Loader.Unload();
             }
+            world.Loader.Unload();
+            if (errors == null)
+                return 1;
+            lastError = errors.ToString();
+        } catch (Exception error) {
+            lastError = error.ToString();
+        }
+        return 0;
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
 
     private static int LastError(byte* destination, int capacity) {
         try {
+            if (destination == null)
+                return Encoding.UTF8.GetByteCount(lastError);
             byte[] bytes = Encoding.UTF8.GetBytes(lastError);
             if (destination != null && capacity > 0)
                 bytes.AsSpan(0, Math.Min(bytes.Length, capacity - 1))

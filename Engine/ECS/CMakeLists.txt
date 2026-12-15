@@ -1,5 +1,5 @@
 lux_engine_module(ECS
-    PUBLIC_DEPENDENCIES LuxModuleCore LuxModuleRenderer
+    PUBLIC_DEPENDENCIES LuxModuleCore LuxModuleRHI
     PRIVATE_DEPENDENCIES nlohmann_json::nlohmann_json
     SOURCES
         Private/ECS.cpp

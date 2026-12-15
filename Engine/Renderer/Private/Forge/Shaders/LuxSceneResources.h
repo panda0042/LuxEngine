@@ -10,6 +10,17 @@
 #include "LuxScene.srt.h"
 #endif
 
+#if defined(STAGE_VERT)
+uint SceneDrawIndex(uint instanceId, float compactBase) {
+#if defined(DIRECT3D12)
+    if (compactBase > 0.0f)
+        return gVisibleDraws[uint(compactBase - 1.0f) + instanceId];
+#endif
+    return instanceId == 0u ? 0u : uint(gDraw.projectionOptions.w) + instanceId;
+}
+#endif
+
+#define InstanceField(index, field) ((index) == 0u ? gDraw.field : gSceneDraws[index].field)
 #define MaterialSampleGrad(tex, sampler, uv)                                                       \
     SampleGradTex2D(tex, sampler, uv, ddx(uv) * gScene.skyLighting.z,                              \
                     ddy(uv) * gScene.skyLighting.z)
@@ -34,17 +45,17 @@ uint CoverageHash(int2 cell, uint salt) {
     return value ^ (value >> 16u);
 }
 
-float MaskCoverageNoise(int2 cell, uint level) {
-    const uint value = CoverageHash(cell, uint(gDraw.previousWind.w) ^ (level * 0x27d4eb2du));
+float MaskCoverageNoise(int2 cell, uint level, uint seed) {
+    const uint value = CoverageHash(cell, seed ^ (level * 0x27d4eb2du));
     return (float(value >> 8u) + 0.5f) * (1.0f / 16777216.0f);
 }
 
-float FilteredMaskThreshold(float2 texel, float lod) {
+float FilteredMaskThreshold(float2 texel, float lod, uint seed) {
     const float2 cell = texel * exp2(-floor(lod));
     const float t = frac(lod);
     const float sampleValue =
-        lerp(MaskCoverageNoise(int2(floor(cell)), uint(floor(lod))),
-             MaskCoverageNoise(int2(floor(cell * 0.5f)), uint(floor(lod)) + 1u), t);
+        lerp(MaskCoverageNoise(int2(floor(cell)), uint(floor(lod)), seed),
+             MaskCoverageNoise(int2(floor(cell * 0.5f)), uint(floor(lod)) + 1u, seed), t);
     // Restore a uniform threshold after cross-fading between the two footprint scales.
     const float a = min(t, 1.0f - t);
     if (a < 0.001f)
@@ -69,15 +80,15 @@ float SpatialMaskThreshold(int2 pixel, uint seed) {
     return (float((word >> (6u * (cell.x & 3u))) & 63u) + .5f) / 64.0f;
 }
 
-bool BelowLodCoverage(float2 position) {
-    const float transition = gDraw.lod.x;
+bool BelowLodCoverage(float2 position, uint drawIndex) {
+    const float transition = InstanceField(drawIndex, lod.x);
     if (transition == 0.0f)
         return false;
     const float sampleValue = SpatialMaskThreshold(int2(position), 0u);
     return transition > 0.0f ? sampleValue < transition : sampleValue >= -transition;
 }
 
-bool BelowAlphaCutoff(float alpha, float tintAlpha, float2 uv, float2 position) {
+bool BelowAlphaCutoff(float alpha, float tintAlpha, float2 uv, float2 position, uint drawIndex) {
     float cutoff = gDraw.options.z;
     if (gDraw.textureOptions.z > 0.5f && gDraw.options.x < 0.5f) {
         const float2 dx = ddx(uv) * gDraw.textureOptions.xy;
@@ -90,10 +101,11 @@ bool BelowAlphaCutoff(float alpha, float tintAlpha, float2 uv, float2 position) 
         }
         const float lod = log2(max(footprint * gScene.skyLighting.z, 1.0f));
         const float coverageWeight = saturate(lod);
+        const uint seed = uint(InstanceField(drawIndex, lod.w));
         const float threshold =
             gDraw.textureOptions.z > 1.5f && lod > 0.0f
-                ? FilteredMaskThreshold(uv * gDraw.textureOptions.xy, lod)
-                : SpatialMaskThreshold(int2(position), uint(gDraw.previousWind.w));
+                ? FilteredMaskThreshold(uv * gDraw.textureOptions.xy, lod, seed)
+                : SpatialMaskThreshold(int2(position), seed);
         cutoff = lerp(cutoff, tintAlpha * threshold, coverageWeight);
     }
     // At a fully minified footprint the threshold is scaled by tintAlpha.

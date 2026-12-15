@@ -131,6 +131,7 @@ public:
     // Seconds are clip-relative and clamped. clip == -1 evaluates the default/rest scene.
     // CPU evaluation includes node animation, skinning and morph targets; no GPU is required.
     bool Evaluate(double seconds, int32 clip, ModelPose& output, std::string& error) const;
+    Ref<const ModelPose> EvaluateShared(double seconds, int32 clip, std::string& error) const;
 
     // Apply a skeletal stack from a separate FBX exported from the same rig. Bone paths must
     // match uniquely, including parents. External morph tracks and rig retargeting are unsupported.

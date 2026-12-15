@@ -47,7 +47,7 @@ uint RestirReceiverIndex(float2 pixel, float3 position, float3 normal) {
 float3 RestirDirectLighting(float4 reservoir, float3 position, float3 base, float metallic,
                             float roughness, float3 normal, float3 view, float3 tangent,
                             float3 coatNormal, float thickness, float3 geometric,
-                            float skinFraction) {
+                            float skinFraction, float snow) {
     if (reservoir.y <= 0.0f)
         return float3(0.0f, 0.0f, 0.0f);
     const uint light = uint(reservoir.x);
@@ -63,7 +63,7 @@ float3 RestirDirectLighting(float4 reservoir, float3 position, float3 base, floa
     const float attenuation = saturate(1.0f - length(sourceDelta) / max(source.w, .00001f));
     return PrincipledLighting(base, metallic, roughness, normal, view,
                               SafeDirection(sourceDelta, normal), tangent, coatNormal, thickness,
-                              geometric, skinFraction) *
+                              geometric, skinFraction, snow) *
            radiance.rgb * (max(radiance.w, 0.0f) * attenuation * attenuation * reservoir.y);
 }
 
@@ -302,6 +302,11 @@ float3 ShadeRayHit(float3 position, float3 normal, float3 view, LuxRayHit surfac
         const float4 color = gLights.pointColorIntensity[i];
         const float3 delta = light.xyz - position;
         const float falloff = saturate(1.0f - length(delta) / max(light.w, 1e-5f));
+        if (falloff <= 0.0f || color.w <= 0.0f || dot(normal, delta) <= 0.0f)
+            continue;
+        if ((gLights.count.y & (1u << i)) != 0u &&
+            !RayPointVisible(position, surface.geometricNormal, light.xyz))
+            continue;
         radiance += Brdf(surface.base, surface.metal, roughness, normal, view,
                          SafeDirection(delta, normal)) *
                     color.rgb * max(0.0f, color.w) * falloff * falloff;
@@ -367,8 +372,13 @@ uint PixelRayHash(uint value) {
 }
 
 float3 DiffuseRay(float3 normal, uint seed) {
-    const float u = float(PixelRayHash(seed) & 0xffffu) / 65536.0f;
-    const float v = float(PixelRayHash(seed + 1u) & 0xffffu) / 65536.0f;
+    float u = float(PixelRayHash(seed) & 0xffffu) / 65536.0f;
+    float v = float(PixelRayHash(seed + 1u) & 0xffffu) / 65536.0f;
+#if defined(DIRECT3D12)
+    const float sequence = float(uint(gScene.rayOptions.x) >> 11u);
+    u = frac(u + sequence * 0.754877666f);
+    v = frac(v + sequence * 0.569840296f);
+#endif
     const float radius = sqrt(u);
     const float angle = 6.28318531f * v;
     const float3 axis =
@@ -379,10 +389,110 @@ float3 DiffuseRay(float3 normal, uint seed) {
            normal * sqrt(1.0f - u);
 }
 
+#if defined(DIRECT3D12)
+float3 FilterDiffuseQuad(float3 sampleValue, float3 position, float3 normal) {
+    float3 sum = sampleValue;
+    float weight = 1.0f;
+    const uint lane = WaveGetLaneIndex();
+    const uint4 active = WaveActiveBallot(true);
+    const uint quad = (active[lane >> 5u] >> (lane & 28u)) & 15u;
+    const float pixelSize = max(length(gScene.right.xyz) * gScene.frameSize.z,
+                                length(gScene.up.xyz) * gScene.frameSize.w) *
+                            length(position - gLights.camera.xyz);
+    const float radius = max(0.002f, 5.0f * pixelSize);
+    // Ignore helper lanes and fragments outside this primitive or diffuse branch.
+    UNROLL
+    for (uint i = 0u; i < 4u; ++i) {
+        const float3 neighbor = QuadReadLaneAt(sampleValue, i);
+        const float3 delta = QuadReadLaneAt(position, i) - position;
+        const float alignment = dot(normal, QuadReadLaneAt(normal, i));
+        if (i != (lane & 3u) && (quad & (1u << i)) != 0u) {
+            const float w = smoothstep(0.83f, 0.99f, alignment) *
+                            saturate(1.0f - dot(delta, delta) / (radius * radius)) *
+                            saturate(1.0f - abs(dot(normal, delta)) / (radius * 0.15f));
+            sum += w * neighbor;
+            weight += w;
+        }
+    }
+    return sum / weight;
+}
+#endif
+
+#if defined(LUX_WATER_TEMPORAL) || defined(LUX_DIFFUSE_TEMPORAL)
+float2 EncodeRayNormal(float3 normal)
+{
+    normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
+    const float2 signXY = float2(normal.x >= 0.0f ? 1.0f : -1.0f,
+                                 normal.y >= 0.0f ? 1.0f : -1.0f);
+    return normal.z >= 0.0f ? normal.xy : (1.0f - abs(normal.yx)) * signXY;
+}
+
+float3 DecodeRayNormal(float2 encoded)
+{
+    float3 normal = float3(encoded, 1.0f - abs(encoded.x) - abs(encoded.y));
+    const float fold = saturate(-normal.z);
+    normal.xy += float2(encoded.x >= 0.0f ? -fold : fold,
+                        encoded.y >= 0.0f ? -fold : fold);
+    return normalize(normal);
+}
+
+#endif
+
+#ifdef LUX_DIFFUSE_TEMPORAL
+float4 PreviousDiffuse(float3 position, float3 objectPosition, float3 normal, uint drawIndex) {
+    if (gScene.diffuseTemporal.x < 0.5f)
+        return float4(0, 0, 0, 0);
+    const float tag = InstanceField(drawIndex, previousWind.y);
+    const float4 clip = tag > 0.0f ? mul(InstanceField(drawIndex, previousMvp), float4(objectPosition, 1))
+                                  : mul(gScene.previousDiffuseViewProjection, float4(position, 1));
+    if (clip.w <= 0.0f || clip.w > 65504.0f)
+        return float4(0, 0, 0, 0);
+    const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+    if (any(uv < 0.0f) || any(uv >= 1.0f))
+        return float4(0, 0, 0, 0);
+    const int2 pixel = int2(uv * gScene.frameSize.xy);
+    const float4 guide = LoadTex2D(gPreviousRayGuide, NO_SAMPLER, pixel, 0);
+    if (guide.z <= 0.0f || guide.w != tag || abs(guide.z - clip.w) > max(0.004f, clip.w * 0.004f) ||
+        dot(DecodeRayNormal(guide.xy), normal) < 0.94f)
+        return float4(0, 0, 0, 0);
+    return LoadTex2D(gPreviousRayLighting, NO_SAMPLER, pixel, 0);
+}
+
+float3 TemporalDiffuse(float3 position, float3 objectPosition, float3 normal, uint2 pixel,
+                       uint seed, uint drawIndex, out(float4) history, out(float4) guide) {
+    const float4 previous = PreviousDiffuse(position, objectPosition, normal, drawIndex);
+    const float depth = dot(position - gScene.camera.xyz, gScene.forward.xyz);
+    guide = float4(EncodeRayNormal(normal), min(depth, 65504.0f), InstanceField(drawIndex, previousWind.y));
+    const uint phase = uint(gScene.rayOptions.x) >> 11u;
+    // A negative weight forces a fresh sample even if reprojection follows the same parity.
+    [branch]
+    if (previous.w > 0.0f && (((pixel.x >> 1u) ^ (pixel.y >> 1u) ^ phase) & 1u) != 0u) {
+        history = float4(previous.rgb, -previous.w);
+        return previous.rgb;
+    }
+    const float3 direction = DiffuseRay(normal, seed);
+    const float3 origin = BiasRayOrigin(position, normal, direction);
+    const float3 value = TraceRayRadiance(origin, direction, 1.0f, 1u).rgb;
+    const float3 filtered = FilterDiffuseQuad(value, position, normal);
+    const float count = min(abs(previous.w) + 1.0f, 5.0f);
+    const float3 result = lerp(previous.rgb, filtered, rcp(count));
+    history = float4(clamp(result, 0.0f, 65504.0f), count);
+    return history.rgb;
+}
+#endif
+
 float3 RayEnvironmentLighting(float3 base, float metal, float roughness, float3 normal, float3 view,
                               float3 position, float2 pixel, float4 restirGI, float4 denoisedSpec,
                               float4 screenHit, float3 bent, float3 diffuseVisibility,
-                              float specularVisibility) {
+                              float specularVisibility
+#ifdef LUX_DIFFUSE_TEMPORAL
+                              , float3 objectPosition, uint drawIndex, out(float4) history, out(float4) guide
+#endif
+                              ) {
+#ifdef LUX_DIFFUSE_TEMPORAL
+    history = float4(0, 0, 0, 0);
+    guide = float4(0, 0, 0, 0);
+#endif
     const float nv = saturate(dot(normal, view));
     const float3 f0 = lerp(float3(0.04f, 0.04f, 0.04f), base, metal);
     const float3 fresnel =
@@ -401,12 +511,26 @@ float3 RayEnvironmentLighting(float3 base, float metal, float roughness, float3 
                                               : lerp(irradiance, restirGI.rgb, gScene.rayOptions.w);
     } else if (!useCascades && traceDiffuse && metal < 1.0f && gScene.rayOptions.w > 0.0f) {
         const uint seed = PixelRayHash(uint(pixel.x) + uint(pixel.y) * uint(gScene.frameSize.x));
+#ifdef LUX_DIFFUSE_TEMPORAL
+        const float3 bounce = TemporalDiffuse(position, objectPosition, normal, uint2(pixel),
+                                              seed, drawIndex, history, guide);
+#else
         const float3 first = DiffuseRay(normal, seed);
-        const float3 second = DiffuseRay(normal, seed ^ 0xa511e9b3u);
         const float3 origin = BiasRayOrigin(position, normal, first);
         const float3 a = TraceRayRadiance(origin, first, 1.0f, 1u).rgb;
-        const float3 b = TraceRayRadiance(origin, second, 1.0f, 1u).rgb;
-        irradiance = lerp(irradiance, (a + b) * 0.5f, gScene.rayOptions.w);
+        float3 bounce;
+#if defined(DIRECT3D12)
+        if (RayEffect(512u))
+            bounce = FilterDiffuseQuad(a, position, normal);
+        else
+#endif
+        {
+            const float3 second = DiffuseRay(normal, seed ^ 0xa511e9b3u);
+            const float3 b = TraceRayRadiance(origin, second, 1.0f, 1u).rgb;
+            bounce = (a + b) * 0.5f;
+        }
+#endif
+        irradiance = lerp(irradiance, bounce, gScene.rayOptions.w);
     }
 
     float3 reflected = float3(0.0f, 0.0f, 0.0f);
@@ -415,7 +539,13 @@ float3 RayEnvironmentLighting(float3 base, float metal, float roughness, float3 
         reflected = RayEnvironment(direction, roughness) * specularVisibility;
     reflected = lerp(reflected, screenHit.rgb, screenHit.a);
     if (RayEffect(2u)) {
-        const float weight = 1.0f - smoothstep(0.25f, 0.85f, roughness);
+        float weight = 1.0f - smoothstep(0.25f, 0.85f, roughness);
+#if defined(DIRECT3D12)
+        if (RayEffect(1024u) && useIbl) {
+            const float gloss = 1.0f - smoothstep(.24f, .48f, roughness);
+            weight *= lerp(gloss, 1.0f, smoothstep(.05f, .5f, metal));
+        }
+#endif
         if (weight > 0.0f && denoisedSpec.w > 0.0f) {
             reflected = lerp(reflected, denoisedSpec.rgb, weight);
         } else if (weight > 0.0f) {
