@@ -271,13 +271,12 @@ void EditorWindow::PackageBuild() {
     const auto manifest =
         buildPlan_->buildDirectory /
         (std::string("lux-content-") + ToString(buildPlan_->configuration) + ".txt");
-    std::stop_source cancel;
+    std::atomic_bool cancel{false};
     try {
-        auto task =
-            std::async(std::launch::async, [exe = *executable, output = FromQ(file), rootName,
-                                            manifest, token = cancel.get_token(), &error] {
-                return CreateDistributionArchive(exe, output, rootName, error, manifest, token);
-            });
+        auto task = std::async(std::launch::async, [exe = *executable, output = FromQ(file),
+                                                    rootName, manifest, &cancel, &error] {
+            return CreateDistributionArchive(exe, output, rootName, error, manifest, &cancel);
+        });
         LuxUI::ProgressDialog progress(LUX_UI_TEXT("배포 패키지를 만드는 중..."),
                                        LUX_UI_TEXT("취소"), 0, 0, this);
         progress.setWindowModality(LuxUI::Flags::WindowModal);
@@ -290,9 +289,9 @@ void EditorWindow::PackageBuild() {
         progress.exec();
         poll.stop();
         if (progress.wasCanceled())
-            cancel.request_stop();
+            cancel.store(true);
         result = task.get();
-        if (!result && cancel.stop_requested()) {
+        if (!result && cancel.load()) {
             Log(LUX_UI_TEXT("배포 패키지 생성을 취소했습니다."));
             return;
         }

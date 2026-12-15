@@ -463,7 +463,7 @@ std::optional<PackageResult> CreateDistributionArchive(const fs::path& executabl
                                                        const fs::path& archive,
                                                        const std::string& rootName,
                                                        std::string& error, fs::path manifest,
-                                                       std::stop_token cancel) {
+                                                       std::atomic_bool* cancel) {
     error.clear();
     if (!IsFile(executable)) {
         error = "빌드된 실행 파일이 없습니다. 먼저 빌드하세요.";
@@ -488,7 +488,7 @@ std::optional<PackageResult> CreateDistributionArchive(const fs::path& executabl
     }
     const fs::path root = executable.parent_path();
     const auto cancelled = [&] {
-        if (!cancel.stop_requested())
+        if (!cancel || !cancel->load())
             return false;
         error = "배포 패키지 생성을 취소했습니다.";
         return true;
@@ -580,13 +580,13 @@ std::optional<PackageResult> CreateDistributionArchive(const fs::path& executabl
         return std::nullopt;
     }
     bool ok = true;
-    if (cancel.stop_possible())
+    if (cancel)
         zip_register_cancel_callback_with_state(
             zip,
             [](zip_t*, void* token) -> int {
-                return static_cast<std::stop_token*>(token)->stop_requested() ? 1 : 0;
+                return static_cast<std::atomic_bool*>(token)->load() ? 1 : 0;
             },
-            nullptr, &cancel);
+            nullptr, cancel);
     for (const auto& [absolute, relative] : files) {
         if (cancelled()) {
             ok = false;

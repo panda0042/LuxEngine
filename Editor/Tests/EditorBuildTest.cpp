@@ -3,11 +3,13 @@
 #include <LuxEditor/Project/PathEncoding.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -387,13 +389,22 @@ void TestPackage() {
     Write(debug / "Content/Levels/Missing.lux", "repaired");
     Check(CreateDistributionArchive(debug / exe, archive, "Game", error) && error.empty(),
           "archive succeeds after restoring the asset");
-    std::stop_source cancelled;
-    cancelled.request_stop();
-    const auto completeSize = fs::file_size(archive);
+    std::atomic_bool cancelled{true};
+    const auto readArchive = [&] {
+        std::ifstream input(archive, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const auto completeArchive = readArchive();
     Check(!CreateDistributionArchive(debug / exe, archive, "Game", error,
-                                     product / "lux-content-Debug.txt", cancelled.get_token()) &&
-              fs::file_size(archive) == completeSize && !error.empty(),
+                                     product / "lux-content-Debug.txt", &cancelled) &&
+              !completeArchive.empty() && readArchive() == completeArchive && !error.empty(),
           "cancelled packaging preserves the complete archive");
+    cancelled.store(false);
+    Check(CreateDistributionArchive(debug / exe, archive, "Game", error,
+                                    product / "lux-content-Debug.txt", &cancelled) &&
+              error.empty(),
+          "packaging succeeds after cancellation is cleared");
+    const auto completeSize = fs::file_size(archive);
     Check(!CreateDistributionArchive(debug / exe, archive, "Game", error, product / "absent.txt") &&
               fs::file_size(archive) == completeSize,
           "missing content manifest rejects distribution");

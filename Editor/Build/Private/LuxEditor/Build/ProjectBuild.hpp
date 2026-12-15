@@ -1,10 +1,10 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
-#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -91,6 +91,6 @@ std::optional<PackageResult> CreateDistributionArchive(const std::filesystem::pa
                                                        const std::string& rootName,
                                                        std::string& error,
                                                        std::filesystem::path manifest = {},
-                                                       std::stop_token cancel = {});
+                                                       std::atomic_bool* cancel = nullptr);
 
 } // namespace LuxEditor

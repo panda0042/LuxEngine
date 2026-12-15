@@ -28,26 +28,36 @@ namespace fs = std::filesystem;
 
 class SceneWorkers {
 public:
+    ~SceneWorkers() {
+        {
+            std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        ready_.notify_all();
+        for (auto& thread : threads_)
+            thread.join();
+    }
+
     void Submit(std::function<void()> task) {
         std::lock_guard lock(mutex_);
         if (tasks_.size() >= 64)
             throw std::runtime_error("씬 로드 대기열이 가득 찼습니다.");
         if (threads_.size() < 4 && idle_ <= tasks_.size())
-            threads_.emplace_back([this](std::stop_token token) { Run(token); });
+            threads_.emplace_back([this] { Run(); });
         tasks_.push_back(std::move(task));
         ready_.notify_one();
     }
 
 private:
-    void Run(std::stop_token token) {
+    void Run() {
         for (;;) {
             std::function<void()> task;
             {
                 std::unique_lock lock(mutex_);
                 ++idle_;
-                const bool available = ready_.wait(lock, token, [this] { return !tasks_.empty(); });
+                ready_.wait(lock, [this] { return stopping_ || !tasks_.empty(); });
                 --idle_;
-                if (!available)
+                if (tasks_.empty())
                     return;
                 task = std::move(tasks_.front());
                 tasks_.pop_front();
@@ -57,10 +67,11 @@ private:
     }
 
     std::mutex mutex_;
-    std::condition_variable_any ready_;
+    std::condition_variable ready_;
+    bool stopping_ = false;
     size_t idle_ = 0;
     std::deque<std::function<void()>> tasks_;
-    std::vector<std::jthread> threads_;
+    std::vector<std::thread> threads_;
 };
 
 SceneWorkers& Workers() {

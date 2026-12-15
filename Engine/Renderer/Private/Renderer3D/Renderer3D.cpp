@@ -180,25 +180,36 @@ struct MaterialTextureRequest {
 
 class MaterialTextureWorker {
 public:
+    ~MaterialTextureWorker() {
+        {
+            std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_one();
+        if (thread_.joinable())
+            thread_.join();
+    }
+
     bool Enqueue(const Ref<MaterialTextureRequest>& request) {
         std::lock_guard lock(mutex_);
         std::erase_if(queue_, [](const auto& entry) { return entry.expired(); });
         if (queue_.size() >= 4)
             return false;
         if (!thread_.joinable())
-            thread_ = std::jthread([this](std::stop_token stop) { Run(stop); });
+            thread_ = std::thread([this] { Run(); });
         queue_.push_back(request);
         wake_.notify_one();
         return true;
     }
 
 private:
-    void Run(std::stop_token stop) {
-        while (!stop.stop_requested()) {
+    void Run() {
+        for (;;) {
             Ref<MaterialTextureRequest> request;
             {
                 std::unique_lock lock(mutex_);
-                if (!wake_.wait(lock, stop, [this] { return !queue_.empty(); }))
+                wake_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
+                if (stopping_)
                     return;
                 request = queue_.front().lock();
                 queue_.pop_front();
@@ -215,9 +226,10 @@ private:
     }
 
     std::mutex mutex_;
-    std::condition_variable_any wake_;
+    std::condition_variable wake_;
+    bool stopping_ = false;
     std::deque<std::weak_ptr<MaterialTextureRequest>> queue_;
-    std::jthread thread_;
+    std::thread thread_;
 };
 
 MaterialTextureWorker& TextureWorker() {
