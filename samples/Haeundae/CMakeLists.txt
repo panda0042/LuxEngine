@@ -26,6 +26,12 @@ if(LUX_BUILD_TESTS)
     set_tests_properties(SampleHaeundae_coast PROPERTIES TIMEOUT 30 LABELS "headless;sample;physics")
     add_test(NAME SampleHaeundae_invalid COMMAND SampleHaeundae --view invalid --frames 2)
     set_tests_properties(SampleHaeundae_invalid PROPERTIES WILL_FAIL TRUE TIMEOUT 10 LABELS "headless;sample")
+    add_test(NAME SampleHaeundae_time COMMAND SampleHaeundae --time 2.07 --help)
+    add_test(NAME SampleHaeundae_invalid_time COMMAND SampleHaeundae --time 2.07s --help)
+    add_test(NAME SampleHaeundae_time_limit COMMAND SampleHaeundae --time 3600.01 --help)
+    set_tests_properties(SampleHaeundae_time SampleHaeundae_invalid_time SampleHaeundae_time_limit
+        PROPERTIES TIMEOUT 10 LABELS "headless;sample")
+    set_tests_properties(SampleHaeundae_invalid_time SampleHaeundae_time_limit PROPERTIES WILL_FAIL TRUE)
     add_test(NAME SampleHaeundae_sand COMMAND SampleHaeundae --view sand --size 960x540 --frames 8)
     add_test(NAME SampleHaeundae_surf COMMAND SampleHaeundae --view surf --size 960x540 --aa taa --frames 12 --sound)
     add_test(NAME SampleHaeundae_invalid_sky COMMAND SampleHaeundae

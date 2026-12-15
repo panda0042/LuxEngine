@@ -10,6 +10,7 @@
 #include <chrono>
 #include <iomanip>
 #include <iostream>
+#include <locale>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -81,9 +82,12 @@ Options Parse(int argc, char** argv) {
             if (o.aa != "auto" && o.aa != "quality" && o.aa != "dlaa" && o.aa != "taa")
                 throw std::invalid_argument("안티앨리어싱 설정을 확인하세요.");
         } else if (a == "--time") {
-            auto s = next();
-            auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), o.time);
-            if (ec != std::errc{} || end != s.data() + s.size() || !(o.time >= 0 && o.time <= 3600))
+            const auto s = next();
+            std::istringstream input{std::string(s)};
+            input.imbue(std::locale::classic());
+            input >> std::noskipws >> o.time;
+            if (s.front() == '+' || s.find_first_not_of("0123456789.eE+-") != s.npos ||
+                input.fail() || !input.eof() || !(o.time >= 0 && o.time <= 3600))
                 throw std::invalid_argument("시작 시간을 확인하세요.");
         } else if (a == "--smoke-test") {
             o.frames = 10;
