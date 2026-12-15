@@ -23,7 +23,7 @@ float3 EllipticalSpecular(float3 n, float3 t, float3 v, float3 l, float rough, f
 
 float3 PrincipledLighting(float3 base, float metal, float rough, float3 n, float3 v, float3 l,
                           float3 tangent, float3 coatNormal, float thickness, float3 geometric,
-                          float skinFraction) {
+                          float skinFraction, float snow) {
     const int model = int(gDraw.lobes.x);
     if (model == 0)
         return Brdf(base, metal, rough, n, v, l);
@@ -35,7 +35,7 @@ float3 PrincipledLighting(float3 base, float metal, float rough, float3 n, float
                      (1.0f + (fd90 - 1.0f) * pow(1.0f - nv, 5.0f));
     const float3 f0 = lerp(MaterialDielectricF0(), base, metal);
     const float3 fr = Fresnel(lh, f0);
-    const float tr = gDraw.optics.z;
+    const float tr = gDraw.optics.z * (1.0f - snow);
     float3 diffuse = (1.0f - fr) * ((1.0f - metal) / 3.141593f) * base * (fd * nl);
     if (model == 2) {
         // Leaf normals describe veins and needles; orient transmission about the thin geometric

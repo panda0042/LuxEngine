@@ -78,6 +78,10 @@ void TestReenableAfterCleanupFailure(const ScriptRuntimeConfig& config) {
     CheckRuntime(runtime.Update(.1), runtime);
     Check(transform.position.x == 2,
           "re-enabled script gets a fresh instance after failed cleanup");
+    runtime.Shutdown();
+    Check(!runtime.IsRunning() &&
+              runtime.GetLastError().find("managed cleanup exception") != std::string::npos,
+          "shutdown exposes managed cleanup failures");
 }
 
 void TestStreamingAndAnimatedFields(const ScriptRuntimeConfig& config,
@@ -126,6 +130,11 @@ void TestStreamingAndAnimatedFields(const ScriptRuntimeConfig& config,
     CheckRuntime(runtime.Update(.1), runtime);
     Check(actor.GetComponent<TransformComponent>().scale.x == 2,
           "Removing an authored value restores the instance's field default");
+    fields["OldAmount"] = 12.0f;
+    CheckRuntime(runtime.Update(.1), runtime);
+    Check(actor.GetComponent<TransformComponent>().scale.x == 12,
+          "a former serialized name resolves to the current field");
+    fields.erase("OldAmount");
 
     const auto& initialMap = scene.GetComponent<SceneReferenceComponent>(root).entityMap;
     Check(initialMap.size() == 1 &&
@@ -148,7 +157,7 @@ void TestStreamingAndAnimatedFields(const ScriptRuntimeConfig& config,
     Check(changed && !lifetime.expired() && actor.IsValid(), "Streaming load replaced the scene");
     CheckRuntime(runtime.Update(.1), runtime);
     const auto persistent = actor.GetComponent<TransformComponent>().position;
-    Check(persistent.x == 5 && persistent.y == 1 && persistent.z == 0 &&
+    Check(persistent.x == 6 && persistent.y == 1 && persistent.z == 0 &&
               actor.GetComponent<RuntimeState>().value == 42,
           "Persistent script must continue running across streaming");
     const auto& map = scene.GetComponent<SceneReferenceComponent>(root).entityMap;
@@ -270,6 +279,17 @@ void TestScriptAnimationQueues(const ScriptRuntimeConfig& config, const std::str
               active.GetComponent<AnimationComponent>().pendingEvents.empty() &&
               active.GetComponent<AnimatorComponent>().pendingEvents.empty(),
           "C# drains both animation queues even when an Animator is present");
+    auto& pending = plain.GetComponent<AnimationComponent>().pendingEvents;
+    pending.assign(4097, AnimationEvent{0, "clip", "한글"});
+    CheckRuntime(runtime.Update(.25), runtime);
+    Check(count(plain).x == 4099 && pending.empty(), "large event batches are fully delivered");
+    pending = {{0, "clip", ""}, {0, "stop", ""}, {0, "clip", ""}};
+    Check(!runtime.Update(.01) && count(plain).x == 4100 && pending.size() == 1 &&
+              pending.front().name == "clip",
+          "failure consumes only callbacks already invoked");
+    CheckRuntime(runtime.Update(.01), runtime);
+    Check(count(plain).x == 4101 && pending.empty(), "retry delivers the suffix exactly once");
+    Check(!runtime.Update(-1) && !runtime.GetLastError().empty(), "invalid tick has a diagnostic");
 }
 
 void TestFirstGame(const char* assemblyPath, const char* scenePath) {
@@ -400,6 +420,25 @@ int main(int argc, char** argv) {
         Check(restoredFields.DeserializeFromString(fieldScene),
               "Script fields did not deserialize");
         CheckRuntime(runtime.Initialize(restoredFields, config), runtime);
+        ScriptFieldMap previous{{"OldAmount", 11.f}};
+        CheckRuntime(runtime.RefreshFields("ScriptTests.LiveFields", previous), runtime);
+        Check(!previous.contains("OldAmount") && std::get<float>(previous.at("Amount")) == 11.f,
+              "inspector migrates explicitly renamed fields");
+        previous.emplace("OldAmount", 2.f);
+        Check(!runtime.RefreshFields("ScriptTests.LiveFields", previous) &&
+                  previous.contains("OldAmount") && std::get<float>(previous.at("Amount")) == 11.f,
+              "conflicting aliases preserve the original fields");
+        ScriptFieldMap unmatched{{"OldUnknown", 24.f}};
+        const auto original = unmatched;
+        Check(!runtime.RefreshFields("ScriptTests.LiveFields", unmatched) && unmatched == original,
+              "refresh cannot silently discard a missing field");
+        ScriptFieldMap merged{{"Tail", std::string(4000, 'x')}};
+        Check(!runtime.RefreshFields("ScriptTests.NearLimit", merged) && merged.size() == 1 &&
+                  merged.contains("Tail"),
+              "merged fields must remain serializable");
+        ScriptFieldMap originalFields;
+        CheckRuntime(runtime.RefreshFields("ScriptTests.LiveFields", originalFields), runtime);
+        Check(runtime.GetLastError().empty(), "successful retry clears stale field errors");
         std::vector<ScriptFieldDescription> descriptions;
         CheckRuntime(runtime.DescribeFields("ScriptTests.Fields", descriptions), runtime);
         Check(descriptions.size() == 8, "Public or attributed private fields were not reflected");

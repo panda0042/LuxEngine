@@ -8,6 +8,7 @@
 #include <LuxEngine/Renderer/RHI/GpuDevice.hpp>
 #include <LuxEngine/Renderer/Renderer2D/Renderer2D.hpp>
 #include <LuxEngine/Renderer/Renderer3D/Renderer3D.hpp>
+#include <LuxEngine/Runtime/SceneLayer.hpp>
 #include <LuxEngine/Runtime/ScenePlayer.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
@@ -25,6 +26,7 @@
 #include <exception>
 #include <map>
 #include <mutex>
+#include <utility>
 
 namespace LuxEditor {
 namespace {
@@ -102,13 +104,17 @@ struct EngineSceneRenderer::MeshPreview {
 
 struct EngineSceneRenderer::State {
     bool sdlVideo = false;
+    bool pendingMaterialTextures = false;
     LuxEngine::Window window;
     LuxEngine::GpuDevice gpu;
     LuxEngine::Renderer2D::Context context2D;
     LuxEngine::Renderer3D::Context context3D;
+    LuxEngine::SceneLayerPass layerPass;
     LuxEngine::uint32 width = 0;
     LuxEngine::uint32 height = 0;
     LuxEngine::GpuFrameCapture capture;
+    LuxEngine::uint64 profileId = 0;
+    std::chrono::steady_clock::time_point lastProfileFrame;
     LuxEngine::Mesh3D previewMesh;
     std::map<std::array<LuxEngine::uint32, 5>, LuxEngine::Mesh3D> spriteMeshes;
 
@@ -146,6 +152,7 @@ struct EngineSceneRenderer::State {
     LuxEngine::uint64 previewTopology = 0;
 
     ~State() {
+        layerPass.Reset();
         previewMesh.Release();
         spriteMeshes.clear();
         context2D.Shutdown();
@@ -230,6 +237,10 @@ bool EngineSceneRenderer::IsReady() const {
     return state_ && state_->gpu.IsReady();
 }
 
+bool EngineSceneRenderer::HasPendingMaterialTextures() const {
+    return IsReady() && state_->pendingMaterialTextures;
+}
+
 bool EngineSceneRenderer::GetMeshBounds(const std::string& path, LuxEngine::Vec3& minimum,
                                         LuxEngine::Vec3& maximum) const {
     return state_ && state_->context3D.GetMeshBounds(path, minimum, maximum);
@@ -301,6 +312,8 @@ bool EngineSceneRenderer::InitializeState(LuxEngine::uint32 initialWidth,
     state->context3D.Init(&state->gpu);
     state->width = props.width;
     state->height = props.height;
+    static std::atomic<LuxEngine::uint64> nextProfileId{0};
+    state->profileId = ++nextProfileId;
     state_ = std::move(state);
     error_.clear();
     return true;
@@ -425,6 +438,7 @@ bool EngineSceneRenderer::Render(LuxEngine::Scene& scene, int pixelWidth, int pi
     } renderScope{*this};
 
     rendering_ = true;
+    const auto start = std::chrono::steady_clock::now();
 
     const auto width = static_cast<LuxEngine::uint32>(pixelWidth);
     const auto height = static_cast<LuxEngine::uint32>(pixelHeight);
@@ -432,6 +446,7 @@ bool EngineSceneRenderer::Render(LuxEngine::Scene& scene, int pixelWidth, int pi
         return false;
 
     auto& s = *state_;
+    s.pendingMaterialTextures = false;
     // The widget draws the scene background and grid before compositing object pixels.
     s.gpu.Clear(0, 0, 0, 0);
     const auto center = worldBounds.center();
@@ -467,6 +482,7 @@ bool EngineSceneRenderer::Render(LuxEngine::Scene& scene, int pixelWidth, int pi
         return false;
     // 2D alpha blending onto transparent black produces premultiplied color.
     output.reinterpretAsFormat(LuxUI::Image::Format_RGBA8888_Premultiplied);
+    RecordFrame(start);
     return true;
 }
 
@@ -488,6 +504,9 @@ bool EngineSceneRenderer::Render3D(LuxEngine::Scene& scene, int pixelWidth, int 
 
     if (skyboxBackground) {
         *skyboxBackground = {};
+        if (!scene.GetSettings().renderLayer.empty())
+            return Render3DPass(scene, pixelWidth, pixelHeight, focus, yaw, pitch, distance, output,
+                                false, true, cameraOverride);
         if (scene.GetSettings().render3D.showSkybox ||
             scene.GetSettings().render3D.dynamicAtmosphere)
             if (!Render3DPass(scene, pixelWidth, pixelHeight, focus, yaw, pitch, distance,
@@ -539,8 +558,7 @@ bool EngineSceneRenderer::RenderGame(LuxEngine::Scene& scene, int pixelWidth, in
                                &settings.colorGradingLut, &settings.secondaryColorGradingLut})
                 if (!path->empty())
                     *path = scene.ResolveAssetPath(*path);
-            LuxEngine::Renderer3D::BeginScene(camera.camera3D, settings,
-                                              scene.GetSettings().exposure);
+            state.layerPass.Begin(scene, state.gpu, state.context3D, camera.camera3D, settings);
             scene.OnRender3D();
             LuxEngine::Renderer3D::EndScene();
         }
@@ -570,7 +588,10 @@ bool EngineSceneRenderer::RenderGame(LuxEngine::Scene& scene, int pixelWidth, in
     if (!ReadbackToImage(output))
         return false;
     output.reinterpretAsFormat(LuxUI::Image::Format_RGBA8888_Premultiplied);
+    state.pendingMaterialTextures =
+        camera.perspective && state.context3D.HasPendingMaterialTextures();
     error_.clear();
+    RecordFrame(scope.start);
     return true;
 }
 
@@ -596,6 +617,7 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
     } renderScope{*this};
 
     rendering_ = true;
+    const auto start = std::chrono::steady_clock::now();
 
     const auto width = static_cast<LuxEngine::uint32>(pixelWidth);
     const auto height = static_cast<LuxEngine::uint32>(pixelHeight);
@@ -623,22 +645,18 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
               &renderSettings.colorGradingLut, &renderSettings.secondaryColorGradingLut})
             if (!path->empty())
                 *path = scene.ResolveAssetPath(*path);
-        LuxEngine::Renderer3D::BeginScene(camera, renderSettings, scene.GetSettings().exposure);
+        s.layerPass.Begin(scene, s.gpu, s.context3D, camera, renderSettings);
         std::vector<LuxEngine::Ref<LuxEngine::GpuTexture>> spriteTextures;
-        std::map<std::string, std::pair<LuxEngine::Ref<LuxEngine::ModelAsset>, std::string>>
-            gltfModels;
+        LuxEngine::Scene::MeshPass meshes;
+        LuxEngine::Scene::WorldMatrices transforms(scene);
         for (LuxEngine::Entity entity : scene.GetEntities()) {
             if (backgroundOnly)
                 break;
             if (!entity.HasComponent<LuxEngine::TransformComponent>())
                 continue;
-            const auto world = scene.GetWorldMatrix(entity.GetId());
-            if (const auto* mesh = entity.TryGetComponent<LuxEngine::MeshRendererComponent>()) {
-                auto material = mesh->material;
-                material.motionInstance = scene.GetRenderInstanceId(entity.GetId());
-                for (auto* resource : LuxEngine::MaterialTexturePaths(material))
-                    if (!resource->empty())
-                        *resource = scene.ResolveAssetPath(*resource);
+            const auto world = transforms.World(entity.GetId());
+            if (entity.HasComponent<LuxEngine::MeshRendererComponent>()) {
+                const auto material = scene.ResolveMaterial(entity.GetId());
                 if (meshPreview_ && meshPreview_->entity == entity.GetId()) {
                     if (s.previewRevision != meshPreview_->revision || !s.previewMesh.IsValid()) {
                         const bool updated = s.previewMesh.IsValid() &&
@@ -652,28 +670,8 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
                         s.previewTopology = meshPreview_->topology;
                     }
                     LuxEngine::Renderer3D::DrawMesh(s.previewMesh, world, material);
-                } else if (mesh->meshPath.empty())
-                    LuxEngine::Renderer3D::DrawMesh(world, material);
-                else {
-                    const auto path = scene.ResolveAssetPath(mesh->meshPath);
-                    if (LuxEngine::ModelAsset::IsGltfPath(path)) {
-                        const auto [entry, inserted] = gltfModels.try_emplace(path);
-                        auto& [model, error] = entry->second;
-                        if (inserted)
-                            model = LuxEngine::ModelAsset::Load(path, error);
-                        LuxEngine::Renderer3D::DrawGltfAsset(path, world, material,
-                                                             mesh->modelSubmesh, model, error);
-                        continue;
-                    }
-                    const auto* animation =
-                        entity.TryGetComponent<LuxEngine::ModelAnimationComponent>();
-                    LuxEngine::Renderer3D::DrawMeshAsset(
-                        path, world, material, mesh->modelSubmesh, animation ? animation->clip : -1,
-                        animation ? animation->time : 0.0, material.motionInstance,
-                        animation ? animation->mixedPose.get() : nullptr,
-                        animation ? animation->poseRevision : 0,
-                        animation ? animation->mixedPose : nullptr);
-                }
+                } else
+                    scene.SubmitMesh(meshes, entity.GetId(), world, material);
             } else if (const auto* sprite =
                            entity.TryGetComponent<LuxEngine::SpriteRendererComponent>()) {
                 LuxEngine::Material3D material;
@@ -744,7 +742,52 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
         error_ = LUX_UI_TEXT("3D 뷰포트의 알파 이미지를 변환하지 못했습니다.");
         return false;
     }
+    RecordFrame(start);
+    s.pendingMaterialTextures = !backgroundOnly && s.context3D.HasPendingMaterialTextures();
     return true;
+}
+
+void EngineSceneRenderer::QueueProfileWork(double updateMs, double streamingMs) {
+    pendingUpdateMs_ += updateMs;
+    pendingStreamingMs_ += streamingMs;
+}
+
+std::vector<LuxUI::FrameSample> EngineSceneRenderer::TakeFrameSamples() {
+    std::vector<LuxUI::FrameSample> result(frameSamples_.begin(), frameSamples_.end());
+    frameSamples_.clear();
+    return result;
+}
+
+void EngineSceneRenderer::RecordFrame(std::chrono::steady_clock::time_point start) {
+    auto& state = *state_;
+    const auto stats = state.gpu.GetFrameStats();
+    const auto now = std::chrono::steady_clock::now();
+    LuxUI::FrameSample sample;
+    sample.rendererId = state.profileId;
+    sample.frameIndex = stats.frameIndex;
+    sample.updateMs = std::exchange(pendingUpdateMs_, 0.0);
+    sample.streamingMs = std::exchange(pendingStreamingMs_, 0.0);
+    sample.renderMs = std::chrono::duration<double, std::milli>(now - start).count();
+    if (state.lastProfileFrame != std::chrono::steady_clock::time_point{})
+        sample.frameIntervalMs =
+            std::chrono::duration<double, std::milli>(now - state.lastProfileFrame).count();
+    state.lastProfileFrame = now;
+    sample.drawCalls = stats.drawCalls;
+    sample.uploadWaitMs = stats.uploadWaitMs;
+    sample.cpuGpuWaitMs = stats.cpuWaitMs;
+    sample.gpuBytes = state.gpu.GetMemoryStats().allocationBytes;
+    if (stats.gpuTimingFrame == stats.frameIndex) {
+        sample.gpuTimingFrame = stats.gpuTimingFrame;
+        sample.gpuMs = stats.gpuTimeMs;
+        sample.gpuShadowMs = stats.gpuShadowTimeMs;
+        sample.gpuSceneColorMs = stats.gpuSceneColorTimeMs;
+        sample.gpuCompositeMs = stats.gpuCompositeTimeMs;
+        sample.gpuTemporalMs = stats.gpuTemporalTimeMs;
+        sample.gpuPostMs = stats.gpuPostTimeMs;
+    }
+    if (frameSamples_.size() == 240)
+        frameSamples_.pop_front();
+    frameSamples_.push_back(sample);
 }
 
 const LuxUI::String& EngineSceneRenderer::LastError() const {

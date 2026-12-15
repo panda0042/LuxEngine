@@ -16,6 +16,12 @@ struct SceneLoadResult {
     LUX_API explicit operator bool() const noexcept;
 };
 
+struct SceneStreamingStats {
+    uint32 loadedRegions = 0;
+    uint32 unloadedRegions = 0;
+    double applyTimeMs = 0.0;
+};
+
 // File loading and composition are CPU-only. Async jobs own their inputs and never access Qt,
 // a GPU device, or an editor document. Returned scenes are independent mutable instances.
 // Futures are promise-backed: discarding one never joins a worker on the UI thread.
@@ -48,11 +54,16 @@ public:
     bool UnloadInstance(Scene& target, uint32 root, std::string& error);
     bool ConfigureStreaming(Scene& target, uint32 root, Vec2 center, float loadRadius,
                             float unloadRadius, std::string& error);
+    bool ConfigureStreaming3D(Scene& target, uint32 root, Vec3 center, float loadRadius,
+                              float unloadRadius, std::string& error);
     // A zero load radius disables streaming. Center and observer are absolute world XY coordinates;
     // a wider unload radius supplies hysteresis. Source loading runs asynchronously; changed is set
     // for committed changes, including ticks that also report a failure in another region.
     // Unchanged ticks do not clone scenes.
     bool UpdateStreaming(Scene& target, Vec2 observer, std::string& error, bool* changed = nullptr);
+    bool UpdateStreaming3D(Scene& target, Vec3 observer, std::string& error,
+                           bool* changed = nullptr, Vec3 lookAhead = {});
+    SceneStreamingStats GetStreamingStats() const;
 
     // Canonical absolute paths are kept in memory. Disk copies use paths relative to their scene
     // file so Save As and project relocation retain reference meaning. Saving never rewrites the
@@ -63,6 +74,12 @@ public:
 private:
     friend class Scene;
     friend class PrefabLibrary;
+    struct StreamLoad;
+    struct StreamRegion;
+    std::future<StreamLoad> LoadStreamAsync(std::filesystem::path path, uint32 root,
+                                            const SceneReferenceComponent& reference);
+    bool UpdateStreamingImpl(Scene& target, Vec3 observer, bool spatial, Vec3 lookAhead,
+                             std::string& error, bool* changed);
     static std::unique_ptr<Scene> CloneForComposition(Scene& source);
     static void CommitComposition(Scene& target, Scene& staged);
     static void RebaseImportedEntityPaths(Scene& target, uint32 entity,
@@ -71,10 +88,10 @@ private:
                                 const std::unordered_map<uint32, uint32>& anchors,
                                 std::unordered_map<uint64, uint64>* identities, uint32 outer = 0,
                                 size_t depth = 0);
-    static void RestoreSubtree(Scene& target, uint32 root);
-    static void UnloadSubtree(Scene& target, uint32 root);
-    void ApplyStreaming(Scene& target, const std::vector<uint32>& unloads,
-                        const std::vector<std::pair<uint32, std::shared_ptr<Scene>>>& loads);
+    static void RestoreSubtree(Scene& target, uint32 root, Scene* prepared = nullptr);
+    static void UnloadSubtree(Scene& target, uint32 root, bool isolated);
+    SceneStreamingStats ApplyStreaming(Scene& target, const std::vector<uint32>& unloads,
+                                       const std::vector<StreamRegion>& loads);
     struct State;
     std::shared_ptr<State> state_;
 };

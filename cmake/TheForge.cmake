@@ -5,14 +5,39 @@ set(TF "${LUX_FORGE_ROOT}/Common_3")
 if(NOT EXISTS "${TF}/Graphics/Interfaces/IGraphics.h")
     message(FATAL_ERROR "The Forge source is required. Set LUX_FORGE_ROOT to revision ${LUX_FORGE_REVISION}; see docs/TheForge.md.")
 endif()
+if(EXISTS "${LUX_FORGE_ROOT}/.git")
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${LUX_FORGE_ROOT}" rev-parse HEAD
+            RESULT_VARIABLE _lux_forge_git_result OUTPUT_VARIABLE _lux_forge_head
+            OUTPUT_STRIP_TRAILING_WHITESPACE)
+        if(NOT _lux_forge_git_result EQUAL 0 OR NOT _lux_forge_head STREQUAL LUX_FORGE_REVISION)
+            message(FATAL_ERROR "The Forge revision mismatch. Expected ${LUX_FORGE_REVISION}, found ${_lux_forge_head}")
+        endif()
+    else()
+        message(WARNING "Git unavailable. Only the Forge configuration and header checks will run.")
+    endif()
+endif()
 find_package(Threads REQUIRED)
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TF}/Application/Config.h")
 file(READ "${TF}/Application/Config.h" LUX_FORGE_CONFIG)
+string(SHA256 _lux_forge_config_hash "${LUX_FORGE_CONFIG}")
+if(NOT _lux_forge_config_hash STREQUAL "5aa751b7d306706b854c8d7d4134f9fadac6ba9eb14a1072ffb195b031a6f057")
+    message(WARNING "The Forge Config.h differs from revision ${LUX_FORGE_REVISION}. Check local changes.")
+endif()
+if(NOT LUX_FORGE_CONFIG MATCHES "#if defined[(]EXTERNAL_CONFIG_FILEPATH[)]" OR
+   NOT LUX_FORGE_CONFIG MATCHES "#if [(]_MSC_VER == 1929[)]")
+    message(FATAL_ERROR "Unexpected Forge Config.h directives. Expected ${LUX_FORGE_REVISION}.")
+endif()
 string(REPLACE "#if defined(EXTERNAL_CONFIG_FILEPATH)" "#if 0 // LuxEngine generated copy"
     LUX_FORGE_CONFIG "${LUX_FORGE_CONFIG}")
 foreach(feature ENABLE_FORGE_SCRIPTING ENABLE_FORGE_RELOAD_SHADER ENABLE_FORGE_UI ENABLE_FORGE_FONTS
         ENABLE_FORGE_INPUT ENABLE_FORGE_ANIMATION_DEBUG ENABLE_FORGE_MATERIALS ENABLE_ZIP_FILESYSTEM
         ENABLE_SCREENSHOT ENABLE_PROFILER ENABLE_MESHOPTIMIZER ENABLE_THREAD_PERFORMANCE_STATS)
+    if(NOT LUX_FORGE_CONFIG MATCHES "(^|[\r\n])#define ${feature}[\r\n]")
+        message(FATAL_ERROR "Cannot disable ${feature} in Forge Config.h. Expected ${LUX_FORGE_REVISION}.")
+    endif()
     string(REGEX REPLACE "#define ${feature}([\r\n])" "// #define ${feature} (off in LuxEngine)\\1"
         LUX_FORGE_CONFIG "${LUX_FORGE_CONFIG}")
 endforeach()
@@ -270,7 +295,10 @@ if(WIN32)
         endif()
         message(STATUS "LuxForge D3D12 NVIDIA DLSS SDK: ${LUX_DLSS_ROOT}")
     endif()
+    set(LUX_FORGE_RUNTIME_DLL_NAMES)
     foreach(dll IN LISTS LUX_FORGE_RUNTIME_DLLS)
+        get_filename_component(_lux_dll_name "${dll}" NAME)
+        list(APPEND LUX_FORGE_RUNTIME_DLL_NAMES "${_lux_dll_name}")
         add_custom_command(TARGET LuxForge POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}" "$<TARGET_FILE_DIR:LuxForge>")
     endforeach()
@@ -288,17 +316,35 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 elseif(WIN32)
     list(APPEND _forge_shader_env "FSL_COMPILER_DXC=${TF_THIRD}/DirectXShaderCompiler/bin/x64")
 endif()
+file(GLOB_RECURSE _forge_shader_support CONFIGURE_DEPENDS LIST_DIRECTORIES FALSE
+    "${TF}/Graphics/FSL/*.h" "${TF}/Tools/ForgeShadingLanguage/*.py")
+if(WIN32)
+    file(GLOB _forge_dxc_support CONFIGURE_DEPENDS
+        "${TF_THIRD}/DirectXShaderCompiler/bin/x64/*.exe"
+        "${TF_THIRD}/DirectXShaderCompiler/bin/x64/*.dll")
+    list(APPEND _forge_shader_support ${_forge_dxc_support}
+        "${TF}/Utilities/ThirdParty/OpenSource/mcpp/bin/mcpp.exe")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND _forge_shader_support "${LUX_FORGE_GLSLANG}")
+endif()
+set(_forge_shader_script "${CMAKE_CURRENT_LIST_DIR}/BuildForgeShaders.cmake")
+set(_forge_shader_arguments
+    "-Dwork=${CMAKE_BINARY_DIR}/forge"
+    "-Dplatform=${LUX_FORGE_SHADER_TARGET}"
+    "-Dpython=${Python3_EXECUTABLE}"
+    "-Dfsl=${TF}/Tools/ForgeShadingLanguage/fsl.py"
+    "-Dshader_list=${LUX_FORGE_SHADER_DIR}/LuxForgeShaders.list"
+    "-Dinclude_dir=${TF}/Graphics/FSL")
 set(LUX_FORGE_SHADER_STAMP "${CMAKE_BINARY_DIR}/forge/shaders.stamp")
 add_custom_command(OUTPUT "${LUX_FORGE_SHADER_STAMP}"
-    COMMAND ${CMAKE_COMMAND} -E env ${_forge_shader_env} "${Python3_EXECUTABLE}"
-        "${TF}/Tools/ForgeShadingLanguage/fsl.py" "${LUX_FORGE_SHADER_DIR}/LuxForgeShaders.list"
-        -l ${LUX_FORGE_SHADER_TARGET} --compile
-        -d "${CMAKE_BINARY_DIR}/forge/shaders/generated" -b "${CMAKE_BINARY_DIR}/forge/shaders/bin"
-        -i "${CMAKE_BINARY_DIR}/forge/shaders/intermediate" -I "${TF}/Graphics/FSL"
-    COMMAND ${CMAKE_COMMAND} -E touch "${LUX_FORGE_SHADER_STAMP}"
-    DEPENDS ${LUX_FORGE_SHADER_SOURCES} VERBATIM)
+    COMMAND ${CMAKE_COMMAND} ${_forge_shader_arguments}
+        "-Dcompiler_env=${_forge_shader_env}" -Dforce=ON -P "${_forge_shader_script}"
+    DEPENDS ${LUX_FORGE_SHADER_SOURCES} ${_forge_shader_support} "${_forge_shader_script}"
+        "${CMAKE_CURRENT_LIST_FILE}" "${Python3_EXECUTABLE}" VERBATIM)
 # Stage updated shader binaries even when a shader-only edit does not relink LuxForge.
 add_custom_target(LuxForgeShaders
+    COMMAND ${CMAKE_COMMAND} ${_forge_shader_arguments}
+        "-Dcompiler_env=${_forge_shader_env}" -P "${_forge_shader_script}"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_BINARY_DIR}/forge/shaders/bin/${LUX_FORGE_SHADER_TARGET}"
         "$<TARGET_FILE_DIR:LuxForge>/${LUX_FORGE_SHADER_TARGET}"

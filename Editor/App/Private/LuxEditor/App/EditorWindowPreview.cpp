@@ -1,6 +1,7 @@
 #include <LuxEditor/App/EditorWindow.hpp>
 #include <LuxEditor/Debug/DebugPanel.hpp>
 #include <LuxEditor/Scripting/ScriptWorkspace.hpp>
+#include <LuxEditor/Viewport/EngineSceneRenderer.hpp>
 #include <LuxEditor/Viewport/GameViewport.hpp>
 #include <LuxEditor/Viewport/SceneViewport2D.hpp>
 #include <algorithm>
@@ -109,6 +110,9 @@ void EditorWindow::PresentPreviewUpdate(const PreviewSession::Update& update) {
     auto& scene = *preview_.GetScene();
     const auto selected = document_.GetSelectedId(document_.GetActiveTabId());
     const auto frame = preview_.Frame();
+    if (gameCanvas_->isVisible())
+        if (const auto renderer = gameCanvas_->GetRenderer())
+            renderer->QueueProfileWork(preview_.LastUpdateMs(), update.streamingMs);
     debugPanel_->UpdateScene(scene, selected.value_or(0), frame, preview_.LastUpdateMs());
     const auto& collisions2D = scene.GetCollisionEvents2D();
     const auto& collisions3D = scene.GetCollisionEvents3D();

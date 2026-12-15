@@ -61,6 +61,11 @@ struct FrameSample {
     double gpuMs = -1;
     unsigned drawCalls = 0;
     unsigned long long gpuBytes = 0;
+    unsigned long long gpuTimingFrame = 0;
+    double gpuShadowMs = -1, gpuSceneColorMs = -1, gpuCompositeMs = -1;
+    double gpuTemporalMs = -1, gpuPostMs = -1;
+    unsigned long long rendererId = 0, frameIndex = 0;
+    double streamingMs = 0, uploadWaitMs = 0, cpuGpuWaitMs = 0, frameIntervalMs = 0;
 };
 
 class FrameHistory {
@@ -69,9 +74,11 @@ public:
     std::vector<FrameSample> Samples() const;
     double MeanCpuMs() const;
     double Percentile95CpuMs() const;
+    double Percentile99CpuMs() const;
     void Clear();
 
 private:
+    double CpuPercentile(double fraction) const;
     std::deque<FrameSample> samples_;
 };
 

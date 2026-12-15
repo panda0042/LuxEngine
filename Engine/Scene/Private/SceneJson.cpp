@@ -1,3 +1,4 @@
+#include "SceneComponentData.hpp"
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
 #include <algorithm>
@@ -344,21 +345,313 @@ Json ParseSceneJson(const std::string& data) {
     RequireValidScene(Json::sax_parse(data, &validator));
     return Json::parse(data);
 }
+
+Json ComponentData(const Scene& scene, uint32 id,
+                   const std::unordered_map<uint32, uint32>* references) {
+    Json components = Json::object();
+    if (const auto* component = scene.TryGetComponent<ScriptComponent>(id)) {
+        std::string fields;
+        if (references) {
+            auto values = component->fields;
+            for (auto& [name, value] : values)
+                if (auto* ref = std::get_if<ScriptEntityReference>(&value)) {
+                    const auto found = references->find(ref->id);
+                    if (ref->id && found == references->end())
+                        components["external"][name] = ref->id;
+                    *ref = {found == references->end() ? 0 : found->second};
+                }
+            RequireValidScene(SerializeScriptFields(values, fields));
+        } else
+            RequireValidScene(SerializeScriptFields(component->fields, fields));
+        components["script"] = {{"type", component->typeName},
+                                {"enabled", component->enabled},
+                                {"fields", Json::parse(fields)}};
+    }
+    if (const auto* component = scene.TryGetComponent<TagComponent>(id)) {
+        Json value = Json::object();
+        value["name"] = ToJson(component->tag);
+        components["tag"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<TransformComponent>(id)) {
+        Json value = Json::object();
+        value["position"] = ToJson(component->position);
+        value["rotation"] = ToJson(component->rotation);
+        value["scale"] = ToJson(component->scale);
+        components["transform"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<SpriteRendererComponent>(id)) {
+        Json value = Json::object();
+        value["color"] = ToJson(component->color);
+        value["texture"] = component->texturePath;
+        value["frame"] = component->frame;
+        value["columns"] = component->columns;
+        value["rows"] = component->rows;
+        components["sprite"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<MeshRendererComponent>(id)) {
+        Json value = Json::object();
+        value["albedo"] = ToJson(component->material.albedoColor);
+        value["metallic"] = ToJson(component->material.metallic);
+        value["roughness"] = ToJson(component->material.roughness);
+        value["asset"] = ToJson(component->meshPath);
+        value["model_submesh"] = component->modelSubmesh;
+        value["base_color_texture"] = ToJson(component->material.baseColorTexture);
+        value["alpha_mode"] = static_cast<int>(component->material.alphaMode);
+        value["alpha_cutoff"] = ToJson(component->material.alphaCutoff);
+        value["double_sided"] = component->material.doubleSided;
+        if (component->material.gpuSkinning)
+            value["gpu_skinning"] = true;
+        if (component->material.gpuInstancing)
+            value["gpu_instancing"] = true;
+        if (component->material.lodTransition != 0)
+            value["lod_transition"] = component->material.lodTransition;
+        if (const auto& s = component->material.surface) {
+            Json block = Json::object();
+            block["model"] = static_cast<uint32>(s->model);
+            block["impostor_depth"] = s->impostorDepth;
+            if (s->foliageSnow > 0)
+                block["foliage_snow"] = ToJson(s->foliageSnow);
+            block["clear_coat"] = ToJson(s->clearCoat);
+            block["coat_roughness"] = ToJson(s->coatRoughness);
+            block["anisotropy"] = ToJson(s->anisotropy);
+            block["sheen"] = ToJson(s->sheen);
+            block["transmission"] = ToJson(s->transmission);
+            block["ior"] = ToJson(s->indexOfRefraction);
+            block["detail_scale"] = ToJson(s->detailScale);
+            block["specular_tint"] = ToJson(s->specularTint);
+            block["thickness_texture"] = ToJson(s->thicknessTexture);
+            block["coat_normal"] = ToJson(s->coatNormalTexture);
+            block["detail_color"] = ToJson(s->detailColorTexture);
+            block["detail_normal"] = ToJson(s->detailNormalTexture);
+            block["detail_roughness"] = ToJson(s->detailRoughnessTexture);
+            value["principled_surface"] = std::move(block);
+        }
+        if (component->material.wettingResponse > 0)
+            value["wetting_response"] = component->material.wettingResponse;
+        if (const auto& water = component->material.water)
+            value["water"] = {{"absorption", ToJson(water->absorption)},
+                              {"ior", water->indexOfRefraction},
+                              {"ripple_strength", water->rippleStrength}};
+        if (component->material.windAmplitude > 0)
+            value["wind_amplitude"] = component->material.windAmplitude;
+        if (component->material.subsurfaceRadius.Dot(component->material.subsurfaceRadius) > 0)
+            value["subsurface_radius"] = ToJson(component->material.subsurfaceRadius);
+        if (component->material.subsurfaceThickness > 0)
+            value["subsurface_thickness"] = component->material.subsurfaceThickness;
+        if (component->material.overrideEmissive ||
+            component->material.emissive.Dot(component->material.emissive) > 0)
+            value["emissive"] = ToJson(component->material.emissive);
+        if (!component->material.heightTexture.empty())
+            value["height_texture"] = component->material.heightTexture;
+        if (component->material.triplanarScale != 0)
+            value["triplanar_scale"] = component->material.triplanarScale;
+        if (component->material.parallaxDepth != 0)
+            value["parallax_depth"] = component->material.parallaxDepth;
+        if (const auto& layer = component->material.terrainLayer) {
+            value["terrain_layer"] = {{"base_color_texture", layer->baseColorTexture},
+                                      {"normal_texture", layer->normalTexture},
+                                      {"roughness_texture", layer->roughnessTexture},
+                                      {"height_texture", layer->heightTexture},
+                                      {"height_blend", layer->heightBlend}};
+            if (layer->palette)
+                value["terrain_layer"]["palette"] = true;
+        }
+        if (!component->material.emissiveTexture.empty())
+            value["emissive_texture"] = component->material.emissiveTexture;
+        value["normal_texture"] = component->material.normalTexture;
+        value["metallic_texture"] = component->material.metallicTexture;
+        value["roughness_texture"] = component->material.roughnessTexture;
+        value["occlusion_texture"] = component->material.occlusionTexture;
+        value["normal_scale"] = component->material.normalScale;
+        value["occlusion_strength"] = component->material.occlusionStrength;
+        if (component->material.specularAntialiasing)
+            value["specular_antialiasing"] = true;
+        value["sampling"] = {
+            {"mipmaps", component->material.textureSampling.mipmaps},
+            {"address", static_cast<int>(component->material.textureSampling.addressMode)},
+            {"anisotropic", component->material.textureSampling.anisotropic}};
+        components["mesh"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<ModelAnimationComponent>(id)) {
+        components["model_animation"] = {{"asset", component->modelPath},
+                                         {"node", component->nodeIndex},
+                                         {"clip", component->clip},
+                                         {"time", component->time},
+                                         {"speed", component->speed},
+                                         {"playing", component->playing},
+                                         {"loop", component->loop},
+                                         {"apply_node_transform", component->applyNodeTransform}};
+    }
+    if (const auto* component = scene.TryGetComponent<CameraComponent>(id)) {
+        Json value = Json::object();
+        value["primary"] = ToJson(component->isPrimary);
+        value["perspective"] = ToJson(component->isPerspective);
+        value["fov"] = ToJson(component->fov);
+        value["ortho_size"] = ToJson(component->orthoSize);
+        value["near_clip"] = component->nearClip;
+        value["far_clip"] = component->farClip;
+        components["camera"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<Rigidbody2DComponent>(id)) {
+        Json value = Json::object();
+        value["type"] = ToJson(component->type);
+        value["velocity"] = ToJson(component->velocity);
+        value["mass"] = ToJson(component->mass);
+        value["gravity_scale"] = ToJson(component->gravityScale);
+        value["grounded"] = ToJson(component->isGrounded);
+        components["rigidbody2d"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<BoxCollider2DComponent>(id)) {
+        Json value = Json::object();
+        value["size"] = ToJson(component->size);
+        value["offset"] = ToJson(component->offset);
+        value["trigger"] = ToJson(component->isTrigger);
+        components["box_collider2d"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<Rigidbody3DComponent>(id)) {
+        Json value = Json::object();
+        value["type"] = ToJson(component->type);
+        value["velocity"] = ToJson(component->velocity);
+        value["mass"] = ToJson(component->mass);
+        value["gravity_scale"] = ToJson(component->gravityScale);
+        components["rigidbody3d"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<BoxCollider3DComponent>(id)) {
+        Json value = Json::object();
+        value["size"] = ToJson(component->size);
+        value["offset"] = ToJson(component->offset);
+        value["trigger"] = ToJson(component->isTrigger);
+        components["box_collider3d"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<CapsuleCollider3DComponent>(id)) {
+        Json value = Json::object();
+        value["radius"] = ToJson(component->radius);
+        value["half_height"] = ToJson(component->halfHeight);
+        value["offset"] = ToJson(component->offset);
+        value["trigger"] = ToJson(component->isTrigger);
+        components["capsule_collider3d"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<CharacterController3DComponent>(id)) {
+        Json value = Json::object();
+        value["radius"] = ToJson(component->radius);
+        value["half_height"] = ToJson(component->halfHeight);
+        value["max_slope_radians"] = ToJson(component->maxSlopeRadians);
+        value["step_height"] = ToJson(component->stepHeight);
+        if (component->collideWithCharacters)
+            value["collide_with_characters"] = true;
+        components["character_controller3d"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<TriangleMeshCollider3DComponent>(id)) {
+        Json vertices = Json::array();
+        for (const auto& vertex : component->mesh->vertices)
+            vertices.push_back(ToJson(vertex));
+        components["triangle_mesh_collider3d"] = {{"vertices", std::move(vertices)},
+                                                  {"indices", component->mesh->indices}};
+    }
+    if (const auto* component = scene.TryGetComponent<TilemapComponent>(id)) {
+        Json value = Json::object();
+        value["width"] = ToJson(component->width);
+        value["height"] = ToJson(component->height);
+        value["tile_size"] = ToJson(component->tileSize);
+        value["tiles"] = ToJson(component->tiles);
+        components["tilemap"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<AnimationComponent>(id)) {
+        Json value = Json::object();
+        value["name"] = ToJson(component->clip.name);
+        value["duration"] = ToJson(component->clip.duration);
+        value["loop"] = ToJson(component->clip.loop);
+        value["playing"] = ToJson(component->playing);
+        value["keyframes"] = ToJson(component->clip.keyframes);
+        value["asset"] = component->assetPath;
+        value["speed"] = component->speed;
+        value["root_motion"] = component->rootMotion;
+        std::string clipData, error;
+        RequireValidScene(component->clip.SerializeToString(clipData, error));
+        value["clip_data"] = Json::parse(clipData);
+        components["animation"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<AnimatorComponent>(id)) {
+        Json parameters = Json::array();
+        for (const auto& parameter : component->parameters)
+            parameters.push_back({{"name", parameter.name},
+                                  {"type", int(parameter.type)},
+                                  {"value", parameter.value}});
+        components["animator"] = {{"controller", component->controllerPath},
+                                  {"playing", component->playing},
+                                  {"root_motion", component->rootMotion},
+                                  {"parameters", parameters}};
+    }
+    if (const auto* component = scene.TryGetComponent<HierarchyComponent>(id)) {
+        Json value = Json::object();
+        value["parent"] = ToJson(component->parent);
+        value["group"] = ToJson(component->group);
+        components["hierarchy"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<SceneReferenceComponent>(id)) {
+        Json value = Json::object();
+        value["path"] = ToJson(component->path);
+        value["mode"] = ToJson(component->mode);
+        if (!references)
+            value["baseline"] = ToJson(component->baseline);
+        if (!references)
+            value["suspended"] = ToJson(component->suspended);
+        value["stream_center"] = ToJson(component->streamCenter);
+        if (component->streamCenterZ)
+            value["stream_center_z"] = ToJson(*component->streamCenterZ);
+        value["load_radius"] = ToJson(component->streamLoadRadius);
+        value["unload_radius"] = ToJson(component->streamUnloadRadius);
+        if (!references)
+            value["loaded"] = ToJson(component->loaded);
+        if (!references)
+            value["entity_map"] = ToJson(component->entityMap);
+        components["scene_reference"] = std::move(value);
+    }
+    if (const auto* component = scene.TryGetComponent<InstanceSourceComponent>(id)) {
+        Json value = Json::object();
+        value["root"] = ToJson(component->instanceRoot);
+        value["entity"] = ToJson(component->sourceEntity);
+        components["instance_source"] = std::move(value);
+    }
+    if (references) {
+        components.erase("hierarchy");
+        components.erase("instance_source");
+    }
+    return components;
+}
 } // namespace
 
+bool SameAuthoredComponents(const Scene& current, uint32 local, const Scene& previous,
+                            uint32 source,
+                            const std::unordered_map<uint32, uint32>& localReferences,
+                            const std::unordered_map<uint32, uint32>& sourceReferences) {
+    return ComponentData(current, local, &localReferences) ==
+           ComponentData(previous, source, &sourceReferences);
+}
+
 bool Scene::SerializeToString(std::string& output) {
+    serializationError_.clear();
     try {
-        if (!ValidateForSerialization())
+        if (!ValidateForSerialization()) {
+            if (serializationError_.empty())
+                serializationError_ = "Scene validation failed";
             return false;
+        }
         Json root = {{"format", "LuxEngine.Scene"}, {"version", 1}};
         Json settings = Json::object();
         settings["clear_color"] = ToJson(settings_.clearColor);
         settings["exposure"] = ToJson(settings_.exposure);
+        if (!settings_.renderLayer.empty())
+            settings["render_layer"] = settings_.renderLayer;
         settings["gravity2d"] = ToJson(settings_.gravity);
         settings["gravity3d"] = ToJson(settings_.gravity3D);
         settings["override_gravity"] = ToJson(settings_.overrideGravity);
         settings["fixed_step"] = ToJson(settings_.fixedStep);
         settings["physics_substeps"] = ToJson(settings_.physicsSubsteps);
+        if (settings_.physicsWorkers)
+            settings["physics_workers"] = ToJson(settings_.physicsWorkers);
+        if (settings_.physicsSleeping)
+            settings["physics_sleeping"] = ToJson(settings_.physicsSleeping);
         Json render = Json::object();
         render["mode"] = ToJson(settings_.render3D.mode);
         render["sun_direction"] = ToJson(settings_.render3D.sun.direction);
@@ -376,6 +669,12 @@ bool Scene::SerializeToString(std::string& output) {
                 ToJson(settings_.render3D.screenSpaceAntialiasing);
         if (settings_.render3D.temporalAntialiasing)
             render["temporal_antialiasing"] = true;
+        if (settings_.render3D.dlss)
+            render["dlss"] = true;
+        if (settings_.render3D.dlssQuality)
+            render["dlss_quality"] = true;
+        if (settings_.render3D.dlssPreset != DlssPreset::Quality)
+            render["dlss_preset"] = static_cast<uint32>(settings_.render3D.dlssPreset);
         if (settings_.render3D.motionBlurShutter > 0)
             render["motion_blur_shutter"] = ToJson(settings_.render3D.motionBlurShutter);
         const Render3DSettings defaults;
@@ -532,6 +831,8 @@ bool Scene::SerializeToString(std::string& output) {
             render["volumetric_fog"] = fog;
         if (settings_.render3D.cascadedShadows)
             render["cascaded_shadows"] = true;
+        if (settings_.render3D.gpuFrustumCulling)
+            render["gpu_frustum_culling"] = true;
         if (settings_.render3D.virtualShadows)
             render["virtual_shadows"] = true;
         const auto& water = settings_.render3D.waterReflection;
@@ -560,248 +861,7 @@ bool Scene::SerializeToString(std::string& output) {
             }))
             root["next_entity_id"] = nextEntityId_;
         for (auto id : ids) {
-            Json components = Json::object();
-            if (const auto* component = TryGetComponent<ScriptComponent>(id)) {
-                std::string fields;
-                RequireValidScene(SerializeScriptFields(component->fields, fields));
-                components["script"] = {{"type", component->typeName},
-                                        {"enabled", component->enabled},
-                                        {"fields", Json::parse(fields)}};
-            }
-            if (const auto* component = TryGetComponent<TagComponent>(id)) {
-                Json value = Json::object();
-                value["name"] = ToJson(component->tag);
-                components["tag"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<TransformComponent>(id)) {
-                Json value = Json::object();
-                value["position"] = ToJson(component->position);
-                value["rotation"] = ToJson(component->rotation);
-                value["scale"] = ToJson(component->scale);
-                components["transform"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<SpriteRendererComponent>(id)) {
-                Json value = Json::object();
-                value["color"] = ToJson(component->color);
-                value["texture"] = component->texturePath;
-                value["frame"] = component->frame;
-                value["columns"] = component->columns;
-                value["rows"] = component->rows;
-                components["sprite"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<MeshRendererComponent>(id)) {
-                Json value = Json::object();
-                value["albedo"] = ToJson(component->material.albedoColor);
-                value["metallic"] = ToJson(component->material.metallic);
-                value["roughness"] = ToJson(component->material.roughness);
-                value["asset"] = ToJson(component->meshPath);
-                value["model_submesh"] = component->modelSubmesh;
-                value["base_color_texture"] = ToJson(component->material.baseColorTexture);
-                value["alpha_mode"] = static_cast<int>(component->material.alphaMode);
-                value["alpha_cutoff"] = ToJson(component->material.alphaCutoff);
-                value["double_sided"] = component->material.doubleSided;
-                if (component->material.gpuSkinning)
-                    value["gpu_skinning"] = true;
-                if (component->material.lodTransition != 0)
-                    value["lod_transition"] = component->material.lodTransition;
-                if (const auto& s = component->material.surface) {
-                    Json block = Json::object();
-                    block["model"] = static_cast<uint32>(s->model);
-                    block["impostor_depth"] = s->impostorDepth;
-                    block["clear_coat"] = ToJson(s->clearCoat);
-                    block["coat_roughness"] = ToJson(s->coatRoughness);
-                    block["anisotropy"] = ToJson(s->anisotropy);
-                    block["sheen"] = ToJson(s->sheen);
-                    block["transmission"] = ToJson(s->transmission);
-                    block["ior"] = ToJson(s->indexOfRefraction);
-                    block["detail_scale"] = ToJson(s->detailScale);
-                    block["specular_tint"] = ToJson(s->specularTint);
-                    block["thickness_texture"] = ToJson(s->thicknessTexture);
-                    block["coat_normal"] = ToJson(s->coatNormalTexture);
-                    block["detail_color"] = ToJson(s->detailColorTexture);
-                    block["detail_normal"] = ToJson(s->detailNormalTexture);
-                    block["detail_roughness"] = ToJson(s->detailRoughnessTexture);
-                    value["principled_surface"] = std::move(block);
-                }
-                if (component->material.wettingResponse > 0)
-                    value["wetting_response"] = component->material.wettingResponse;
-                if (const auto& water = component->material.water)
-                    value["water"] = {{"absorption", ToJson(water->absorption)},
-                                      {"ior", water->indexOfRefraction},
-                                      {"ripple_strength", water->rippleStrength}};
-                if (component->material.windAmplitude > 0)
-                    value["wind_amplitude"] = component->material.windAmplitude;
-                if (component->material.subsurfaceRadius.Dot(component->material.subsurfaceRadius) >
-                    0)
-                    value["subsurface_radius"] = ToJson(component->material.subsurfaceRadius);
-                if (component->material.subsurfaceThickness > 0)
-                    value["subsurface_thickness"] = component->material.subsurfaceThickness;
-                if (component->material.overrideEmissive ||
-                    component->material.emissive.Dot(component->material.emissive) > 0)
-                    value["emissive"] = ToJson(component->material.emissive);
-                if (!component->material.heightTexture.empty())
-                    value["height_texture"] = component->material.heightTexture;
-                if (component->material.parallaxDepth != 0)
-                    value["parallax_depth"] = component->material.parallaxDepth;
-                if (const auto& layer = component->material.terrainLayer) {
-                    value["terrain_layer"] = {{"base_color_texture", layer->baseColorTexture},
-                                              {"normal_texture", layer->normalTexture},
-                                              {"roughness_texture", layer->roughnessTexture},
-                                              {"height_texture", layer->heightTexture},
-                                              {"height_blend", layer->heightBlend}};
-                    if (layer->palette)
-                        value["terrain_layer"]["palette"] = true;
-                }
-                if (!component->material.emissiveTexture.empty())
-                    value["emissive_texture"] = component->material.emissiveTexture;
-                value["normal_texture"] = component->material.normalTexture;
-                value["metallic_texture"] = component->material.metallicTexture;
-                value["roughness_texture"] = component->material.roughnessTexture;
-                value["occlusion_texture"] = component->material.occlusionTexture;
-                value["normal_scale"] = component->material.normalScale;
-                value["occlusion_strength"] = component->material.occlusionStrength;
-                if (component->material.specularAntialiasing)
-                    value["specular_antialiasing"] = true;
-                value["sampling"] = {
-                    {"mipmaps", component->material.textureSampling.mipmaps},
-                    {"address", static_cast<int>(component->material.textureSampling.addressMode)},
-                    {"anisotropic", component->material.textureSampling.anisotropic}};
-                components["mesh"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<ModelAnimationComponent>(id)) {
-                components["model_animation"] = {
-                    {"asset", component->modelPath},
-                    {"node", component->nodeIndex},
-                    {"clip", component->clip},
-                    {"time", component->time},
-                    {"speed", component->speed},
-                    {"playing", component->playing},
-                    {"loop", component->loop},
-                    {"apply_node_transform", component->applyNodeTransform}};
-            }
-            if (const auto* component = TryGetComponent<CameraComponent>(id)) {
-                Json value = Json::object();
-                value["primary"] = ToJson(component->isPrimary);
-                value["perspective"] = ToJson(component->isPerspective);
-                value["fov"] = ToJson(component->fov);
-                value["ortho_size"] = ToJson(component->orthoSize);
-                value["near_clip"] = component->nearClip;
-                value["far_clip"] = component->farClip;
-                components["camera"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<Rigidbody2DComponent>(id)) {
-                Json value = Json::object();
-                value["type"] = ToJson(component->type);
-                value["velocity"] = ToJson(component->velocity);
-                value["mass"] = ToJson(component->mass);
-                value["gravity_scale"] = ToJson(component->gravityScale);
-                value["grounded"] = ToJson(component->isGrounded);
-                components["rigidbody2d"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<BoxCollider2DComponent>(id)) {
-                Json value = Json::object();
-                value["size"] = ToJson(component->size);
-                value["offset"] = ToJson(component->offset);
-                value["trigger"] = ToJson(component->isTrigger);
-                components["box_collider2d"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<Rigidbody3DComponent>(id)) {
-                Json value = Json::object();
-                value["type"] = ToJson(component->type);
-                value["velocity"] = ToJson(component->velocity);
-                value["mass"] = ToJson(component->mass);
-                value["gravity_scale"] = ToJson(component->gravityScale);
-                components["rigidbody3d"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<BoxCollider3DComponent>(id)) {
-                Json value = Json::object();
-                value["size"] = ToJson(component->size);
-                value["offset"] = ToJson(component->offset);
-                value["trigger"] = ToJson(component->isTrigger);
-                components["box_collider3d"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<CapsuleCollider3DComponent>(id)) {
-                Json value = Json::object();
-                value["radius"] = ToJson(component->radius);
-                value["half_height"] = ToJson(component->halfHeight);
-                value["offset"] = ToJson(component->offset);
-                value["trigger"] = ToJson(component->isTrigger);
-                components["capsule_collider3d"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<CharacterController3DComponent>(id)) {
-                Json value = Json::object();
-                value["radius"] = ToJson(component->radius);
-                value["half_height"] = ToJson(component->halfHeight);
-                value["max_slope_radians"] = ToJson(component->maxSlopeRadians);
-                value["step_height"] = ToJson(component->stepHeight);
-                components["character_controller3d"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<TriangleMeshCollider3DComponent>(id)) {
-                Json vertices = Json::array();
-                for (const auto& vertex : component->mesh->vertices)
-                    vertices.push_back(ToJson(vertex));
-                components["triangle_mesh_collider3d"] = {{"vertices", std::move(vertices)},
-                                                          {"indices", component->mesh->indices}};
-            }
-            if (const auto* component = TryGetComponent<TilemapComponent>(id)) {
-                Json value = Json::object();
-                value["width"] = ToJson(component->width);
-                value["height"] = ToJson(component->height);
-                value["tile_size"] = ToJson(component->tileSize);
-                value["tiles"] = ToJson(component->tiles);
-                components["tilemap"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<AnimationComponent>(id)) {
-                Json value = Json::object();
-                value["name"] = ToJson(component->clip.name);
-                value["duration"] = ToJson(component->clip.duration);
-                value["loop"] = ToJson(component->clip.loop);
-                value["playing"] = ToJson(component->playing);
-                value["keyframes"] = ToJson(component->clip.keyframes);
-                value["asset"] = component->assetPath;
-                value["speed"] = component->speed;
-                value["root_motion"] = component->rootMotion;
-                std::string clipData, error;
-                RequireValidScene(component->clip.SerializeToString(clipData, error));
-                value["clip_data"] = Json::parse(clipData);
-                components["animation"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<AnimatorComponent>(id)) {
-                Json parameters = Json::array();
-                for (const auto& parameter : component->parameters)
-                    parameters.push_back({{"name", parameter.name},
-                                          {"type", int(parameter.type)},
-                                          {"value", parameter.value}});
-                components["animator"] = {{"controller", component->controllerPath},
-                                          {"playing", component->playing},
-                                          {"root_motion", component->rootMotion},
-                                          {"parameters", parameters}};
-            }
-            if (const auto* component = TryGetComponent<HierarchyComponent>(id)) {
-                Json value = Json::object();
-                value["parent"] = ToJson(component->parent);
-                value["group"] = ToJson(component->group);
-                components["hierarchy"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<SceneReferenceComponent>(id)) {
-                Json value = Json::object();
-                value["path"] = ToJson(component->path);
-                value["mode"] = ToJson(component->mode);
-                value["baseline"] = ToJson(component->baseline);
-                value["suspended"] = ToJson(component->suspended);
-                value["stream_center"] = ToJson(component->streamCenter);
-                value["load_radius"] = ToJson(component->streamLoadRadius);
-                value["unload_radius"] = ToJson(component->streamUnloadRadius);
-                value["loaded"] = ToJson(component->loaded);
-                value["entity_map"] = ToJson(component->entityMap);
-                components["scene_reference"] = std::move(value);
-            }
-            if (const auto* component = TryGetComponent<InstanceSourceComponent>(id)) {
-                Json value = Json::object();
-                value["root"] = ToJson(component->instanceRoot);
-                value["entity"] = ToJson(component->sourceEntity);
-                components["instance_source"] = std::move(value);
-            }
+            auto components = ComponentData(*this, id, nullptr);
             Json entity = {{"id", id}, {"components", std::move(components)}};
             if (const auto identity = referenceIdentities_.find(id);
                 identity != referenceIdentities_.end())
@@ -809,16 +869,21 @@ bool Scene::SerializeToString(std::string& output) {
             root["entities"].push_back(std::move(entity));
         }
         auto serialized = root.dump(2) + '\n';
-        if (serialized.size() > MaxSceneBytes)
+        if (serialized.size() > MaxSceneBytes) {
+            serializationError_ = "Scene exceeds 64 MiB";
             return false;
+        }
         output = std::move(serialized);
         return true;
-    } catch (const std::exception&) {
+    } catch (const std::exception& ex) {
+        serializationError_ = ex.what();
         return false;
     }
 }
 
 bool Scene::DeserializeJson(const std::string& data) {
+    uint32 currentEntity = 0;
+    std::string componentName;
     try {
         const auto root = ParseSceneJson(data);
         RequireValidScene(root.is_object() && root.at("format") == "LuxEngine.Scene");
@@ -830,11 +895,17 @@ bool Scene::DeserializeJson(const std::string& data) {
         const auto& source = root.at("settings");
         ReadJsonValue(source.at("clear_color"), settings.clearColor);
         ReadJsonValue(source.at("exposure"), settings.exposure);
+        if (source.contains("render_layer"))
+            ReadJsonValue(source.at("render_layer"), settings.renderLayer);
         ReadJsonValue(source.at("gravity2d"), settings.gravity);
         ReadJsonValue(source.at("gravity3d"), settings.gravity3D);
         ReadJsonValue(source.at("override_gravity"), settings.overrideGravity);
         ReadJsonValue(source.at("fixed_step"), settings.fixedStep);
         ReadJsonValue(source.at("physics_substeps"), settings.physicsSubsteps);
+        if (source.contains("physics_workers"))
+            ReadJsonValue(source.at("physics_workers"), settings.physicsWorkers);
+        if (source.contains("physics_sleeping"))
+            ReadJsonValue(source.at("physics_sleeping"), settings.physicsSleeping);
         const auto& render = source.at("render3d");
         ReadJsonValue(render.at("mode"), settings.render3D.mode);
         ReadJsonValue(render.at("sun_direction"), settings.render3D.sun.direction);
@@ -851,6 +922,16 @@ bool Scene::DeserializeJson(const std::string& data) {
             ReadJsonValue(*value, settings.render3D.screenSpaceAntialiasing);
         if (const auto value = render.find("temporal_antialiasing"); value != render.end())
             ReadJsonValue(*value, settings.render3D.temporalAntialiasing);
+        if (render.contains("dlss"))
+            ReadJsonValue(render.at("dlss"), settings.render3D.dlss);
+        if (render.contains("dlss_quality"))
+            ReadJsonValue(render.at("dlss_quality"), settings.render3D.dlssQuality);
+        if (render.contains("dlss_preset")) {
+            uint32 mode = 0;
+            ReadJsonValue(render.at("dlss_preset"), mode);
+            RequireValidScene(mode <= static_cast<uint32>(DlssPreset::UltraPerformance));
+            settings.render3D.dlssPreset = static_cast<DlssPreset>(mode);
+        }
         if (render.contains("temporal_debug_view")) {
             uint32 view = 0;
             ReadJsonValue(render.at("temporal_debug_view"), view);
@@ -1101,6 +1182,8 @@ bool Scene::DeserializeJson(const std::string& data) {
             ReadJsonValue(render.at("volumetric_fog"), settings.render3D.fog);
         if (render.contains("cascaded_shadows"))
             ReadJsonValue(render.at("cascaded_shadows"), settings.render3D.cascadedShadows);
+        if (render.contains("gpu_frustum_culling"))
+            ReadJsonValue(render.at("gpu_frustum_culling"), settings.render3D.gpuFrustumCulling);
         if (render.contains("virtual_shadows"))
             ReadJsonValue(render.at("virtual_shadows"), settings.render3D.virtualShadows);
         if (render.contains("water_reflection")) {
@@ -1124,8 +1207,11 @@ bool Scene::DeserializeJson(const std::string& data) {
         RequireValidScene(entities.is_array() && entities.size() <= MaxEntities);
         std::set<uint32> ids;
         for (const auto& item : entities) {
+            currentEntity = 0;
+            componentName.clear();
             uint32 id = 0;
             ReadJsonValue(item.at("id"), id);
+            currentEntity = id;
             RequireValidScene(id > 0 && id < std::numeric_limits<uint32>::max() &&
                               ids.insert(id).second);
             parsed.nextEntityId_ = id;
@@ -1140,6 +1226,7 @@ bool Scene::DeserializeJson(const std::string& data) {
             const auto& components = item.at("components");
             RequireValidScene(components.is_object());
             for (const auto& [name, value] : components.items()) {
+                componentName = name;
                 if (name == "script") {
                     ScriptComponent component;
                     RequireValidScene(value.is_object());
@@ -1211,6 +1298,8 @@ bool Scene::DeserializeJson(const std::string& data) {
                     }
                     if (value.contains("gpu_skinning"))
                         ReadJsonValue(value.at("gpu_skinning"), component.material.gpuSkinning);
+                    if (value.contains("gpu_instancing"))
+                        ReadJsonValue(value.at("gpu_instancing"), component.material.gpuInstancing);
                     if (value.contains("lod_transition"))
                         ReadJsonValue(value.at("lod_transition"), component.material.lodTransition);
                     if (value.contains("principled_surface")) {
@@ -1219,6 +1308,8 @@ bool Scene::DeserializeJson(const std::string& data) {
                         auto& s = component.material.surface.emplace();
                         if (block.contains("impostor_depth"))
                             ReadJsonValue(block.at("impostor_depth"), s.impostorDepth);
+                        if (block.contains("foliage_snow"))
+                            ReadJsonValue(block.at("foliage_snow"), s.foliageSnow);
                         if (block.contains("model")) {
                             uint32 model = 0;
                             ReadJsonValue(block.at("model"), model);
@@ -1267,6 +1358,9 @@ bool Scene::DeserializeJson(const std::string& data) {
                     }
                     if (value.contains("height_texture"))
                         ReadJsonValue(value.at("height_texture"), component.material.heightTexture);
+                    if (value.contains("triplanar_scale"))
+                        ReadJsonValue(value.at("triplanar_scale"),
+                                      component.material.triplanarScale);
                     if (value.contains("parallax_depth"))
                         ReadJsonValue(value.at("parallax_depth"), component.material.parallaxDepth);
                     if (value.contains("terrain_layer")) {
@@ -1397,6 +1491,9 @@ bool Scene::DeserializeJson(const std::string& data) {
                     ReadJsonValue(value.at("half_height"), component.halfHeight);
                     ReadJsonValue(value.at("max_slope_radians"), component.maxSlopeRadians);
                     ReadJsonValue(value.at("step_height"), component.stepHeight);
+                    if (value.contains("collide_with_characters"))
+                        ReadJsonValue(value.at("collide_with_characters"),
+                                      component.collideWithCharacters);
                     entity.AddComponent<CharacterController3DComponent>(std::move(component));
                 } else if (name == "triangle_mesh_collider3d") {
                     const auto& vertices = value.at("vertices");
@@ -1476,6 +1573,9 @@ bool Scene::DeserializeJson(const std::string& data) {
                     ReadJsonValue(value.at("baseline"), component.baseline);
                     ReadJsonValue(value.at("suspended"), component.suspended);
                     ReadJsonValue(value.at("stream_center"), component.streamCenter);
+                    if (value.contains("stream_center_z"))
+                        ReadJsonValue(value.at("stream_center_z"),
+                                      component.streamCenterZ.emplace());
                     ReadJsonValue(value.at("load_radius"), component.streamLoadRadius);
                     ReadJsonValue(value.at("unload_radius"), component.streamUnloadRadius);
                     ReadJsonValue(value.at("loaded"), component.loaded);
@@ -1488,9 +1588,11 @@ bool Scene::DeserializeJson(const std::string& data) {
                     ReadJsonValue(value.at("entity"), component.sourceEntity);
                     entity.AddComponent<InstanceSourceComponent>(std::move(component));
                 } else
-                    return false; // Unknown components must not disappear during the next save.
+                    throw std::runtime_error("Unknown scene component");
             }
         }
+        currentEntity = 0;
+        componentName.clear();
         parsed.nextEntityId_ = ids.empty() ? 1 : *ids.rbegin() + 1;
         if (root.contains("next_entity_id")) {
             uint32 nextId = 0;
@@ -1499,10 +1601,15 @@ bool Scene::DeserializeJson(const std::string& data) {
             parsed.nextEntityId_ = nextId;
         }
         if (!parsed.ValidateForSerialization())
-            return false;
+            throw std::runtime_error(parsed.GetLastSerializationError());
         AdoptLoadedScene(parsed);
         return true;
-    } catch (const std::exception&) {
+    } catch (const std::exception& ex) {
+        serializationError_ =
+            currentEntity ? "Entity #" + std::to_string(currentEntity) + ": " : "";
+        if (!componentName.empty())
+            serializationError_ += componentName + ": ";
+        serializationError_ += ex.what();
         return false;
     }
 }

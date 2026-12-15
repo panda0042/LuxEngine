@@ -7,7 +7,7 @@
 | 워크플로 | 실행 단위 | 검사 |
 | --- | --- | --- |
 | LuxEngine CI | Windows / MSVC 2022 | Debug·Release 전체 빌드, 공개 헤더 독립 컴파일, headless 회귀, 씬 퍼징, SDK·에디터·플레이어 배포 |
-| Linux and macOS CI | Linux·macOS 각각 Debug·Release | 엔진·에디터·샘플·도구·공개 헤더 빌드, headless 회귀, 설치 SDK로 MinimalGame 빌드 |
+| Linux and macOS CI | Linux·macOS 각각 Debug·Release | 엔진·에디터·샘플·도구·공개 헤더 빌드, headless 회귀, 설치 SDK로 MinimalGame 빌드·실행 |
 | Linux and macOS CI | Linux ASan·UBSan | 엔진의 메모리·정의되지 않은 동작 검사, 씬·계층·물리·리소스·런타임 파싱 회귀, 씬 변이 입력 10,000회 |
 | Code Quality | C++ 형식 | PR 또는 푸시에서 변경한 자체 소스에 clang-format 21.1.8 적용 여부, 패치 공백 검사 |
 | Code Quality | 워크플로 | actionlint 1.7.11로 Actions 표현식·잡·셸 문법 검사 |
@@ -15,7 +15,7 @@
 | Code Quality | C# | .NET 10 ScriptCore와 이를 참조하는 게임 스크립트 빌드, 경고를 오류로 처리 |
 | Code Quality | Windows 배포 계약 | 잘못된 구성·Debug CRT 거부, 재배치 중 사용자 데이터 보존, Forge·C# 배포 파일 누락 거부, PowerShell 종료 코드 전파 |
 
-총 13개 잡으로 구성했다. headless 테스트는 화면과 GPU가 필요 없는 테스트이며 `long`·`slow` 라벨은 제외한다. 실제 GPU 렌더링 검증은 이 구성에 포함하지 않는다. 호스팅 러너의 가상 디스플레이를 실제 GPU 검증 결과로 취급하지 않는다.
+기본 CI는 13개 잡으로 구성했다. headless 테스트는 화면과 GPU가 필요 없는 테스트이며 `long`·`slow` 라벨은 제외한다. 실제 GPU 렌더링 검증은 이 구성에 포함하지 않는다. 호스팅 러너의 가상 디스플레이를 실제 GPU 검증 결과로 취급하지 않는다.
 
 ## 의존성과 재현성
 
@@ -26,6 +26,8 @@ Unix의 SDL3·Jolt·stb는 `tools/ci/SetupUnixDependencies.sh`의 고정 리비�
 `LUX_ENABLE_SANITIZERS=ON`은 Linux GCC·Clang의 엔진 타깃을 계측한다. The Forge 외부 소스와 .NET CLR은 이 검사 대상에서 제외했다. 일반 빌드에서는 기본값 `OFF`를 유지한다.
 
 ## 실패 진단
+
+두 Windows Release 실행 파일의 프레임 안정성을 비교하려면 `python tools/CompareFrameStability.py 이전실행파일 새실행파일 결과폴더`를 실행한다. 바다 검증 경로는 1280×720에서 DLSS와 레이 트레이싱을 끄고 전후 실행 순서를 바꿔 가며 측정한다. `--max-p99-regression`은 허용한 p99 악화율을 넘으면 실패로 반환한다. 같은 GPU에서 다른 앱의 부하는 최소화한다.
 
 테스트와 구성 로그, JUnit 결과를 성공·실패와 관계없이 아티팩트로 보관한다. Windows는 SDK·에디터·플레이어 ZIP도 검증 후 보관한다. 의존성 구성이나 빌드가 실패하면 뒤 단계를 성공으로 처리하지 않는다. 테스트가 하나도 등록되지 않은 경우에도 실패한다.
 
@@ -41,3 +43,11 @@ cmake -DTEST_ROOT=/tmp/lux-host-fixture -P cmake/tests/DotnetHostTest.cmake
 ```
 
 PowerShell 배포 회귀는 `tools/Tests/TestPackagingIntegrity.ps1`, `TestSdkRelocationSafety.ps1`, `TestWindowsRuntimePackaging.ps1`에서 실행한다. `TestPowerShellTestExitCodes.ps1`은 GitHub의 실제 `pwsh` 종료 규칙으로 성공과 실패가 올바르게 전달되는지 검사한다.
+
+## 배포 입력과 전용 GPU 검증
+
+`python tools/ci/CheckDelivery.py`는 Git 인덱스에 없는 신규 빌드 소스와 정적인 CMake 파일 참조 누락을 알린다. 로컬에서 새 파일이 아직 추적되지 않으면 실패하며 인덱스는 수정하지 않는다. Forge가 Git 체크아웃이면 구성 단계에서 고정 리비전과 HEAD를 대조한다. Git 정보가 없는 소스 배포본은 Config.h 내용과 치환 조건을 검사한다.
+
+`.github/workflows/gpu.yml`은 기본 브랜치의 수동 실행과 매주 월요일 03시 17분 한국 시간에 실행하도록 정의했다. 저장소 변수 `LUX_GPU_CI=enabled`와 `lux-gpu` 라벨의 Windows x64 자체 호스팅 러너가 있어야 한다. 대화형 데스크톱, D3D12 드라이버, Visual Studio, CMake, Python, .NET, Qt 및 엔진 의존성이 준비된 전용 머신을 사용한다. PR에서 이 러너를 실행하지 않는다. 필수 테스트가 누락되거나 생략되면 실패하며 결과 XML과 어댑터 정보를 보관한다.
+
+`python tools/ci/CheckDelivery.py --gpu-regex`로 같은 테스트 목록을 확인한다. 필수 검사에는 GPU 시야 선별, 광선 추적 속성 압축 진단, 물체 움직임 벡터, 에디터에서 저장한 씬의 플레이어 실행이 포함된다. `ctest --output-junit gpu.xml`로 만든 결과는 `python tools/ci/CheckDelivery.py --gpu-report gpu.xml`로 검증한다.

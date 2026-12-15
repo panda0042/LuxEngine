@@ -41,6 +41,15 @@ bool MaskIncludes(const std::vector<std::string>& mask, std::string_view target)
            });
 }
 
+using BindingSlots = std::map<Binding, size_t>;
+
+BindingSlots IndexSamples(const std::vector<AnimationSample>& samples) {
+    BindingSlots slots;
+    for (size_t i = 0; i < samples.size(); ++i)
+        slots.try_emplace(Key(samples[i]), i);
+    return slots;
+}
+
 void Merge(AnimationFrame& destination, const AnimationFrame& source, double weight,
            bool additive = false, const std::vector<std::string>& mask = {}) {
     if (weight <= 0)
@@ -63,12 +72,14 @@ void Merge(AnimationFrame& destination, const AnimationFrame& source, double wei
             destination.childRootMotion.push_back(
                 {contribution.target, contribution.delta * weight, contribution.modelBinding});
     }
+    auto slots = IndexSamples(destination.samples);
     for (const auto& sample : source.samples) {
         const bool sprite = sample.property == AnimationProperty::SpriteFrame;
         if (!MaskIncludes(mask, sample.target) || (sprite && weight < .5))
             continue;
-        auto found = std::find_if(destination.samples.begin(), destination.samples.end(),
-                                  [&](const auto& value) { return Key(value) == Key(sample); });
+        const auto [slot, inserted] = slots.try_emplace(Key(sample), destination.samples.size());
+        auto found =
+            inserted ? destination.samples.end() : destination.samples.begin() + slot->second;
         if (found != destination.samples.end())
             found->rootMotionPosition |= sample.rootMotionPosition;
         if (sprite) {
@@ -435,10 +446,16 @@ AnimationFrame AnimatorPlayer::Update(double dt, bool emitEvents) {
 }
 
 AnimationFrame AnimatorPlayer::Update(double dt, bool emitEvents,
-                                      const PropertyReader& readProperty, bool extractRootMotion) {
+                                      const PropertyReader& readProperty, bool extractRootMotion,
+                                      const std::function<bool(const AnimationFrame&)>& apply) {
     AnimationFrame result;
     if (!impl_->controller || !std::isfinite(dt) || dt < 0)
         return result;
+    std::vector<Impl::LayerState> previousLayers;
+    if (apply && std::ranges::any_of(impl_->clips, [](const auto& entry) {
+            return !entry.second->modelPath.empty();
+        }))
+        previousLayers = impl_->layers;
     std::vector<std::string> consumed;
     for (size_t layerIndex = 0; layerIndex < impl_->layers.size(); ++layerIndex) {
         const auto& layer = impl_->controller->layers[layerIndex];
@@ -521,23 +538,25 @@ AnimationFrame AnimatorPlayer::Update(double dt, bool emitEvents,
                 model.weight *= 1 - factor;
             auto models = std::move(frame.models);
             AnimationFrame fadingOut;
+            const auto incoming = IndexSamples(frame.samples);
+            const auto accumulated = IndexSamples(result.samples);
             std::erase_if(previous.samples, [&](const auto& sample) {
                 const auto binding = Key(sample);
-                const auto hasBinding = [&](const auto& value) { return Key(value) == binding; };
-                if (std::ranges::any_of(frame.samples, hasBinding) ||
-                    !std::ranges::any_of(result.samples, hasBinding))
+                if (incoming.contains(binding) || !accumulated.contains(binding))
                     return false;
                 fadingOut.samples.push_back(sample);
                 return true;
             });
             Merge(result, fadingOut, layer.weight * (1 - factor), layer.additive, layer.mask);
+            auto outgoingSlots = IndexSamples(previous.samples);
             for (const auto& sample : frame.samples) {
                 if (sample.property == AnimationProperty::SpriteFrame)
                     continue;
                 const auto binding = Key(sample);
+                const auto [slot, inserted] =
+                    outgoingSlots.try_emplace(binding, previous.samples.size());
                 const auto outgoing =
-                    std::find_if(previous.samples.begin(), previous.samples.end(),
-                                 [&](const auto& value) { return Key(value) == binding; });
+                    inserted ? previous.samples.end() : previous.samples.begin() + slot->second;
                 if (outgoing != previous.samples.end() && !runtime.interrupted)
                     continue;
                 const auto fallback =
@@ -572,6 +591,11 @@ AnimationFrame AnimatorPlayer::Update(double dt, bool emitEvents,
             model.mask = layer.mask;
         }
         Merge(result, frame, layer.weight, layer.additive, layer.mask);
+    }
+    if (apply && !apply(result)) {
+        if (!previousLayers.empty())
+            impl_->layers.swap(previousLayers);
+        return {};
     }
     for (const auto& name : consumed)
         impl_->parameters[name] = 0;

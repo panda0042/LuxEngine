@@ -19,6 +19,44 @@ void Check(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 
+void CheckPreviewCharacterQueries() {
+    using namespace LuxEngine;
+    Scene authored;
+    auto floor = authored.CreateEntity("Floor");
+    floor.GetComponent<TransformComponent>().position.y = -.5;
+    floor.AddComponent<BoxCollider3DComponent>().size = {8, 1, 8};
+    auto actor = authored.CreateEntity("Character");
+    actor.GetComponent<TransformComponent>().position = {0, .9, 0};
+    actor.AddComponent<CharacterController3DComponent>().collideWithCharacters = true;
+    std::string original, after;
+    Check(authored.SerializeToString(original), "save the authored character");
+    SceneManager manager;
+    LuxEditor::PreviewSession preview(manager);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        Check(!preview.Start(authored, {}), "start character preview");
+        preview.Pause();
+        for (int frame = 0; frame < 12; ++frame)
+            preview.Step({}, [](const auto& update) {
+                Check(!update.failure, "character preview update succeeds");
+            });
+        auto& scene = *preview.GetScene();
+        RaycastHit3D hit;
+        std::vector<uint32> ids;
+        CharacterController3DState state;
+        Check(scene.IsGrounded3D(actor.GetId()) &&
+                  scene.GetCharacterState3D(actor.GetId(), state) && state.grounded,
+              "editor preview reports the controller ground state");
+        Check(scene.Raycast3D({0, .9, 3}, {0, 0, -1}, 6, hit) && hit.entityId == actor.GetId() &&
+                  scene.Overlap3D({0, .9, 0}, OverlapShape3D::Sphere(.5), ids) &&
+                  ids == std::vector<uint32>{actor.GetId()},
+              "preview sees exactly one runtime character");
+        preview.Stop();
+        Check(authored.SerializeToString(after) && original == after &&
+                  !authored.Raycast3D({0, .9, 3}, {0, 0, -1}, 6, hit),
+              "preview leaves the unsaved document and its physics world untouched");
+    }
+}
+
 void CheckPreviewSessionTiming() {
     using namespace LuxEngine;
     Scene authored;
@@ -64,6 +102,7 @@ int main(int argc, char** argv) {
     LuxUI::Settings::setPath(LuxUI::Settings::IniFormat, LuxUI::Settings::UserScope, files.path());
     try {
         Check(argc == 2 && files.isValid(), "script assembly and temporary directory required");
+        CheckPreviewCharacterQueries();
         CheckPreviewSessionTiming();
         const auto root = PathFromUtf8(files.path().toUtf8().toStdString());
         std::string error;

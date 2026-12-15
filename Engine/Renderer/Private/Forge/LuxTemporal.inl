@@ -200,18 +200,21 @@ void DrawObjectMotion(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& sce
     bool bound = false;
     const bool continuous =
         temporal.view == scene.temporalView && temporal.frame + 1 == frameNumber;
-    decltype(temporal.previousObjects) next;
+    auto& objects = temporal.previousObjects;
+    if (!continuous)
+        objects.clear();
+    const size_t current = frameNumber & 1u;
     // Retain IDs for surviving keys. New keys reject history on their first frame and may
     // safely reuse departed IDs. Every visible draw fits in the compact exact-half ID space.
     std::bitset<LuxForgeDevice::kMaxDraws> assigned;
     if (continuous)
         for (const auto& mesh : visible) {
-            auto prior =
-                temporal.previousObjects.find({mesh.draw->motionInstance, mesh.draw->indexBuffer});
-            if (prior != temporal.previousObjects.end())
-                assigned.set(prior->second.tag);
+            auto prior = objects.find({mesh.draw->motionInstance, mesh.draw->indexBuffer});
+            if (prior != objects.end())
+                assigned.set(prior->second.states[current ^ 1].tag);
         }
     uint32_t freeTag = 0;
+    size_t nextDraw = 0;
     for (size_t i = 0; i < visible.size(); ++i) {
         const auto& mesh = visible[i];
         const auto& draw = *mesh.draw;
@@ -229,7 +232,9 @@ void DrawObjectMotion(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& sce
             BindDescriptors(device, cmd, entry, device->sceneSet);
         }
         const auto key = std::make_pair(draw.motionInstance, draw.indexBuffer);
-        const auto previous = temporal.previousObjects.find(key);
+        auto& history = objects[key];
+        const auto& previous = history.states[current ^ 1];
+        auto& object = history.states[current];
         const uint32_t index = firstDraw + static_cast<uint32_t>(i);
         auto* block = static_cast<uint8_t*>(frame.uniforms->pCpuMappedAddress) +
                       size_t(index) * LuxForgeDevice::kDrawStride;
@@ -242,11 +247,11 @@ void DrawObjectMotion(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& sce
             return product;
         };
         uint32_t tag = 0;
-        const bool known = continuous && previous != temporal.previousObjects.end();
+        const bool known = history.firstFrame && history.firstFrame < frameNumber;
         if (known) {
-            tag = previous->second.tag;
-        } else if (const auto it = next.find(key); it != next.end()) {
-            tag = it->second.tag;
+            tag = previous.tag;
+        } else if (history.lastFrame == frameNumber) {
+            tag = object.tag;
         } else {
             while (freeTag < assigned.size() && assigned.test(freeTag))
                 ++freeTag;
@@ -254,7 +259,9 @@ void DrawObjectMotion(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& sce
                 continue;
             tag = freeTag++;
             assigned.set(tag);
+            history.firstFrame = frameNumber;
         }
+        history.lastFrame = frameNumber;
         // Use binary16 exponent as well as mantissa to carry 16384 exact positive codes.
         const float surfaceTag = std::ldexp(1.f + float(tag % 1024u) / 1024.f, int(tag / 1024u));
         std::memcpy(block + offsetof(LuxDraw, previousWind) + sizeof(float), &surfaceTag,
@@ -269,21 +276,20 @@ void DrawObjectMotion(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& sce
                                        : 0.f;
         std::memcpy(block + offsetof(LuxDraw, previousWind) + 2 * sizeof(float), &oceanHistory,
                     sizeof(float));
-        if (known && ((previous->second.vertices == draw.vertexBuffer &&
-                       (previous->second.revision == draw.geometryRevision || slot.skin)) ||
-                      (previousStream && previous->second.vertices == draw.previousVertexBuffer))) {
-            const auto& object = previous->second;
-            const float deformation[] = {temporal.wind[0], temporal.wind[1], object.amplitude,
-                                         object.breakerHeight};
+        if (known && ((previous.vertices == draw.vertexBuffer &&
+                       (previous.revision == draw.geometryRevision || slot.skin)) ||
+                      (previousStream && previous.vertices == draw.previousVertexBuffer))) {
+            const float deformation[] = {temporal.wind[0], temporal.wind[1], previous.amplitude,
+                                         previous.breakerHeight};
             const float coastal[] = {float(temporal.origin[0]) - temporal.weatherOrigin[0],
                                      float(temporal.origin[2]) - temporal.weatherOrigin[1],
                                      temporal.breakerTime, 0};
-            std::memcpy(block + offsetof(LuxDraw, previousMvp), object.mvp.data(),
-                        sizeof object.mvp);
-            std::memcpy(block + offsetof(LuxDraw, previousPhaseX), object.phaseX.data(),
-                        sizeof object.phaseX);
-            std::memcpy(block + offsetof(LuxDraw, previousPhaseZ), object.phaseZ.data(),
-                        sizeof object.phaseZ);
+            std::memcpy(block + offsetof(LuxDraw, previousMvp), previous.mvp.data(),
+                        sizeof previous.mvp);
+            std::memcpy(block + offsetof(LuxDraw, previousPhaseX), previous.phaseX.data(),
+                        sizeof previous.phaseX);
+            std::memcpy(block + offsetof(LuxDraw, previousPhaseZ), previous.phaseZ.data(),
+                        sizeof previous.phaseZ);
             std::memcpy(block + offsetof(LuxDraw, previousDeformation), deformation,
                         sizeof deformation);
             std::memcpy(block + offsetof(LuxDraw, previousCoast), coastal, sizeof coastal);
@@ -293,7 +299,7 @@ void DrawObjectMotion(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& sce
             std::memcpy(block + offsetof(LuxDraw, previousWind) + 3 * sizeof(float),
                         &temporal.shoreRunup, sizeof(float));
         }
-        auto& object = next[key];
+
         object.mvp = multiply(scene.viewProjection, draw.model);
         for (unsigned c = 0; c < 4; ++c) {
             object.phaseX[c] = draw.model[c * 4];
@@ -307,6 +313,9 @@ void DrawObjectMotion(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& sce
         object.tag = tag;
         object.vertices = draw.vertexBuffer;
         object.revision = draw.geometryRevision;
+        if (i < nextDraw)
+            continue;
+        nextDraw = i + mesh.instances;
         BindDescriptors(device, cmd, mesh.material % LuxForgeDevice::kMaterialBankSize,
                         device->materialSets[device->frameSlot]
                                             [mesh.material / LuxForgeDevice::kMaterialBankSize]);
@@ -322,39 +331,62 @@ void DrawObjectMotion(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& sce
         device->frameStats.waterMotionDraws += water;
         cmdBindVertexBuffer(cmd, 2, streams, strides, offsets);
         cmdBindIndexBuffer(cmd, device->buffers[draw.indexBuffer].buffer, INDEX_TYPE_UINT32, 0);
-        cmdDrawIndexed(cmd, draw.indexCount, 0, 0);
+        DrawIndexedInstances(device, cmd, draw.indexCount, mesh.instances, mesh.indirect);
         ++device->frameStats.objectMotionDraws;
-        ++device->frameStats.drawCalls;
     }
     cmdBindRenderTargets(cmd, nullptr);
-    temporal.previousObjects.swap(next);
+    for (auto it = objects.begin(); it != objects.end();) {
+        if (it->second.lastFrame != frameNumber)
+            it = objects.erase(it);
+        else
+            ++it;
+    }
     std::copy_n(scene.wind, 3, temporal.wind.begin());
     std::copy_n(scene.weatherOrigin, 2, temporal.weatherOrigin.begin());
     temporal.breakerTime = scene.waterReflection[3] - 1.f;
     temporal.shoreRunup = scene.shoreRunup;
+    std::memcpy(temporal.coastalArc, scene.coastalArc, sizeof scene.coastalArc);
     std::memcpy(temporal.foliageContacts, scene.foliageContacts, sizeof scene.foliageContacts);
     temporal.motion.lastUsedFrame = frameNumber;
     Transition(cmd, temporal.motion, RESOURCE_STATE_SHADER_RESOURCE);
 }
 
-bool WriteTemporalConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
-                            const std::array<float, 2>& jitter, uint64_t frame, bool water,
-                            bool* validView = nullptr) {
-    auto& temporal = device->temporal;
+std::array<double, 2> TemporalFrustumSizeSquared(const LuxForgeScene& scene) {
+    const auto lengthSquared = [](const float* basis) {
+        return double(basis[0]) * basis[0] + double(basis[1]) * basis[1] +
+               double(basis[2]) * basis[2];
+    };
+    return {lengthSquared(scene.right), lengthSquared(scene.up)};
+}
+
+bool PreviousViewProjection(const LuxForgeDevice* device, const LuxForgeScene& scene,
+                            uint64_t frame, float* values, double& distanceSquared) {
+    const auto& temporal = device->temporal;
     std::array<double, 3> displacement{};
-    double distanceSquared = 0, alignment = 0;
+    distanceSquared = 0;
+    double alignment = 0;
     for (unsigned axis = 0; axis < 3; ++axis) {
         displacement[axis] = scene.temporalOrigin[axis] - temporal.origin[axis];
         distanceSquared += displacement[axis] * displacement[axis];
         alignment += scene.forward[axis] * temporal.forward[axis];
     }
-    const bool history = temporal.frame != 0 && temporal.frame + 1 == frame &&
+    const auto frustumSizeSquared = TemporalFrustumSizeSquared(scene);
+    const auto similarProjection = [](double current, double previous) {
+        constexpr double MaxScaleSquared = 1.25 * 1.25;
+        return current > 0 && previous > 0 && current <= previous * MaxScaleSquared &&
+               previous <= current * MaxScaleSquared;
+    };
+    const bool history = similarProjection(frustumSizeSquared[0], temporal.frustumSizeSquared[0]) &&
+                         similarProjection(frustumSizeSquared[1], temporal.frustumSizeSquared[1]) &&
+                         temporal.frame != 0 && temporal.frame + 1 == frame &&
                          temporal.view == scene.temporalView &&
                          temporal.environment == scene.environmentMap &&
+                         temporal.rayEffects == scene.rayOptions[0] &&
+                         temporal.indirectStrength == scene.rayOptions[3] &&
+                         temporal.rayDenoiser == (scene.rayDenoiser != 0) &&
                          distanceSquared < 24.0 * 24.0 && alignment > 0.75;
-    std::array<float, 40> values{};
     if (history) {
-        std::copy(temporal.matrix.begin(), temporal.matrix.end(), values.begin());
+        std::copy(temporal.matrix.begin(), temporal.matrix.end(), values);
         for (unsigned row = 0; row < 4; ++row) {
             double translation = values[12 + row];
             for (unsigned axis = 0; axis < 3; ++axis)
@@ -362,6 +394,17 @@ bool WriteTemporalConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
             values[12 + row] = float(translation);
         }
     }
+    return history;
+}
+
+bool WriteTemporalConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
+                            const std::array<float, 2>& jitter, uint64_t frame, bool water,
+                            bool* validView = nullptr) {
+    auto& temporal = device->temporal;
+    std::array<float, 40> values{};
+    double distanceSquared = 0;
+    const bool history =
+        PreviousViewProjection(device, scene, frame, values.data(), distanceSquared);
     std::copy_n(scene.right, 4, values.begin() + 16);
     std::copy_n(scene.up, 4, values.begin() + 20);
     std::copy_n(scene.forward, 4, values.begin() + 24);
@@ -385,6 +428,16 @@ bool WriteTemporalConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
     values[36] = (temporal.jitter[0] - jitter[0]) * .5f;
     values[37] = (temporal.jitter[1] - jitter[1]) * -.5f;
     values[38] = float(scene.temporalDebugView);
+    const auto sameBasis = [](const float* current, const std::array<float, 3>& previous) {
+        for (unsigned axis = 0; axis < 3; ++axis)
+            if (std::abs(current[axis] - previous[axis]) > 1e-6f)
+                return false;
+        return true;
+    };
+    values[39] = taaHistory && distanceSquared < 1e-12 && sameBasis(scene.right, temporal.right) &&
+                         sameBasis(scene.up, temporal.up)
+                     ? 1.f
+                     : 0.f;
 
     const uint32_t offset = device->frameSlot * LuxForgeDevice::kSceneStride;
     std::memcpy(static_cast<uint8_t*>(temporal.constants->pCpuMappedAddress) + offset,
@@ -469,9 +522,15 @@ void SaveTemporalView(LuxForgeDevice* device, const LuxForgeScene& scene,
                       const std::array<float, 2>& jitter, uint64_t frame) {
     auto& temporal = device->temporal;
     temporal.jitter = jitter;
+    temporal.frustumSizeSquared = TemporalFrustumSizeSquared(scene);
+    std::copy_n(scene.right, 3, temporal.right.begin());
+    std::copy_n(scene.up, 3, temporal.up.begin());
     temporal.frame = frame;
     temporal.view = scene.temporalView;
     temporal.environment = scene.environmentMap;
+    temporal.rayEffects = scene.rayOptions[0];
+    temporal.indirectStrength = scene.rayOptions[3];
+    temporal.rayDenoiser = scene.rayDenoiser != 0;
     std::copy_n(scene.temporalOrigin, 3, temporal.origin.begin());
     std::copy_n(scene.forward, 3, temporal.forward.begin());
     std::copy_n(scene.viewProjection, 16, temporal.matrix.begin());

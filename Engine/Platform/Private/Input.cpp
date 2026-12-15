@@ -2,6 +2,7 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -31,10 +32,13 @@ struct WindowButtons {
 
 struct InputState {
     std::unordered_map<std::string, Action> actions;
+    std::unordered_map<uint64, std::vector<Action*>> actionIndex;
+    bool bindingsChanged = true;
     std::unordered_map<SDL_WindowID, WindowButtons> windows;
     std::unordered_set<int32> externalKeys;
     std::unordered_set<int32> externalMouseButtons;
     std::optional<std::pair<float, float>> externalMousePosition;
+    std::pair<double, double> externalDelta{};
     std::unordered_map<SDL_JoystickID, std::unordered_set<int32>> gamepadButtons;
     std::unordered_map<SDL_JoystickID, SDL_Gamepad*> gamepads;
 };
@@ -79,8 +83,13 @@ bool PhysicalDown(const InputState& state, InputBinding binding) {
     return false;
 }
 
-void RefreshActions(InputState& state, bool emitEdges) {
-    for (auto& [name, action] : state.actions) {
+uint64 BindingKey(InputBinding binding) {
+    return (static_cast<uint64>(binding.device) << 32) | static_cast<uint32>(binding.code);
+}
+
+void RefreshActions(InputState& state, bool emitEdges,
+                    std::optional<InputBinding> changed = std::nullopt) {
+    const auto refresh = [&](Action& action) {
         const bool down =
             std::any_of(action.bindings.begin(), action.bindings.end(),
                         [&](InputBinding binding) { return PhysicalDown(state, binding); });
@@ -91,7 +100,23 @@ void RefreshActions(InputState& state, bool emitEdges) {
                 action.released = true;
         }
         action.down = down;
+    };
+    if (!changed) {
+        for (auto& [name, action] : state.actions)
+            refresh(action);
+        return;
     }
+    if (state.bindingsChanged) {
+        state.actionIndex.clear();
+        for (auto& [name, action] : state.actions)
+            for (auto binding : action.bindings)
+                state.actionIndex[BindingKey(binding)].push_back(&action);
+        state.bindingsChanged = false;
+    }
+    const auto found = state.actionIndex.find(BindingKey(*changed));
+    if (found != state.actionIndex.end())
+        for (auto* action : found->second)
+            refresh(*action);
 }
 
 bool OpenGamepad(InputState& state, SDL_JoystickID id) {
@@ -142,6 +167,7 @@ bool Input::BindAction(std::string_view name, InputBinding binding) {
     if (std::find(action.bindings.begin(), action.bindings.end(), binding) != action.bindings.end())
         return false;
     action.bindings.push_back(binding);
+    state.bindingsChanged = true;
     RefreshActions(state, false);
     return true;
 }
@@ -156,6 +182,7 @@ bool Input::UnbindAction(std::string_view name, InputBinding binding) {
     if (found == bindings.end())
         return false;
     bindings.erase(found);
+    state.bindingsChanged = true;
     if (bindings.empty())
         state.actions.erase(it);
     else
@@ -164,11 +191,13 @@ bool Input::UnbindAction(std::string_view name, InputBinding binding) {
 }
 
 bool Input::ClearAction(std::string_view name) {
+    State().bindingsChanged = true;
     return State().actions.erase(std::string(name)) != 0;
 }
 
 void Input::ClearBindings() {
     State().actions.clear();
+    State().actionIndex.clear();
 }
 
 bool Input::IsActionDown(std::string_view name) {
@@ -196,10 +225,12 @@ void Input::AdvanceFrame() {
 void Input::ProcessEvent(const SDL_Event& event) {
     auto& state = State();
     bool changed = false;
+    std::optional<InputBinding> binding;
     switch (event.type) {
     case SDL_EVENT_KEY_DOWN: {
         auto& buttons = state.windows[event.key.windowID];
         const auto key = static_cast<int32>(event.key.key);
+        binding = InputBinding{InputDevice::Keyboard, key};
         changed = event.key.scancode == SDL_SCANCODE_UNKNOWN
                       ? buttons.keysWithoutScancode.insert(key).second
                       : buttons.scanKeys.try_emplace(event.key.scancode, key).second;
@@ -208,16 +239,23 @@ void Input::ProcessEvent(const SDL_Event& event) {
     case SDL_EVENT_KEY_UP:
         if (auto found = state.windows.find(event.key.windowID); found != state.windows.end()) {
             auto& buttons = found->second;
-            changed = event.key.scancode != SDL_SCANCODE_UNKNOWN &&
-                      buttons.scanKeys.erase(event.key.scancode) != 0;
-            if (!changed)
-                changed = buttons.keysWithoutScancode.erase(static_cast<int32>(event.key.key)) != 0;
+            auto active = buttons.scanKeys.find(event.key.scancode);
+            if (active != buttons.scanKeys.end()) {
+                binding = InputBinding{InputDevice::Keyboard, active->second};
+                buttons.scanKeys.erase(active);
+                changed = true;
+            } else {
+                binding = InputBinding{InputDevice::Keyboard, static_cast<int32>(event.key.key)};
+                changed = buttons.keysWithoutScancode.erase(binding->code) != 0;
+            }
         }
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        binding = InputBinding{InputDevice::MouseButton, event.button.button};
         changed = state.windows[event.button.windowID].mouse.insert(event.button.button).second;
         break;
     case SDL_EVENT_MOUSE_BUTTON_UP:
+        binding = InputBinding{InputDevice::MouseButton, event.button.button};
         if (auto found = state.windows.find(event.button.windowID); found != state.windows.end())
             changed = found->second.mouse.erase(event.button.button) != 0;
         break;
@@ -232,9 +270,11 @@ void Input::ProcessEvent(const SDL_Event& event) {
         changed = state.gamepadButtons.erase(event.gdevice.which) != 0;
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        binding = InputBinding{InputDevice::GamepadButton, event.gbutton.button};
         changed = state.gamepadButtons[event.gbutton.which].insert(event.gbutton.button).second;
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        binding = InputBinding{InputDevice::GamepadButton, event.gbutton.button};
         if (auto it = state.gamepadButtons.find(event.gbutton.which);
             it != state.gamepadButtons.end())
             changed = it->second.erase(event.gbutton.button) != 0;
@@ -246,7 +286,7 @@ void Input::ProcessEvent(const SDL_Event& event) {
         break;
     }
     if (changed)
-        RefreshActions(state, true);
+        RefreshActions(state, true, binding);
 }
 
 bool Input::IsKeyPressed(int32 keycode) {
@@ -294,6 +334,13 @@ std::pair<float, float> Input::GetMousePosition() {
 
 std::pair<float, float> Input::ConsumeMouseDelta() {
     float x = 0, y = 0;
+    if (State().externalMousePosition) {
+        const auto delta = State().externalDelta;
+        State().externalDelta = {};
+        constexpr double limit = std::numeric_limits<float>::max();
+        return {static_cast<float>(std::clamp(delta.first, -limit, limit)),
+                static_cast<float>(std::clamp(delta.second, -limit, limit))};
+    }
     SDL_GetRelativeMouseState(&x, &y);
     return {x, y};
 }
@@ -359,7 +406,7 @@ void Input::SetExternalKey(LuxKey key, bool down) {
         State().externalKeys.insert(static_cast<int32>(key));
     else
         State().externalKeys.erase(static_cast<int32>(key));
-    RefreshActions(State(), true);
+    RefreshActions(State(), true, InputBinding::Key(key));
 }
 
 void Input::ClearExternalKeys() {
@@ -375,17 +422,24 @@ void Input::SetExternalMouseButton(LuxMouseButton button, bool down) {
         State().externalMouseButtons.insert(binding.code);
     else
         State().externalMouseButtons.erase(binding.code);
-    RefreshActions(State(), true);
+    RefreshActions(State(), true, binding);
 }
 
 void Input::SetExternalMousePosition(float x, float y) {
-    if (std::isfinite(x) && std::isfinite(y))
-        State().externalMousePosition = std::pair{x, y};
+    if (!std::isfinite(x) || !std::isfinite(y))
+        return;
+    auto& state = State();
+    if (const auto& previous = state.externalMousePosition) {
+        state.externalDelta.first += static_cast<double>(x) - previous->first;
+        state.externalDelta.second += static_cast<double>(y) - previous->second;
+    }
+    state.externalMousePosition = std::pair{x, y};
 }
 
 void Input::ClearExternalMouse() {
     State().externalMouseButtons.clear();
     State().externalMousePosition.reset();
+    State().externalDelta = {};
     RefreshActions(State(), true);
 }
 } // namespace LuxEngine

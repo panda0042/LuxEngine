@@ -130,6 +130,170 @@ void CapsuleSceneRoundTrip() {
           "removing the capsule component immediately removes the native body");
 }
 
+void CharacterRayQueries() {
+    Scene scene;
+    auto settings = scene.GetSettings();
+    settings.overrideGravity = true;
+    settings.gravity3D = {};
+    Check(scene.SetSettings(settings), "zero gravity query scene");
+    const auto actor = scene.CreateEntity("Actor").GetId();
+    auto& shape = scene.AddComponent<CharacterController3DComponent>(actor);
+    const auto wall = scene.CreateEntity("Wall").GetId();
+    scene.GetComponent<TransformComponent>(wall).position.z = -2;
+    scene.AddComponent<BoxCollider3DComponent>(wall);
+    const auto sensor = scene.CreateEntity("Trigger").GetId();
+    scene.GetComponent<TransformComponent>(sensor).position.z = 2;
+    scene.AddComponent<BoxCollider3DComponent>(sensor).isTrigger = true;
+    const auto tick = [&] { scene.OnUpdate(settings.fixedStep); };
+    RaycastHit3D hit;
+    const auto ray = [&](uint32 ignore = 0, bool triggers = false) {
+        return scene.Raycast3D({0, 0, 4}, {0, 0, -2}, 8, hit, ignore, triggers);
+    };
+    Check(!ray(), "queries are empty before the first step");
+    tick();
+    Check(ray() && hit.entityId == actor && std::abs(hit.distance - 3.65) < .001 &&
+              hit.normal.z > .99 && std::abs(hit.point.z - .35) < .001,
+          "a virtual character must be selectable in front of a wall");
+    Check(ray(actor) && hit.entityId == wall && ray(0, true) && hit.entityId == sensor,
+          "character picking respects self exclusion and trigger filters");
+    Check(scene.Raycast3D({}, {1, 0, 0}, 1, hit) && hit.entityId == actor && hit.distance == 0 &&
+              hit.normal.x == -1,
+          "ray starts inside a character");
+    Check(!scene.Raycast3D({0, 0, 4}, {0, 0, -1}, 3, hit) && hit.entityId == 0,
+          "a short ray clears the previous result");
+    shape.radius = .65;
+    tick();
+    Check(ray() && hit.entityId == actor && std::abs(hit.distance - 3.35) < .001,
+          "changing the capsule replaces its query shape");
+    auto& transform = scene.GetComponent<TransformComponent>(actor);
+    transform.scale.y = 2;
+    tick();
+    Check(ray() && hit.entityId == wall && !scene.GetLastPhysicsError3D().empty(),
+          "rejected character does not leave a query shape behind");
+    transform.scale = {1, 1, 1};
+    tick();
+    Check(ray() && hit.entityId == actor && scene.GetLastPhysicsError3D().empty(),
+          "correcting the scale restores character picking");
+    scene.RemoveComponent<CharacterController3DComponent>(actor);
+    Check(ray() && hit.entityId == wall, "removing a character immediately clears its query shape");
+}
+
+void FirstStepCharacterBlocking() {
+    for (const bool reverse : {false, true}) {
+        Scene scene;
+        const auto a = scene.CreateEntity("First").GetId();
+        const auto b = scene.CreateEntity("Second").GetId();
+        const auto walker = reverse ? b : a;
+        const auto other = reverse ? a : b;
+        scene.GetComponent<TransformComponent>(other).position.x = 1;
+        for (auto id : {a, b})
+            scene.AddComponent<CharacterController3DComponent>(id).collideWithCharacters = true;
+        Check(scene.SetCharacterMotion3D(walker, {120, 0, 0}), "start fast character");
+        scene.OnUpdate(scene.GetSettings().fixedStep);
+        Check(scene.GetWorldTransform(walker).position.x < .35,
+              "both controllers must exist before the first movement regardless of creation order");
+        scene.GetComponent<TransformComponent>(other).position.x = 10;
+        scene.OnUpdate(scene.GetSettings().fixedStep);
+        Check(scene.GetWorldTransform(walker).position.x > 1.5,
+              "teleporting a blocker releases its old position in the same step");
+    }
+}
+
+void CharacterBlocking() {
+    for (bool enabled : {false, true}) {
+        Scene scene;
+        auto settings = scene.GetSettings();
+        settings.overrideGravity = true;
+        settings.gravity3D = {};
+        Check(scene.SetSettings(settings), "character blocking test setup");
+        auto walker = scene.CreateEntity("Walker");
+        auto other = scene.CreateEntity("Other");
+        other.GetComponent<TransformComponent>().position.x = 2;
+        for (auto id : {walker.GetId(), other.GetId()})
+            scene.AddComponent<CharacterController3DComponent>(id).collideWithCharacters = enabled;
+        std::string data;
+        Scene loaded;
+        Check(scene.SerializeToString(data) && loaded.DeserializeFromString(data) &&
+                  loaded.GetComponent<CharacterController3DComponent>(walker.GetId())
+                          .collideWithCharacters == enabled,
+              "character blocking round trips with the controller");
+        Check(loaded.SetCharacterMotion3D(walker.GetId(), {3, 0, 0}), "start walking");
+        for (int i = 0; i < 60; ++i)
+            loaded.OnUpdate(settings.fixedStep);
+        const auto x = loaded.GetWorldTransform(walker.GetId()).position.x;
+        Check(enabled ? x > 1.2 && x < 1.34 : x > 2.9,
+              "only opted-in controllers block one another");
+        Check(loaded.GetCollisionEvents3D().empty(), "query shapes do not generate rigid contacts");
+        if (enabled) {
+            loaded.GetComponent<CharacterController3DComponent>(other.GetId())
+                .collideWithCharacters = false;
+            for (int i = 0; i < 30; ++i)
+                loaded.OnUpdate(settings.fixedStep);
+            Check(loaded.GetWorldTransform(walker.GetId()).position.x > 2.5,
+                  "disabling either side restores passage");
+        }
+    }
+}
+
+void OverlapQueries() {
+    for (double x : {0., 1e12}) {
+        Scene scene;
+        auto settings = scene.GetSettings();
+        settings.overrideGravity = true;
+        settings.gravity3D = {};
+        Check(scene.SetSettings(settings), "overlap test setup");
+        const Vec3 center{x, 0, 0};
+        auto actor = scene.CreateEntity("Actor");
+        actor.GetComponent<TransformComponent>().position = center + Vec3{1, 0, 0};
+        actor.AddComponent<CharacterController3DComponent>();
+        auto box = scene.CreateEntity("Box");
+        box.GetComponent<TransformComponent>().position = center + Vec3{0, 0, 1.25};
+        box.AddComponent<BoxCollider3DComponent>();
+        auto sensor = scene.CreateEntity("Sensor");
+        sensor.GetComponent<TransformComponent>().position = center;
+        sensor.AddComponent<BoxCollider3DComponent>().isTrigger = true;
+        std::vector<uint32> ids{91};
+        const auto sphere = OverlapShape3D::Sphere(.9);
+        Check(scene.Overlap3D(center, sphere, ids) && ids.empty(), "unsynchronized scene is empty");
+        scene.OnUpdate(settings.fixedStep);
+        const std::vector<uint32> expected{actor.GetId(), box.GetId()};
+        Check(scene.Overlap3D(center, sphere, ids) && ids == expected,
+              "overlap tests the surface of each collider and returns stable IDs");
+        Check(scene.Overlap3D(center, sphere, ids, actor.GetId(), true) &&
+                  ids == std::vector<uint32>{box.GetId(), sensor.GetId()},
+              "self and trigger filters work together");
+        Check(scene.Overlap3D(center, OverlapShape3D::Box({2.4, .3, .3}), ids) &&
+                  ids == std::vector<uint32>{actor.GetId()},
+              "thin horizontal box selects actor");
+        Check(scene.Overlap3D(center, OverlapShape3D::Box({2.4, .3, .3}, {0, ToRadians(90), 0}),
+                              ids) &&
+                  ids == std::vector<uint32>{box.GetId()},
+              "rotated box selects the other axis");
+        Check(scene.Overlap3D(center, OverlapShape3D::Capsule(.2, 1, {0, 0, ToRadians(90)}), ids) &&
+                  ids == std::vector<uint32>{actor.GetId()},
+              "capsule uses the requested rotation");
+        Check(scene.Overlap3D(center, sphere, ids, 0, true, PhysicsQueryTargets::Characters) &&
+                  ids == std::vector<uint32>{actor.GetId()},
+              "character-only query excludes triggers and rigid bodies");
+        const auto previous = ids;
+        ids.reserve(128);
+        const auto* storage = ids.data();
+        Check(scene.Overlap3D(center, sphere, ids, 0, true, PhysicsQueryTargets::Characters) &&
+                  ids.data() == storage && ids == previous,
+              "repeated range queries reuse the caller's reserved storage");
+        Check(!scene.Overlap3D(center, OverlapShape3D::Sphere(-1), ids) &&
+                  !scene.Overlap3D(center, OverlapShape3D::Box({1, 0, 1}), ids) &&
+                  !scene.Overlap3D(center, OverlapShape3D::Capsule(.2, -1), ids) &&
+                  !scene.Overlap3D({x, NAN, 0}, sphere, ids) && ids == previous,
+              "invalid overlap inputs preserve prior output");
+        Check(scene.Overlap3D(center, sphere, ids) && ids == expected,
+              "valid retry replaces prior results without duplication");
+        scene.DestroyEntity(actor);
+        Check(scene.Overlap3D(center, sphere, ids) && ids == std::vector<uint32>{box.GetId()},
+              "deletion immediately invalidates character overlap");
+    }
+}
+
 void CharacterMovement() {
     Scene authored;
     const auto box = [&](Vec3 position, Vec3 size) {
@@ -154,6 +318,7 @@ void CharacterMovement() {
         tick();
     Check(scene.GetCharacterState3D(id, state) && state.grounded,
           "a character finds the floor while idle");
+    Check(scene.IsGrounded3D(id), "C++ ground query agrees with the grounded controller state");
     Check(scene.SetCharacterMotion3D(id, {3, 0, 0}), "a character accepts horizontal input");
     double stepHeight = state.position.y;
     for (int step = 0; step < 120; ++step) {
@@ -174,6 +339,7 @@ void CharacterMovement() {
     Check(scene.GetCharacterState3D(id, state) && !state.grounded && state.position.y > 1.35 &&
               scene.GetLastPhysicsError3D().empty(),
           "the character rises and leaves contact on a jump");
+    Check(!scene.IsGrounded3D(id), "an airborne character is not grounded");
     Check(scene.SetCharacterMotion3D(id, {}, 5), "an airborne jump request is queued");
     double peak = state.position.y;
     for (int step = 0; step < 70; ++step) {
@@ -184,7 +350,8 @@ void CharacterMovement() {
     Check(state.grounded && peak < 2.3,
           "airborne jump requests neither extend the jump nor replay on landing");
     scene.RemoveComponent<CharacterController3DComponent>(id);
-    Check(!scene.GetCharacterState3D(id, state) && !scene.SetCharacterMotion3D(id, {}),
+    Check(!scene.IsGrounded3D(id) && !scene.GetCharacterState3D(id, state) &&
+              !scene.SetCharacterMotion3D(id, {}),
           "removing the controller invalidates its gameplay controls");
 }
 
@@ -312,6 +479,11 @@ void StreamingTerrainCollision() {
               std::abs(hit.point.y) < .01 && scene.Raycast3D({3, 3, 1}, {0, -1, 0}, 6, hit) &&
               hit.entityId == right && std::abs(hit.point.y - .4) < .01,
           "render-style triangles are queryable on either side of a chunk boundary");
+    std::vector<uint32> terrainHits;
+    Check(scene.Overlap3D({1, .05, 1}, OverlapShape3D::Sphere(.3), terrainHits, 0, false,
+                          PhysicsQueryTargets::Bodies) &&
+              terrainHits == std::vector<uint32>{left},
+          "overlap on two triangles of one terrain mesh returns its entity only once");
     Check(scene.SetCharacterMotion3D(actor, {2, 0, 0}), "set terrain walking input");
     for (int step = 0; step < 77; ++step)
         tick();
@@ -320,7 +492,9 @@ void StreamingTerrainCollision() {
               state.position.y > 1.17 && scene.GetLastPhysicsError3D().empty(),
           "the character walks from a flat tile to an uphill neighboring tile");
     scene.RemoveComponent<TriangleMeshCollider3DComponent>(right);
-    Check(!scene.Raycast3D({3, 3, 1}, {0, -1, 0}, 6, hit) &&
+    Check(scene.Raycast3D({3, 3, 1}, {0, -1, 0}, 6, hit) && hit.entityId == actor,
+          "the walker remains selectable when its supporting terrain is unloaded");
+    Check(!scene.Raycast3D({3, 3, 1}, {0, -1, 0}, 6, hit, 0, false, PhysicsQueryTargets::Bodies) &&
               scene.Raycast3D({1, 3, 1}, {0, -1, 0}, 6, hit) && hit.entityId == left,
           "evicting one terrain chunk removes its collider and keeps its neighbor queryable");
 }
@@ -804,6 +978,13 @@ void ParentedCharacterKeepsJumpVelocity(uint32 substeps) {
 
 void CapacityAndReplacement() {
     PhysicsWorld world;
+    PhysicsBodyDescription bad[2];
+    bad[0].entity = 1;
+    bad[1].entity = 2;
+    bad[0].mass = bad[1].mass = -1;
+    Check(!world.Synchronize(bad) && world.GetLastError().find("#1") != std::string::npos &&
+              world.GetLastError().find("#2") != std::string::npos,
+          "synchronization reports more than the first invalid entity");
     std::vector<PhysicsBodyDescription> bodies(16384);
     for (size_t i = 0; i < bodies.size(); ++i) {
         bodies[i].entity = static_cast<uint32>(i + 1);
@@ -811,6 +992,15 @@ void CapacityAndReplacement() {
     }
     Check(world.Synchronize(bodies) && world.BodyCount() == bodies.size(),
           "the documented body capacity is available");
+    CharacterController3DState character;
+    RaycastHit3D hit;
+    Check(world.MoveCharacter(123456, {}, {0, 5, 0}, {}, 0, .016, {}, character) &&
+              world.BodyCount() == bodies.size() &&
+              world.Raycast({0, 5, 2}, {0, 0, -1}, 4, hit, 0, false,
+                            PhysicsQueryTargets::Characters) &&
+              hit.entityId == 123456,
+          "character queries do not consume the documented rigid body capacity");
+    world.RemoveCharacter(123456);
     for (auto& body : bodies)
         body.entity += 16384;
     Check(world.Synchronize(bodies) && world.BodyCount() == bodies.size(),
@@ -818,9 +1008,13 @@ void CapacityAndReplacement() {
     auto extra = bodies.back();
     ++extra.entity;
     bodies.push_back(extra);
+    for (auto& body : bodies)
+        body.entity += 32768;
     Check(!world.Synchronize(bodies) && world.BodyCount() == 16384 &&
               world.GetLastError().find("limit") != std::string::npos,
           "capacity overflow is bounded and diagnosed without a native assertion");
+    Check(world.GetState(16385).has_value() && !world.GetState(bodies.front().entity),
+          "capacity overflow preserves the previous complete world");
     Check(world.Synchronize({}) && world.BodyCount() == 0 && world.GetLastError().empty(),
           "a large world can be cleared and reused");
 }
@@ -1048,6 +1242,10 @@ int main() {
         Queries();
         CapsuleQueries();
         CapsuleSceneRoundTrip();
+        CharacterRayQueries();
+        CharacterBlocking();
+        FirstStepCharacterBlocking();
+        OverlapQueries();
         CharacterMovement();
         CharacterSlopeLimits();
         CharacterLosesRemovedSupport();

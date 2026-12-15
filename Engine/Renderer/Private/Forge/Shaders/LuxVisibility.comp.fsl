@@ -1,0 +1,70 @@
+#include "LuxStructs.h"
+#include "LuxVisibility.srt.h"
+
+GroupShared(uint, masks[8]);
+
+bool OutsidePlane(float4 plane, float3 center, float3 extent) {
+    const float distance = dot(plane.xyz, center) + plane.w;
+    const float radius = dot(abs(plane.xyz), extent);
+    return distance + radius < -1e-6f * (abs(distance) + radius + 1.0f);
+}
+
+bool VisibleBounds(uint index, uint bounds) {
+    const float3 center = asfloat(gCullInput[bounds].xyz);
+    const float3 extent = asfloat(gCullInput[bounds + 1u].xyz);
+    const float4x4 model = gCullDraws[index].model;
+    const float4 x = mul(asfloat(gCullInput[0]), model);
+    const float4 y = mul(asfloat(gCullInput[1]), model);
+    const float4 z = mul(asfloat(gCullInput[2]), model);
+    const float4 w = mul(asfloat(gCullInput[3]), model);
+    return !(OutsidePlane(w + x, center, extent) || OutsidePlane(w - x, center, extent) ||
+             OutsidePlane(w + y, center, extent) || OutsidePlane(w - y, center, extent) ||
+             OutsidePlane(z, center, extent) || OutsidePlane(w - z, center, extent));
+}
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(256, 1, 1)
+void CS_MAIN(SV_GroupID(uint3) group, SV_GroupThreadID(uint3) tid)
+{
+    INIT_MAIN;
+    const uint4 run = gCullInput[5u + group.x];
+    const uint2 offsets = group.y * gCullInput[4].xy;
+    const uint lane = tid.x;
+    const uint word = lane >> 5u;
+    const uint bit = 1u << (lane & 31u);
+    uint total = 0u;
+    for (uint start = 0u; start < run.z; start += 256u) {
+        if (lane < 8u)
+            masks[lane] = 0u;
+        GroupMemoryBarrier();
+        const uint i = start + lane;
+        bool visible = false;
+        if (i < run.z)
+            visible = group.y == 0u ? VisibleBounds(run.x + i, run.y + 2u * i)
+                                    : gCullInput[run.y + 2u * i].w != 0u;
+        if (visible)
+            InterlockedOr(masks[word], bit);
+        GroupMemoryBarrier();
+        uint rank = countbits(masks[word] & (bit - 1u));
+        uint size = 0u;
+        [unroll]
+        for (uint j = 0u; j < 8u; ++j) {
+            const uint n = countbits(masks[j]);
+            rank += j < word ? n : 0u;
+            size += n;
+        }
+        if (visible)
+            gCullIndices[offsets.x + run.x + total + rank] = run.x + i;
+        total += size;
+        GroupMemoryBarrier();
+    }
+    if (lane == 0u) {
+        const uint base = (offsets.y + group.x) * 5u;
+        gCullArguments[base] = run.w;
+        gCullArguments[base + 1u] = total;
+        gCullArguments[base + 2u] = 0u;
+        gCullArguments[base + 3u] = 0u;
+        gCullArguments[base + 4u] = 0u;
+    }
+    RETURN();
+}

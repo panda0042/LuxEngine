@@ -9,6 +9,7 @@ struct BufferDesc;
 struct Cmd;
 struct ForgeRayTracing;
 struct LuxForgeSceneDraw;
+struct LuxForgeStats;
 struct Renderer;
 
 struct ForgeRayDraw {
@@ -38,4 +39,4 @@ void UpdateForgeRayBuffer(ForgeRayTracing* ray, Buffer* buffer, int type, uint32
 void ForgetForgeRayBuffer(ForgeRayTracing* ray, Buffer* buffer, uint64_t frame);
 ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
                                  uint64_t completedFrame, uint32_t instanceSlot,
-                                 const ForgeRayDraw* draws, size_t count);
+                                 const ForgeRayDraw* draws, size_t count, LuxForgeStats& stats);

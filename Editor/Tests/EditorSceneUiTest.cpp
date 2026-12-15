@@ -1,6 +1,7 @@
 #include <LuxEditor/App/EditorWindow.hpp>
 #include <LuxEditor/Build/BuildOutput.hpp>
 #include <LuxEditor/Project/PathEncoding.hpp>
+#include <LuxEditor/Scene/SceneTabSession.hpp>
 #include <LuxEditor/Viewport/EngineSceneRenderer.hpp>
 #include <LuxEditor/Viewport/SceneViewport2D.hpp>
 #include <LuxEditor/Viewport/SceneViewport3D.hpp>
@@ -345,6 +346,83 @@ void NormalMapEditingAndReload() {
 }
 
 void TabsAndGlobalUndo() {
+    {
+        Fixture edit;
+        Scene scene;
+        auto entity = scene.CreateEntity("before");
+        const auto id = entity.GetId();
+        auto& window = *edit.window;
+        const auto tab = edit.Open(scene, "rename.lux");
+        auto& document = window.GetDocument();
+        document.Select(id);
+        auto* name = window.findChild<LuxUI::LineEdit*>(LUX_UI_TEXT("entityName"));
+        auto* tree = window.findChild<LuxUI::TreeWidget*>(LUX_UI_TEXT("sceneOutliner"));
+        Check(name && tree && tree->topLevelItemCount() == 1, "rename fixture");
+        auto* row = tree->topLevelItem(0);
+        tree->setCurrentItem(row);
+        name->setText(LUX_UI_TEXT("after"));
+        name->editingFinished();
+        Check(row == tree->topLevelItem(0) && row->text(0) == LUX_UI_TEXT("after") &&
+                  document.IsDirty(tab),
+              "rename updates only its existing row");
+        History(window)->undo();
+        Check(document.GetSelected().GetId() == id && !document.IsDirty(tab) &&
+                  document.GetSelected().GetComponent<TagComponent>().tag == "before",
+              "undoing the rename restores selection, name and clean state");
+        History(window)->redo();
+        Check(document.IsDirty(tab) &&
+                  document.GetSelected().GetComponent<TagComponent>().tag == "after",
+              "redoing the rename applies the delta");
+        const auto index = History(window)->index();
+        name->setText(LuxUI::String(257, LuxUI::Char('x')));
+        name->editingFinished();
+        Check(History(window)->index() == index &&
+                  document.GetSelected().GetComponent<TagComponent>().tag == "after",
+              "invalid rename leaves the document and undo history unchanged");
+    }
+    {
+        LuxUI::TemporaryDir folder;
+        Check(folder.isValid(), "temporary recovery folder");
+        const auto path = PathFromUtf8(folder.path().toUtf8().toStdString());
+        EditorDocument original;
+        auto actor = original.CreateEntity("Untitled");
+        SceneTabSession session;
+        std::string error;
+        Check(session.SaveDetached(original.GetScene(), path, error), "untitled recovery saved");
+        const auto file = session.recovery;
+        actor.GetComponent<TransformComponent>().position.x =
+            std::numeric_limits<double>::quiet_NaN();
+        Check(!session.SaveDetached(original.GetScene(), path, error) && !error.empty(),
+              "invalid state cannot replace recovery");
+        EditorDocument restored;
+        const auto previous = restored.GetActiveTabId();
+        Check(!SceneTabSession::RecoverDetached(restored, path / "missing.lux", error) &&
+                  restored.GetActiveTabId() == previous,
+              "failed restore keeps active tab");
+        Check(SceneTabSession::RecoverDetached(restored, file, error) && restored.IsDirty() &&
+                  restored.GetPath().empty() && restored.GetScene().GetEntityCount() == 1,
+              "recovery opens as a dirty unnamed tab");
+        actor.GetComponent<TransformComponent>().position.x = 9;
+        Check(session.SaveDetached(original.GetScene(), path, error) && session.recovery == file,
+              "retry reuses recovery path");
+        session.ClearRecovery();
+        Check(!std::filesystem::exists(file), "remove only the saved recovery");
+        Check(session.SaveDetached(original.GetScene(), path, error), "second draft");
+        const auto replaced = session.recovery;
+        std::ofstream(replaced, std::ios::binary | std::ios::trunc) << "external replacement";
+        Check(!session.SaveDetached(original.GetScene(), path, error) && !error.empty(),
+              "external replacement cannot be overwritten");
+        session.ClearRecovery();
+        Check(std::filesystem::is_regular_file(replaced) &&
+                  std::filesystem::file_size(replaced) == 20,
+              "external recovery changes survive tab cleanup");
+        Check(session.SaveDetached(original.GetScene(), path, error) &&
+                  session.recovery != replaced,
+              "new path after external edit");
+        const auto promoted = session.recovery;
+        session.ClearRecovery(promoted);
+        Check(std::filesystem::exists(promoted), "saving to the recovery itself retains the file");
+    }
     Fixture fixture;
     auto& window = *fixture.window;
     auto& document = window.GetDocument();
@@ -971,7 +1049,7 @@ void SettingsPrecisionAndHistoryBound() {
     fixture.Open(scene, "settings.lux");
     auto& document = window.GetDocument();
     const auto before = Data(document.GetScene());
-    const auto editDialog = [&](bool changeExposure) {
+    const auto editDialog = [&](bool changeExposure, bool cancel = false) {
         bool handled = false, fieldsFound = false;
         LuxUI::Timer timer;
         timer.setSingleShot(true);
@@ -982,22 +1060,35 @@ void SettingsPrecisionAndHistoryBound() {
             handled = dialog->windowTitle() == LUX_UI_TEXT("씬 설정");
             const auto fields = dialog->findChildren<LuxUI::DoubleSpinBox*>();
             fieldsFound = fields.size() >= 11;
-            if (changeExposure && fieldsFound)
+            if (changeExposure && fieldsFound) {
                 fields[4]->setValue(.7);
-            dialog->accept();
+                if (auto* field =
+                        dialog->findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("gpuFrustumCulling")))
+                    field->setChecked(true);
+                else
+                    fieldsFound = false;
+            }
+            if (cancel)
+                dialog->reject();
+            else
+                dialog->accept();
         });
         timer.start(0);
         Action(window, "sceneSettings")->trigger();
         timer.stop();
-        Check(handled && fieldsFound, "real scene settings dialog is shown and accepted");
+        Check(handled && fieldsFound, "scene settings exposes GPU frustum culling");
     };
     const auto history = History(window)->count();
     editDialog(false);
     Check(Data(document.GetScene()) == before && !document.IsDirty() &&
               History(window)->count() == history,
           "accepting untouched settings preserves exact floats and creates no undo noise");
+    editDialog(true, true);
+    Check(Data(document.GetScene()) == before && History(window)->count() == history,
+          "cancel discards GPU visibility changes without adding a command");
     editDialog(true);
     const auto actual = document.GetScene().GetSettings();
+    Check(actual.render3D.gpuFrustumCulling, "accepted visibility setting reaches the scene");
     Check(actual.exposure == .7f && actual.clearColor.x == settings.clearColor.x &&
               actual.clearColor.w == settings.clearColor.w &&
               actual.gravity.x == settings.gravity.x &&

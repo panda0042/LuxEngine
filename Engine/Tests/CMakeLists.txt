@@ -76,6 +76,9 @@ lux_copy_runtime(LuxRuntimeTests)
 add_test(NAME Runtime_scene_management_gpu COMMAND LuxRuntimeTests scene-management-gpu)
 set_tests_properties(Runtime_scene_management_gpu PROPERTIES LABELS "gpu;scene" TIMEOUT 90 SKIP_RETURN_CODE 77
     ENVIRONMENT "${LUX_GPU_TEST_ENVIRONMENT}" WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxRuntimeTests>")
+add_test(NAME Runtime_material_streaming_gpu COMMAND LuxRuntimeTests material-streaming-gpu)
+set_tests_properties(Runtime_material_streaming_gpu PROPERTIES LABELS "gpu;scene" TIMEOUT 90 SKIP_RETURN_CODE 77
+    ENVIRONMENT "${LUX_GPU_TEST_ENVIRONMENT}" WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxRuntimeTests>")
 foreach(suite parse fit gltf)
     add_test(NAME Runtime_${suite} COMMAND LuxRuntimeTests ${suite})
     set_tests_properties(Runtime_${suite} PROPERTIES TIMEOUT 30 LABELS headless)
@@ -178,13 +181,15 @@ target_compile_definitions(LuxForgeBackendTests PRIVATE
     LUX_EMISSIVE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Fixtures")
 lux_set_target_warnings(LuxForgeBackendTests)
 lux_copy_runtime(LuxForgeBackendTests)
-foreach(suite environment_quality diagnostics basics misuse ownership resize lifecycle frames drawing meshes scene3d postfx lens_optics materials material_textures screen_lighting large_mips scene_submission water_composite ocean_fft froxel_fog nvidia_dlss ray_emissive ray_traced_lighting restir_lighting object_motion taa_quality radiance_cascades virtual_shadow_map)
+foreach(suite environment_quality diagnostics basics misuse ownership resize lifecycle frames drawing meshes scene3d postfx lens_optics materials material_textures screen_lighting large_mips scene_submission gpu_visibility pass_timings gltf_scene_snapshot water_composite ocean_fft froxel_fog nvidia_dlss ray_emissive ray_traced_lighting restir_lighting object_motion taa_quality radiance_cascades virtual_shadow_map)
     add_test(NAME Forge_${suite} COMMAND LuxForgeBackendTests ${suite})
     set_tests_properties(Forge_${suite} PROPERTIES LABELS "gpu;forge" TIMEOUT 180 SKIP_RETURN_CODE 77
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxForgeBackendTests>" ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
 endforeach()
 
 if(WIN32)
+    set_tests_properties(Forge_diagnostics PROPERTIES
+        FAIL_REGULAR_EXPRESSION "Failed to create log file LuxForge")
     add_executable(LuxForgeInitializationTests ForgeInitializationTest.cpp)
     target_include_directories(LuxForgeInitializationTests PRIVATE "${PROJECT_SOURCE_DIR}/Engine/Renderer/Private")
     target_link_libraries(LuxForgeInitializationTests PRIVATE user32)
@@ -271,6 +276,20 @@ set_tests_properties(Engine_world64_render PROPERTIES LABELS "gpu;world64" TIMEO
 target_compile_definitions(LuxWorld64RenderTests PRIVATE
     LUX_FBX_ANIMATED_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/Fixtures/AnimatedTriangle.fbx"
     LUX_WORLD64_TEXTURE_FIXTURE="${LUX_BASIC_MODEL_SOURCE_DIR}/Textures/colormap.png")
+
+add_executable(LuxFoliageMeshTests FoliageMeshTest.cpp)
+target_link_libraries(LuxFoliageMeshTests PRIVATE LuxEngine::Engine)
+lux_set_target_warnings(LuxFoliageMeshTests)
+lux_copy_runtime(LuxFoliageMeshTests)
+add_test(NAME Engine_foliage_mesh COMMAND LuxFoliageMeshTests)
+set_tests_properties(Engine_foliage_mesh PROPERTIES LABELS "headless;renderer" TIMEOUT 20)
+
+add_executable(LuxSandSurfaceTests SandSurfaceTest.cpp)
+target_link_libraries(LuxSandSurfaceTests PRIVATE LuxEngine::Engine)
+lux_set_target_warnings(LuxSandSurfaceTests)
+lux_copy_runtime(LuxSandSurfaceTests)
+add_test(NAME Engine_sand_surface COMMAND LuxSandSurfaceTests)
+set_tests_properties(Engine_sand_surface PROPERTIES LABELS "headless;renderer" TIMEOUT 20)
 
 add_executable(LuxOceanSpectrumTests OceanSpectrumTest.cpp)
 target_link_libraries(LuxOceanSpectrumTests PRIVATE LuxEngine::Engine)

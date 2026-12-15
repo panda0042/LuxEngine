@@ -72,8 +72,10 @@ void FrameHistory::Push(FrameSample sample) {
         !std::isfinite(sample.updateMs + sample.renderMs) || sample.updateMs < 0 ||
         sample.renderMs < 0)
         return;
-    if (!std::isfinite(sample.gpuMs) || sample.gpuMs < 0)
-        sample.gpuMs = -1;
+    for (auto* value : {&sample.gpuMs, &sample.gpuShadowMs, &sample.gpuSceneColorMs,
+                        &sample.gpuCompositeMs, &sample.gpuTemporalMs, &sample.gpuPostMs})
+        if (!std::isfinite(*value) || *value < 0)
+            *value = -1;
     samples_.push_back(sample);
     if (samples_.size() > 240)
         samples_.pop_front();
@@ -92,13 +94,21 @@ double FrameHistory::MeanCpuMs() const {
 }
 
 double FrameHistory::Percentile95CpuMs() const {
+    return CpuPercentile(.95);
+}
+
+double FrameHistory::Percentile99CpuMs() const {
+    return CpuPercentile(.99);
+}
+
+double FrameHistory::CpuPercentile(double fraction) const {
     if (samples_.empty())
         return 0;
     std::vector<double> values;
     for (const auto& sample : samples_)
         values.push_back(sample.updateMs + sample.renderMs);
     std::sort(values.begin(), values.end());
-    return values[static_cast<size_t>(std::ceil(values.size() * .95)) - 1];
+    return values[static_cast<size_t>(std::ceil(values.size() * fraction)) - 1];
 }
 
 void FrameHistory::Clear() {

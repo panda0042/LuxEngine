@@ -25,7 +25,8 @@ Engine/Scene/
 - Assets: CPU 파일 읽기·검증·캐시와 GPU 인터페이스를 통한 업로드.
 - Environment: 환경 이미지 전처리. 렌더러 구현에 의존하지 않는다.
 - Renderer: 2D/3D 렌더링과 The Forge 연결. Assets/RHI/Environment/Platform을 사용한다.
-- ECS, Animation, Audio: 각 기능의 공개 API와 구현.
+- ECS는 Core와 RHI의 값 타입을 사용한다. MeshRendererComponent와 Renderer3D가 공유하는 Material3D는 `<LuxEngine/Renderer/RHI/Material3D.hpp>`에서 선언한다. Scene은 Render3DSettings를 위해 Renderer에 직접 의존한다.
+- Animation과 Audio는 각 기능의 공개 API와 구현을 소유한다.
 - Physics: Qt/Scene과 독립된 Jolt 월드·컴포넌트·접촉 API. 2D와 3D 모두 Jolt를 사용한다. [JoltPhysics.md](JoltPhysics.md) 참고.
 - Scene: 씬, 계층, 직렬화, 로딩과 씬 전용 Jolt 어댑터.
 - Scripting: .NET 10 호스팅, 씬 수명과 C# 콜백 연결.
@@ -59,3 +60,13 @@ Engine/Scene/
 기능을 분리할 때는 새 `.cpp`를 소유 모듈의 CMake 소스 목록과 해당 기능을 독립 컴파일하는 테스트 타깃에 함께 등록한다. 구현을 옮긴 일반 함수의 `inline` 선언은 제거해서 링크 심볼이 생성되도록 한다. C#은 같은 줄 중괄호와 함수 사이 빈 줄을 사용하며 `.editorconfig`로 규칙을 관리한다.
 
 모델링의 메시 연산·OBJ 저장은 `Editor/Modeling`의 Qt 비의존 서비스로, 화면 선택·기즈모는 Viewport로 분리했다. UI 작업공간은 LuxUI를 사용한다. 세부 계약은 [Modeling.md](Modeling.md)에 기록했다.
+
+## 씬 순회와 수명
+
+- `Scene::ForEachComponent<T>`는 읽기 전용 풀의 값을 정렬 없이 순회한다. 방문 함수에서는 구조를 변경하지 않는다. 결정적인 ID 순서가 필요하면 `GetComponentEntityIds<T>()`를 사용한다.
+- `BuildChildIndex()`는 호출 시점의 자식 목록 스냅숏이다. `Scene::WorldMatrices`는 같은 순회에서 부모의 행렬을 재사용한다. 계층이나 변환을 수정한 후에는 새로 만든다. 여러 루트를 삭제할 때는 `DestroyEntities()`로 한 번에 제출한다.
+- `Scene::PrepareAnimationAssets()`는 재생 중인 외부 클립과 일반 컨트롤러를 준비한 후 한 번에 적용한다. 실패하면 기존 연결을 유지한다. 루트 모션 컨트롤러는 초기 포즈를 샘플링하는 기존 경로를 유지한다.
+- `FixedStepAccumulator::DroppedSeconds()`는 마지막 초기화 이후 프레임 시간 제한과 따라잡기 제한으로 버린 초를 합산한다. 실행 중인 앱에서는 `GetDroppedUpdateSeconds()`, 미리보기에서는 `DroppedSeconds()`를 사용한다.
+- 저장 실패를 주입하는 테스트는 `<LuxEngine/Testing/SceneSaveFault.hpp>`를 포함하고 `LuxEngine::Testing::InjectSaveFault`, `SaveFault`, `ClearSaveFaults`를 사용한다. 기존 Scene 정적 테스트 호출은 이 이름으로 이전한다.
+- 런타임 플레이어는 glTF 모델의 외부 파일 재확인을 최대 100ms 간격으로 묶는다. 씬 교체, 스트리밍 구성 변경, 텍스처 리비전 변경 시에는 즉시 무효화한다. 에디터는 뷰별로 새 제출 목록을 만든다.
+- `Renderer3D::SelectPointLights(candidates, observer)`는 유효한 후보를 강도·색상·반경·관찰 지점까지의 거리 기준으로 최대 16개 선별한다. 동점이면 입력 순서를 유지한다. 기존 BeginScene에 직접 전달한 목록의 우선순위는 바뀌지 않는다.

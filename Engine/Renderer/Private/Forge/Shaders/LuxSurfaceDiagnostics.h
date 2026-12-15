@@ -94,7 +94,7 @@ float4 GeometryDiagnostic(uint debug, MeshOutput In, float3 shadowNormal, bool p
     if (debug == LUX_DEBUG_TERRAIN_WEIGHTS)
         return float4(palette ? In.color.rgb : float3(0, 0, 0), 1);
     if (debug == LUX_DEBUG_VEGETATION_LOD) {
-        const float blend = abs(gDraw.lod.x);
+        const float blend = abs(InstanceField(float, In.drawIndex, lod.x));
         const bool impostor = (extraMaps & 32u) != 0u;
         const bool plant = gDraw.foliage.x > 0.0f || impostor;
         return float4(plant ? (impostor ? float3(.9f, .22f, blend) : float3(blend, .8f, .2f))

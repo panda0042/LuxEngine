@@ -50,6 +50,14 @@ void Colour() {
           "Alpha texture was rejected");
     Check(levels[1].pixels[0] == 255 && levels[1].pixels[2] == 0 && levels[1].pixels[3] == 128,
           "Transparent texels contaminated the colour mip");
+    pixels = {240, 38, 32, 0, 240, 38, 32, 0};
+    Check(BuildTextureMipChain(2, 1, pixels, TextureColorSpace::Srgb, false, levels, 0,
+                               TextureMipSemantic::OpaqueColor) &&
+              levels.back().pixels == std::vector<uint8>({240, 38, 32, 0}),
+          "Opaque mip must preserve sRGB independently of alpha");
+    Check(!BuildTextureMipChain(2, 1, pixels, TextureColorSpace::Srgb, false, levels, .5f,
+                                TextureMipSemantic::OpaqueColor),
+          "Opaque colour filtering and alpha coverage cannot be combined");
     pixels = {0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255};
     Check(BuildTextureMipChain(3, 1, pixels, TextureColorSpace::Linear, false, levels),
           "Odd texture was rejected");

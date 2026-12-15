@@ -235,5 +235,69 @@ void EnvironmentQuality() {
     std::printf("  Rebased ripple channels differing by more than one code: %zu / %zu, max %d\n",
                 different, distant.rgba.size(), largestError);
     Check(different == 0, "water detail is stable after a large-world rebase");
+
+    camera.SetPosition({0, 26, .01});
+    camera.SetTarget({0, 0, 0});
+    settings.postDebugView = PostDebugView::WorldNormal;
+    settings.windVelocity = {4.2, 1};
+    settings.weatherTime = 8;
+    const auto drawLake = [&] {
+        renderer.DrawMesh(mesh, Mat4::RotateX(-ToRadians(90)) * Mat4::Scale({32, 32, 1}), water);
+    };
+    GpuFrameCapture lake, wrapped, calm, resumed;
+    if (!capture(lake, drawLake))
+        return Check(false, "lake normal diagnostic captures");
+    // A narrow peak common to many scanlines reveals a repeating wave lattice.
+    const auto spectrum = [](const GpuFrameCapture& image, bool vertical) {
+        constexpr unsigned n = 128;
+        std::array<double, n / 2> energy{};
+        for (unsigned line = 0; line < n; line += 4) {
+            for (unsigned k = 1; k < n / 2; ++k) {
+                double real = 0, imag = 0;
+                for (unsigned i = 0; i < n; ++i) {
+                    const auto u = vertical ? line : i, v = vertical ? i : line;
+                    const double slope = image.rgba[(v * image.width + u) * 4 + (vertical ? 2 : 0)];
+                    const double angle = 6.283185307179586 * k * i / n;
+                    real += slope * std::cos(angle);
+                    imag += slope * std::sin(angle);
+                }
+                energy[k] += real * real + imag * imag;
+            }
+        }
+        double sum = 0;
+        for (double value : energy)
+            sum += value;
+        const auto peak = *std::max_element(energy.begin(), energy.end());
+        return std::pair{peak / std::max(1., sum), std::sqrt(2 * sum / (32 * n * n))};
+    };
+    for (bool vertical : {false, true}) {
+        const auto [peak, rms] = spectrum(lake, vertical);
+        std::printf("  Lake %s peak %.4f slope RMS %.4f\n", vertical ? "Z" : "X", peak, rms);
+        Check(rms > 1.0 && peak < .22,
+              "lake slopes retain detail without a dominant grid frequency");
+    }
+    settings.weatherTime += 4096;
+    Check(capture(wrapped, drawLake) && wrapped.rgba == lake.rgba,
+          "lake phase survives clock wrap");
+    water.water->rippleStrength = 0;
+    Check(capture(calm, drawLake) && calm.rgba != lake.rgba,
+          "zero ripple strength restores calm water");
+    water.water->rippleStrength = 1;
+    Check(capture(resumed, drawLake) && resumed.rgba == lake.rgba,
+          "ripple detail recovers exactly");
+    settings.weatherTime = .37;
+    settings.windVelocity = {-2.7601, 4.86};
+    GpuFrameCapture windA, windB;
+    if (!capture(windA, drawLake))
+        return Check(false, "lake wind transition starts");
+    settings.windVelocity.x += .0002;
+    if (!capture(windB, drawLake))
+        return Check(false, "lake wind transition ends");
+    int jump = 0;
+    for (size_t i = 0; i < windA.rgba.size(); ++i)
+        jump = std::max(jump, std::abs(int(windA.rgba[i]) - int(windB.rgba[i])));
+    std::printf("  Max ripple change through crosswind: %d\n", jump);
+    Check(jump <= 2, "a small wind turn cannot reverse a ripple band abruptly");
+
     Check(session.gpu.GetCounters().validationErrors == 0, "environment rendering validates");
 }

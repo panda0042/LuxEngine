@@ -43,7 +43,9 @@ bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8
         std::vector<TextureMipLevel> levels;
         levels.reserve(layout.mipCount - 1);
         constexpr std::array<uint8, 4> blank{};
-        const bool alphaWeighted = colorSpace == TextureColorSpace::Srgb || alphaMaskCutoff > 0;
+        const bool srgb = colorSpace == TextureColorSpace::Srgb;
+        const bool alphaWeighted =
+            (srgb && semantic != TextureMipSemantic::OpaqueColor) || alphaMaskCutoff > 0;
         while (width > 1 || height > 1) {
             const bool sourceIsBase = levels.empty();
             const bool fromMask = levels.empty() && alphaMaskCutoff > 0;
@@ -88,10 +90,12 @@ bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8
                                 else if (roughness) {
                                     value *= value;
                                     value *= value;
-                                } else if (colorSpace == TextureColorSpace::Srgb)
-                                    value = SrgbToLinear[pixel[channel]] * alpha;
-                                else if (alphaWeighted)
-                                    value *= alpha;
+                                } else {
+                                    if (srgb)
+                                        value = SrgbToLinear[pixel[channel]];
+                                    if (alphaWeighted)
+                                        value *= alpha;
+                                }
                                 sum[channel] += value * normalWeight;
                             }
                             sum[3] += alpha * area;
@@ -112,9 +116,10 @@ bool Rhi::BuildTextureMipTail(uint32 width, uint32 height, std::span<const uint8
                                                    : (channel == 2 ? 1.f : .5f);
                         else if (roughness)
                             value = std::sqrt(std::sqrt(std::max(0.f, value)));
-                        else if (alphaWeighted) {
-                            value = alphaWeight > 1e-8f ? sum[channel] / alphaWeight : 0.f;
-                            if (colorSpace == TextureColorSpace::Srgb)
+                        else {
+                            if (alphaWeighted)
+                                value = alphaWeight > 1e-8f ? sum[channel] / alphaWeight : 0.f;
+                            if (srgb)
                                 value = Encode(value);
                         }
                         pixel[channel] = Byte(value);

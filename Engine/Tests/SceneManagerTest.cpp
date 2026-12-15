@@ -1,6 +1,7 @@
 #include <LuxEngine/EntryPoint.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/SceneManager.hpp>
+#include <LuxEngine/Testing/SceneSaveFault.hpp>
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -9,6 +10,12 @@
 #include <iterator>
 #include <stdexcept>
 #include <thread>
+
+struct EphemeralCounter {
+    int value;
+};
+
+template <> inline constexpr bool LuxEngine::RuntimeOnlyComponent<EphemeralCounter> = true;
 
 namespace {
 using namespace LuxEngine;
@@ -499,6 +506,84 @@ void TestStreamingAndUnload(const fs::path& directory) {
           "a completed stale load cannot resurrect a deleted scene root");
 }
 
+void TestSpatialStreaming(const fs::path& directory) {
+    Scene source;
+    AddSprite(source, "spatial", 1);
+    const auto path = directory / "Scenes/spatial-stream.lux";
+    Save(source, path);
+    Scene scene;
+    SceneManager manager;
+    std::string error;
+    const auto root = manager.AddSceneInstance(scene, path, SceneReferenceMode::Nested, error);
+    Check(root && manager.ConfigureStreaming3D(scene, root, {0, 0, 32}, 5, 8, error), error);
+    Scene restored;
+    Check(restored.DeserializeFromString(Snapshot(scene)) &&
+              restored.GetComponent<SceneReferenceComponent>(root).streamCenterZ == 32,
+          "3D streaming center survives scene save and load");
+    const auto loaded = [&] { return restored.GetComponent<SceneReferenceComponent>(root).loaded; };
+    bool changed = false;
+    Check(manager.UpdateStreaming3D(restored, {0, 0, 60}, error, &changed) && changed && !loaded(),
+          "Z-only travel unloads a 3D region");
+    Check(manager.UpdateStreaming(restored, {0, 0}, error, &changed) && !changed && !loaded(),
+          "A legacy XY observer does not activate a spatial region");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!loaded() && std::chrono::steady_clock::now() < deadline) {
+        Check(manager.UpdateStreaming3D(restored, {0, 0, 39}, error, &changed, {0, 0, -4}), error);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    Check(loaded(), "Movement prediction loads the approaching region inside its outer radius");
+    Check(manager.UpdateStreaming3D(restored, {0, 0, 37}, error, &changed, {0, 0, 200}) &&
+              !changed && loaded(),
+          "Prediction cannot evict a region that is still in range");
+}
+
+void TestStreamingWorkBudget(const fs::path& directory) {
+    Scene source;
+    const auto sourceId = AddSprite(source, "streamed", 1);
+    const auto path = directory / "Scenes/stream-budget.lux";
+    Save(source, path);
+    SceneManager manager;
+    Scene target;
+    std::string error;
+    std::vector<uint32> roots;
+    const auto persistent = target.CreateEntity("Persistent").GetId();
+    for (int i = 0; i < 6; ++i) {
+        const auto root = manager.AddSceneInstance(target, path, SceneReferenceMode::Nested, error);
+        Check(root && manager.ConfigureStreaming(target, root, {0, 0}, 4, 8, error), error);
+        roots.push_back(root);
+    }
+    auto loaded = [&] {
+        return std::ranges::count_if(roots, [&](uint32 root) {
+            return target.GetComponent<SceneReferenceComponent>(root).loaded;
+        });
+    };
+    bool changed = false;
+    Check(manager.UpdateStreaming(target, {20, 0}, error, &changed) && changed && loaded() == 2 &&
+              manager.GetStreamingStats().unloadedRegions == 4,
+          "a streaming update applies no more than four small regions");
+    Check(manager.UpdateStreaming(target, {20, 0}, error, &changed) && changed && loaded() == 0 &&
+              manager.GetStreamingStats().unloadedRegions == 2,
+          "remaining unload regions apply on a later update");
+    source.GetComponent<TagComponent>(sourceId).tag = "updated while regions were unloaded";
+    Save(source, path);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (loaded() != 6 && std::chrono::steady_clock::now() < deadline) {
+        Check(manager.UpdateStreaming(target, {0, 0}, error, &changed) &&
+                  manager.GetStreamingStats().loadedRegions <= 4,
+              error);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    Check(loaded() == 6 && target.IsAlive(persistent),
+          "deferred loads eventually restore every region");
+    for (const auto root : roots)
+        Check(target.GetComponent<TagComponent>(Mapped(target, root, sourceId)).tag ==
+                  "updated while regions were unloaded",
+              "streaming reloads changed source data instead of restoring a stale snapshot");
+    Check(manager.UpdateStreaming(target, {0, 0}, error, &changed) && !changed &&
+              manager.GetStreamingStats().applyTimeMs == 0,
+          "no-op streaming updates reset the last apply statistics");
+}
+
 void TestNestedStreaming(const fs::path& directory) {
     SceneManager manager;
     std::string error;
@@ -921,6 +1006,32 @@ void TestImportedSuspendedRegion(const fs::path& directory) {
     Check(progressedWithPathError, "invalid paths cannot block a healthy region in the same tick");
 }
 
+void TestCompositionKeepsRuntimeComponents(const fs::path& folder) {
+    Scene local, remote;
+    const auto id = local.CreateEntity("local").GetId();
+    local.AddComponent<EphemeralCounter>(id, 42);
+    const auto file = folder / "ephemeral.lux";
+    remote.CreateEntity("remote");
+    Save(remote, file);
+    SceneManager manager;
+    std::string error;
+    const auto root = manager.AddSceneInstance(local, file, SceneReferenceMode::Nested, error);
+    Check(root && local.HasComponent<EphemeralCounter>(id) &&
+              local.GetComponent<EphemeralCounter>(id).value == 42,
+          "adding an instance must retain runtime data on surviving entities");
+    Check(manager.RefreshInstance(local, root, error) &&
+              local.GetComponent<EphemeralCounter>(id).value == 42,
+          "refresh must retain runtime data on surviving entities");
+
+    struct MissingCodec {};
+
+    local.AddComponent<MissingCodec>(id);
+    Check(!SceneManager::Save(local, folder / "blocked.lux", {}, error) &&
+              error.find("MissingCodec") != std::string::npos &&
+              error.find("#" + std::to_string(id)) != std::string::npos,
+          "save failure identifies the component and entity through SceneManager");
+}
+
 void TestLiveRuntimeState(const fs::path& directory) {
     Scene target;
     auto ground = target.CreateEntity("ground");
@@ -1020,9 +1131,9 @@ void TestCyclesAndFailurePreservation(const fs::path& directory) {
     source.GetComponent<TagComponent>(1).tag = "unsaved changes";
     const auto fileBefore = ReadFile(sourceFile), originBefore = source.GetSourcePath();
     const auto stateBefore = Snapshot(source);
-    Scene::InjectSaveFault(Scene::SaveFault::TempWriteFailure);
+    LuxEngine::Testing::InjectSaveFault(LuxEngine::Testing::SaveFault::TempWriteFailure);
     const bool saved = SceneManager::Save(source, sourceFile, sourceFile, error);
-    Scene::ClearSaveFaults();
+    LuxEngine::Testing::ClearSaveFaults();
     Check(!saved && ReadFile(sourceFile) == fileBefore && source.GetSourcePath() == originBefore &&
               Snapshot(source) == stateBefore,
           "failed composed saves preserve live state, path context and original file bytes");
@@ -1130,6 +1241,8 @@ int RunSceneManagerTests(int, char**) {
         {
             Files files;
             TestStreamingAndUnload(files.root);
+            TestStreamingWorkBudget(files.root);
+            TestSpatialStreaming(files.root);
         }
         {
             Files files;
@@ -1142,6 +1255,7 @@ int RunSceneManagerTests(int, char**) {
         }
         {
             Files files;
+            TestCompositionKeepsRuntimeComponents(files.root);
             TestLiveRuntimeState(files.root);
         }
         {

@@ -212,6 +212,20 @@ void Hierarchy() {
     const auto original = scene.GetWorldMatrix(child.GetId());
     Check(scene.SetParent(child.GetId(), parent.GetId()), "reparent keeps world position");
     CheckMatrix(original, scene.GetWorldMatrix(child.GetId()), "keep-world preserves full TRS");
+    Scene::WorldMatrices matrices(scene);
+    CheckMatrix(original, matrices.World(child.GetId()), "batched world matrix keeps full TRS");
+    Check(scene.BuildChildIndex().at(parent.GetId()) == scene.GetChildren(parent.GetId()),
+          "batched hierarchy matches single parent query");
+    {
+        Scene batch;
+        auto first = batch.CreateEntity(), second = batch.CreateEntity(),
+             survivor = batch.CreateEntity();
+        Check(batch.SetParent(second.GetId(), first.GetId(), false), "batch parent");
+        batch.DestroyEntities({first.GetId(), second.GetId(), first.GetId(), 0, 8888});
+        size_t remaining = 0;
+        batch.ForEachComponent<TransformComponent>([&](uint32, const auto&) { ++remaining; });
+        Check(remaining == 1 && survivor.IsValid(), "duplicate roots and unknown IDs are harmless");
+    }
     Check(scene.GetParent(child.GetId()) == parent.GetId() &&
               scene.GetChildren(parent.GetId()) == std::vector<uint32>{child.GetId()},
           "parent-child APIs agree");

@@ -3,6 +3,7 @@
 #include <LuxEditor/Scene/EditorDocument.hpp>
 #include <LuxEngine/EntryPoint.hpp>
 #include <LuxEngine/Scene/SceneManager.hpp>
+#include <LuxEngine/Testing/SceneSaveFault.hpp>
 #include <LuxUI/Widgets.hpp>
 #include <chrono>
 #include <filesystem>
@@ -31,7 +32,7 @@ struct Files {
     }
 
     ~Files() {
-        Scene::ClearSaveFaults();
+        LuxEngine::Testing::ClearSaveFaults();
         std::error_code error;
         fs::remove_all(root, error);
     }
@@ -140,6 +141,15 @@ void TestTabsAndHistory() {
     const auto savedSecond = Bytes(PathFromUtf8(secondPath));
     document.CreateEntity("Second local edit");
     const auto secondSnapshot = Snapshot(document.GetScene(second));
+    std::string preflightError;
+    Check(document.CanSave(first, preflightError) && document.CanSave(second, preflightError),
+          "save preflight accepts unchanged disk state");
+    std::ofstream(PathFromUtf8(firstPath), std::ios::binary | std::ios::trunc) << "external change";
+    Check(!document.CanSave(first, preflightError) && !preflightError.empty() &&
+              Bytes(PathFromUtf8(secondPath)) == savedSecond && document.IsDirty(second),
+          "preflight detects conflicts without writing other tabs");
+    std::ofstream(PathFromUtf8(firstPath), std::ios::binary | std::ios::trunc) << savedFirst;
+    Check(document.CanSave(first, preflightError), "save preflight retries after repair");
     Check(!document.SaveAs(firstPath) && document.IsDirty() && document.GetPath() == secondPath &&
               Bytes(PathFromUtf8(firstPath)) == savedFirst,
           "Save As cannot overwrite a scene open in another tab");
@@ -149,10 +159,10 @@ void TestTabsAndHistory() {
     Check(!document.OpenTab(PathUtf8(files.root / "missing.lux")) &&
               document.GetActiveTabId() == second && document.ListTabs().size() == count,
           "failed tab open leaves the workspace intact");
-    Scene::InjectSaveFault(Scene::SaveFault::DiskFull);
+    LuxEngine::Testing::InjectSaveFault(LuxEngine::Testing::SaveFault::DiskFull);
     Check(!document.Save() && document.IsDirty() && Bytes(PathFromUtf8(secondPath)) == savedSecond,
           "failed tab save preserves bytes and dirty state");
-    Scene::ClearSaveFaults();
+    LuxEngine::Testing::ClearSaveFaults();
     Check(!document.CloseTab(second) && document.GetActiveTabId() == second,
           "dirty tabs require explicit discard authorization");
     Check(document.CloseTab(second, true) && document.GetActiveTabId() == first,
@@ -544,10 +554,11 @@ void TestAutosavePreservation() {
     const auto target = project->GetAutosaveFile(source);
     const auto previous = Bytes(target);
     entity.GetComponent<TagComponent>().tag = "Unsaved replacement";
-    for (const auto fault : {Scene::SaveFault::DiskFull, Scene::SaveFault::ReplaceAccessDenied}) {
-        Scene::InjectSaveFault(fault);
+    for (const auto fault : {LuxEngine::Testing::SaveFault::DiskFull,
+                             LuxEngine::Testing::SaveFault::ReplaceAccessDenied}) {
+        LuxEngine::Testing::InjectSaveFault(fault);
         const bool saved = project->SaveAutosave(source, scene, error);
-        Scene::ClearSaveFaults();
+        LuxEngine::Testing::ClearSaveFaults();
         Check(!saved && Bytes(target) == previous,
               "failed autosave replacement retains the last recovery copy");
     }
@@ -561,9 +572,9 @@ void TestAutosavePreservation() {
               scene.GetSourcePath() == PathUtf8(source),
           "missing references do not prevent autosaving authored repair work");
     const auto missingRecovery = Bytes(target);
-    Scene::InjectSaveFault(Scene::SaveFault::ReplaceAccessDenied);
+    LuxEngine::Testing::InjectSaveFault(LuxEngine::Testing::SaveFault::ReplaceAccessDenied);
     const bool rejectedReplacement = project->SaveAutosave(source, scene, error);
-    Scene::ClearSaveFaults();
+    LuxEngine::Testing::ClearSaveFaults();
     Check(!rejectedReplacement && Bytes(target) == missingRecovery,
           "failed authored autosave retains the previous recovery file");
     EditorDocument recovered;

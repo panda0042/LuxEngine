@@ -13,7 +13,7 @@ double TropicalBed(double x, double z);
 class TropicalShore {
 public:
     void Upload(LuxEngine::GpuDevice& device, bool photographic = false);
-    void Draw(LuxEngine::Renderer3D::Context& renderer);
+    void Draw(LuxEngine::Renderer3D::Context& renderer, bool continuousSand);
     void Release();
 
 private:

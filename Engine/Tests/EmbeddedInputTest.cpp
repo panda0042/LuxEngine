@@ -2,6 +2,8 @@
 #include <LuxEngine/EntryPoint.hpp>
 #include <LuxEngine/Platform/Input.hpp>
 #include <SDL3/SDL.h>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <thread>
 
@@ -30,10 +32,24 @@ int Run(int, char**) {
         !Input::WasActionPressed("game-click") || Input::GetMouseX() != 125.5f ||
         Input::GetMouseY() != 42.25f)
         return 8;
+    Input::SetExternalMousePosition(128.5f, 40.25f);
+    Input::SetExternalMousePosition(129.5f, 41.25f);
+    if (Input::ConsumeMouseDelta() != std::pair{4.f, -1.f} ||
+        Input::ConsumeMouseDelta() != std::pair{0.f, 0.f})
+        return 10;
+    Input::SetExternalMousePosition(std::numeric_limits<float>::max(), 0);
+    Input::SetExternalMousePosition(-std::numeric_limits<float>::max(), 0);
+    if (!std::isfinite(Input::ConsumeMouseDelta().first))
+        return 13;
     Input::AdvanceFrame();
     Input::ClearExternalMouse();
     if (Input::IsActionDown("game-click") || !Input::WasActionReleased("game-click"))
         return 9;
+    if (!Input::ClearAction("editor-play") || !Input::BindAction("new", LuxKey::A))
+        return 11;
+    Input::SetExternalKey(LuxKey::A, true);
+    if (!Input::WasActionPressed("new") || Input::IsActionDown("editor-play"))
+        return 12;
     const auto before = Log::ReadAfter(0);
     const auto cursor = before.empty() ? 0 : before.back().sequence;
     std::thread writer([] { Log::Warn("백그라운드 로그 수집 검사입니다."); });

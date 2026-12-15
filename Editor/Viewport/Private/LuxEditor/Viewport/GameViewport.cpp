@@ -58,6 +58,14 @@ GameViewport::GameViewport(LuxUI::Widget* parent)
     setMouseTracking(true);
     setMinimumSize(240, 160);
     setAutoFillBackground(false);
+    materialRefreshTimer_.setSingleShot(true);
+    materialRefreshTimer_.setInterval(16);
+    connect(&materialRefreshTimer_, &LuxUI::Timer::timeout, this, [this] {
+        const auto* scene = GetScene();
+        if (isVisible() && (renderer_->HasPendingMaterialTextures() ||
+                            (scene && !paused_ && !scene->GetSettings().renderLayer.empty())))
+            update();
+    });
 }
 
 GameViewport::~GameViewport() {
@@ -71,6 +79,7 @@ void GameViewport::SetScene(LuxEngine::Scene* scene) {
         update();
         return;
     }
+    materialRefreshTimer_.stop();
     ClearInput();
     sceneProvider_ = {};
     scene_ = scene;
@@ -83,6 +92,7 @@ void GameViewport::SetScene(LuxEngine::Scene* scene) {
 }
 
 void GameViewport::SetSceneProvider(std::function<LuxEngine::Scene*()> provider) {
+    materialRefreshTimer_.stop();
     ClearInput();
     scene_ = nullptr;
     sceneLifetime_.reset();
@@ -137,6 +147,8 @@ std::shared_ptr<EngineSceneRenderer> GameViewport::GetRenderer() const {
 }
 
 bool GameViewport::event(LuxUI::Event* event) {
+    if (event->type() == LuxUI::Event::Hide)
+        materialRefreshTimer_.stop();
     if (event->type() == LuxUI::Event::FocusOut || event->type() == LuxUI::Event::Hide ||
         event->type() == LuxUI::Event::WindowDeactivate)
         ClearInput();
@@ -180,6 +192,14 @@ void GameViewport::paintEvent(LuxUI::PaintEvent*) {
     // A host can replace its document while initializing a native GPU surface.
     if (lifetime.expired() || GetScene() != scene)
         scene = nullptr;
+    if (scene && rendered &&
+        (renderer_->HasPendingMaterialTextures() ||
+         (!paused_ && !scene->GetSettings().renderLayer.empty()))) {
+        if (!materialRefreshTimer_.isActive())
+            materialRefreshTimer_.start();
+    } else {
+        materialRefreshTimer_.stop();
+    }
     LuxUI::Painter painter(this);
     if (!painter.isActive())
         return;

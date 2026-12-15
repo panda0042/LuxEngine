@@ -16,6 +16,8 @@ struct Render3DSettings;
 
 namespace Rhi {
 
+bool OutsideClipVolume(const Mat4& clip, const Vec3& minimum, const Vec3& maximum);
+
 // One mesh submitted to the 3D scene renderer. Handles come from the owning backend;
 // a zero texture selects the backend's white texture.
 struct SceneDrawDesc {
@@ -50,6 +52,8 @@ struct SceneDrawDesc {
     std::array<uint64, 5> surfaceMaps{};
     float lodTransition = 0;
     float triplanarScale = 0;
+    bool deferVisibility = false;
+    Vec3 minimum{}, maximum{};
 };
 
 // HDR scene path (PBR, shadows, image-based lighting) owned by a backend.

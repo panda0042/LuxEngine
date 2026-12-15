@@ -1,0 +1,58 @@
+name: LuxEngine GPU regression
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 18 * * 0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: luxengine-windows-gpu
+  cancel-in-progress: false
+
+jobs:
+  d3d12:
+    if: github.ref == 'refs/heads/main' && vars.LUX_GPU_CI == 'enabled'
+    runs-on: [self-hosted, Windows, X64, lux-gpu]
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ConfettiFX/The-Forge
+          ref: cd5046893faba2dc7869243873bf01f02a6f0df9
+          path: Engine/ThirdParty/TheForge
+          sparse-checkout: Common_3
+          persist-credentials: false
+      - name: Configure and build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -S . -B build/gpu -A x64 -DLUX_BUILD_EDITOR=ON -DLUX_BUILD_TESTS=ON -DLUX_BUILD_SAMPLES=OFF "-DLUX_FORGE_ROOT=$PWD/Engine/ThirdParty/TheForge"
+          cmake --build build/gpu --config Release --parallel 4
+      - name: Test physical GPU and reject skipped cases
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Out-File build/gpu/adapters.txt
+          $cases = python tools/ci/CheckDelivery.py --gpu-regex
+          ctest --test-dir build/gpu -C Release --no-tests=error -R $cases --parallel 1 --output-on-failure --output-junit gpu.xml
+          python tools/ci/CheckDelivery.py --gpu-report build/gpu/gpu.xml
+      - name: Save diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-d3d12-results
+          path: |
+            build/gpu/adapters.txt
+            build/gpu/gpu.xml
+            build/gpu/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+          retention-days: 7

@@ -1,5 +1,6 @@
 #include "LuxSceneResources.h"
 #include "LuxVegetationWind.h"
+#include "LuxTerrainLod.h"
 
 STRUCT(VSInput)
 {
@@ -15,17 +16,25 @@ STRUCT(ShadowOutput)
     DATA(float4, position, SV_Position);
     DATA(float4, color, COLOR);
     DATA(float2, uv, TEXCOORD0);
+    DATA(FLAT(uint), drawIndex, TEXCOORD6);
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
-ShadowOutput VS_MAIN(VSInput In)
+ShadowOutput VS_MAIN(VSInput In, SV_InstanceID(uint) instanceId)
 {
     INIT_MAIN;
     ShadowOutput Out;
-    float4 world = mul(gDraw.model, float4(In.position, 1.0f));
+    const uint drawIndex = SceneDrawIndex(instanceId, gDraw.visibility.y);
+    Out.drawIndex = drawIndex;
+    const float4x4 model = InstanceField(float4x4, drawIndex, model);
+    float4 world = mul(model, float4(In.position, 1.0f));
+    if (In.vertexData.x < 0.0f) {
+        const float dy = TerrainHeightOffset(In.vertexData, world.xz - gScene.camera.xz);
+        world += mul(model, float4(0, dy, 0, 0));
+    }
     world.xyz += WindOffset(world.xyz, In.vertexData.x, gScene.wind.z);
     Out.position = mul(gScene.shadowMatrix, world);
-    Out.color = In.color * gDraw.albedo;
+    Out.color = In.color * InstanceField(float4, drawIndex, albedo);
     Out.uv = In.uv;
     RETURN(Out);
 }

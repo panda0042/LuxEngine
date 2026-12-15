@@ -305,6 +305,65 @@ void LargeSceneView(EngineSceneRenderer& renderer) {
     }
 }
 
+void PausedMaterialRefresh() {
+    LuxUI::TemporaryDir assets;
+    Check(assets.isValid(), "the paused material asset directory exists");
+    const auto path = assets.filePath(LUX_UI_TEXT("paused-material.png"));
+    constexpr int dimension = 1024;
+    constexpr uint64 materialBytes = uint64{dimension} * dimension * 4;
+    LuxUI::Image texture(dimension, dimension, LuxUI::Image::Format_RGBA8888);
+    texture.fill(LuxUI::Color(255, 0, 0));
+    Check(texture.save(path, "PNG"), "the paused Game View texture saves");
+
+    Scene scene;
+    auto settings = scene.GetSettings();
+    settings.render3D.imageBasedLighting = false;
+    settings.render3D.shadows = false;
+    Check(scene.SetSettings(settings), "paused Game View render settings are invalid");
+    auto camera = scene.CreateEntity("Fixed Camera");
+    camera.AddComponent<CameraComponent>().isPerspective = true;
+    camera.GetComponent<TransformComponent>().position.z = 6;
+    auto cube = scene.CreateEntity("Textured cube");
+    auto& material = cube.AddComponent<MeshRendererComponent>().material;
+    material.baseColorTexture = path.toUtf8().toStdString();
+    material.textureSampling.mipmaps = true;
+
+    GameViewport view;
+    view.resize(320, 160);
+    view.SetScene(&scene);
+    view.SetPaused(true);
+    const auto renderer = view.GetRenderer();
+    LuxUI::EventLoop loop;
+    unsigned paints = 0;
+    bool uploadedOnFirstPaint = false, uploadedOnLaterPaint = false;
+    renderer->SetPostSceneHookForTesting([&] {
+        const bool uploaded =
+            renderer->GetGpuDevice()->GetFrameStats().uploadBytes >= materialBytes;
+        if (++paints == 1)
+            uploadedOnFirstPaint = uploaded;
+        else if (uploaded) {
+            uploadedOnLaterPaint = true;
+            loop.quit();
+        }
+    });
+    view.show();
+    if (!uploadedOnLaterPaint) {
+        LuxUI::Timer::singleShot(5000, &loop, &LuxUI::EventLoop::quit);
+        loop.exec();
+    }
+    renderer->SetPostSceneHookForTesting({});
+
+    Check(paints > 1 && !uploadedOnFirstPaint && uploadedOnLaterPaint && view.IsPaused() &&
+              renderer->IsReady() && renderer->LastError().isEmpty() &&
+              !renderer->HasPendingMaterialTextures(),
+          "paused Game View did not automatically repaint after texture preparation");
+    const auto rendered = view.grab().toImage();
+    Check(!rendered.isNull() && Red(rendered, rendered.width() / 2, rendered.height() / 2),
+          "paused Game View did not sample the prepared texture");
+    Check(renderer->GetGpuDevice()->GetCounters().validationErrors == 0,
+          "paused Game View material upload reported GPU validation errors");
+}
+
 void StoppedAndPlaying(LuxUI::Application& app) {
     LuxUI::TemporaryDir settings;
     Check(settings.isValid(), "Game View GPU settings directory is unavailable");
@@ -411,13 +470,25 @@ int main(int argc, char** argv) {
         }
         Scene layeredScene;
         SetUpOverlappingTilesAndSprite(layeredScene);
+        renderer.QueueProfileWork(1.0, .25);
+        renderer.QueueProfileWork(2.0, .5);
         CheckSpriteAboveTilemap(Render(renderer, layeredScene));
+        Render(renderer, layeredScene);
+        const auto profile = renderer.TakeFrameSamples();
+        Check(profile.size() == 2 && profile[0].updateMs == 3.0 && profile[0].streamingMs == .75 &&
+                  profile[1].updateMs == 0 && profile[1].frameIndex == profile[0].frameIndex + 1,
+              "Each viewport frame records precisely the CPU work accumulated before it");
+        if (renderer.GetGpuDevice()->GetInfo().gpuTimestamps)
+            for (const auto& frame : profile)
+                Check(frame.frameIndex == frame.gpuTimingFrame && frame.gpuMs >= 0,
+                      "Viewport readback and GPU timings must refer to the same frame");
         Primary2D(renderer);
         Primary3D(renderer);
         MigratedScenePbr(renderer);
         DepthFallback(renderer);
         DistinctScenePoses(renderer);
         LargeSceneView(renderer);
+        PausedMaterialRefresh();
         StoppedAndPlaying(app);
         const auto* gpu = renderer.GetGpuDevice();
         Check(gpu && gpu->IsReady() && gpu->GetCounters().framesSubmitted >= 6,

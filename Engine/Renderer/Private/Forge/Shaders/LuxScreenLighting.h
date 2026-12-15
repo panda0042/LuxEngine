@@ -24,6 +24,8 @@ float GroundTruthVisibility(float3 world, float3 normal, float2 pixel, out(float
 
     float visibility = 0.0f;
     float3 occludedAxis = float3(0, 0, 0);
+    const float inverseDepth = 1.0f / depth;
+    const float radiusSquared = radius * radius;
     const float pi = 3.14159265f;
     // Fixed screen-space rotations distribute the slices without temporal shimmer.
     const float rotation =
@@ -37,12 +39,19 @@ float GroundTruthVisibility(float3 world, float3 normal, float2 pixel, out(float
         const float lengthN = length(projected);
         if (lengthN < 1e-5f)
             continue;
-        const float inclination = atan2(projected.y, projected.x);
         const float cosN = projected.x / lengthN, sinN = projected.y / lengthN;
         for (int side = -1; side <= 1; side += 2) {
-            const float openAngle = clamp(inclination + float(side) * pi * 0.5f, -pi, pi);
-            const float openCos = cos(openAngle);
+            const float direction = float(side);
+            float openCos = -direction * sinN;
+            if (cosN < 0.0f) {
+                if (direction * sinN > 0.0f)
+                    openCos = -1.0f;
+                else if (sinN == 0.0f)
+                    openCos =
+                        cos(clamp(atan2(projected.y, projected.x) + direction * pi * .5f, -pi, pi));
+            }
             float horizonCos = openCos;
+            int2 previousTap = int2(-1, -1);
             for (int step = 1; step <= 5; ++step) {
                 const float t = float(step) / 5.0f;
                 const int2 tap =
@@ -50,25 +59,33 @@ float GroundTruthVisibility(float3 world, float3 normal, float2 pixel, out(float
                 if (tap.x < 0 || tap.y < 0 || tap.x >= int(gScene.frameSize.x) ||
                     tap.y >= int(gScene.frameSize.y))
                     continue;
+                if (tap.x == previousTap.x && tap.y == previousTap.y)
+                    continue;
+                previousTap = tap;
                 const float z = LoadTex2D(gScreenDepth, NO_SAMPLER, tap, 0).r;
                 if (z >= 1.0f)
                     continue;
                 const float sampleDepth = ScreenEyeDepth(z);
                 const float2 deltaPixels = float2(tap) + 0.5f - pixel;
-                const float3 delta = offset * (sampleDepth / depth - 1.0f) +
+                const float3 delta = offset * (sampleDepth * inverseDepth - 1.0f) +
                                      sampleDepth * (xStep * deltaPixels.x + yStep * deltaPixels.y);
-                const float distance = length(delta);
-                if (distance < 0.005f || distance >= radius)
+                const float distanceSquared = dot(delta, delta);
+                if (distanceSquared < 0.000025f || distanceSquared >= radiusSquared)
                     continue;
-                const float sampleCos = dot(delta, view) / distance;
+                const float inverseDistance = rsqrt(distanceSquared);
+                const float distance = distanceSquared * inverseDistance;
+                const float sampleCos = dot(delta, view) * inverseDistance;
                 horizonCos =
                     max(horizonCos, lerp(openCos, sampleCos,
                                          1.0f - smoothstep(radius * 0.4f, radius, distance)));
             }
             occludedAxis += tangent * float(side) * max(0.0f, horizonCos - openCos) * lengthN;
-            const float angle = float(side) * acos(clamp(horizonCos, -1.0f, 1.0f));
-            visibility +=
-                lengthN * 0.25f * (cosN - cos(2.0f * angle - inclination) + 2.0f * angle * sinN);
+            const float limit = clamp(horizonCos, -1.0f, 1.0f);
+            const float angle = direction * acos(limit);
+            const float limitSine = direction * sqrt(max(0.0f, 1.0f - limit * limit));
+            const float arc =
+                (2.0f * limit * limit - 1.0f) * cosN + 2.0f * limit * limitSine * sinN;
+            visibility += lengthN * 0.25f * (cosN - arc + 2.0f * angle * sinN);
         }
     }
     bent = normalize(normal - occludedAxis * 0.25f);
@@ -88,10 +105,12 @@ float ScreenContactShadow(float3 world, float3 normal) {
     if (resolvable <= 0.0f)
         return 1.0f;
     const float3 origin = world + normal * max(0.007f, range * 0.012f);
+    const float3 sweep = light * range;
+    const float4 clipOrigin = mul(gDraw.viewProjection, float4(origin, 1.0f));
+    const float4 clipSweep = mul(gDraw.viewProjection, float4(sweep, 0.0f));
     for (int step = 1; step <= 12; ++step) {
         const float t = float(step) / 12.0f;
-        const float3 probe = origin + light * range * t;
-        const float4 clip = mul(gDraw.viewProjection, float4(probe, 1.0f));
+        const float4 clip = clipOrigin + clipSweep * t;
         if (clip.w <= 0.0f)
             break;
         const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
@@ -99,13 +118,15 @@ float ScreenContactShadow(float3 world, float3 normal) {
             break;
         const int2 pixel = int2(uv * gScene.frameSize.xy);
         const float z = LoadTex2D(gScreenDepth, NO_SAMPLER, pixel, 0).r;
+        if (z >= 1.0f)
+            continue;
         const float sampleDepth = ScreenEyeDepth(z);
         const float delta = clip.w - sampleDepth;
-        if (z < 1.0f && delta > max(0.006f, clip.w * 0.00012f) &&
-            delta < range * 0.16f + clip.w * 0.001f) {
+        if (delta > max(0.006f, clip.w * 0.00012f) && delta < range * 0.16f + clip.w * 0.001f) {
             // A neighboring texel on the receiver itself is often closer to the eye,
             // especially along a grazing slope. Reject it against the receiver plane.
             const float2 sampleOffset = (float2(pixel) + 0.5f) * gScene.frameSize.zw - uv;
+            const float3 probe = origin + sweep * t;
             const float3 samplePoint =
                 gLights.camera.xyz + (probe - gLights.camera.xyz) * (sampleDepth / clip.w) +
                 2.0f * sampleDepth *

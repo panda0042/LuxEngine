@@ -35,6 +35,10 @@ public:
     float HalfWidth() const;
 
 protected:
+    bool IsPaused() const noexcept {
+        return paused_;
+    }
+
     virtual void Reset() = 0;
     virtual void Step(float dt) = 0;
     virtual void Draw(float elapsed) = 0;

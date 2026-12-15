@@ -7,6 +7,11 @@ namespace LuxEngine {
 [AttributeUsage(AttributeTargets.Field)]
 public sealed class SerializeFieldAttribute : Attribute {}
 
+[AttributeUsage(AttributeTargets.Field, AllowMultiple = true)]
+public sealed class FormerlySerializedAsAttribute(string name) : Attribute {
+    public string Name { get; } = name;
+}
+
 internal static class ScriptFieldReflection {
     private static int Kind(Type type) {
         if (type == typeof(bool))
@@ -75,10 +80,23 @@ internal static class ScriptFieldReflection {
         };
     }
 
+    private static Dictionary<string, string> Aliases(SortedDictionary<string, FieldInfo> fields) {
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, field) in fields) {
+            foreach (var alias in field.GetCustomAttributes<FormerlySerializedAsAttribute>()) {
+                if (string.IsNullOrWhiteSpace(alias.Name) || fields.ContainsKey(alias.Name) ||
+                    !aliases.TryAdd(alias.Name, name))
+                    throw new InvalidOperationException($"Ambiguous former field {alias.Name}.");
+            }
+        }
+        return aliases;
+    }
+
     internal sealed class Binding {
         private readonly EntityScript script;
         private readonly ulong world;
         private readonly SortedDictionary<string, FieldInfo> fields;
+        private readonly Dictionary<string, string> aliases;
         private readonly Dictionary<string, object?> defaults = new(StringComparer.Ordinal);
         private Dictionary<string, string> values = new(StringComparer.Ordinal);
 
@@ -86,6 +104,7 @@ internal static class ScriptFieldReflection {
             this.script = script;
             this.world = world;
             fields = Fields(script.GetType());
+            aliases = Aliases(fields);
             foreach (var (name, field) in fields)
                 defaults.Add(name, field.GetValue(script));
         }
@@ -97,17 +116,19 @@ internal static class ScriptFieldReflection {
             var next = new Dictionary<string, string>(StringComparer.Ordinal);
             var updates = new List<(FieldInfo Field, object? Value)>();
             foreach (JsonProperty entry in document.RootElement.EnumerateObject()) {
+                string name = aliases.GetValueOrDefault(entry.Name, entry.Name);
                 string encoded = entry.Value.GetRawText();
-                next.Add(entry.Name, encoded);
-                if (values.TryGetValue(entry.Name, out string? previous) && previous == encoded)
+                if (!next.TryAdd(name, encoded))
+                    throw new InvalidOperationException($"Duplicate serialized field {name}.");
+                if (values.TryGetValue(name, out string? previous) && previous == encoded)
                     continue;
-                if (!fields.TryGetValue(entry.Name, out FieldInfo? field))
+                if (!fields.TryGetValue(name, out FieldInfo? field))
                     throw new InvalidOperationException(
-                        $"Unknown serialized script field {entry.Name}.");
+                        $"Unknown serialized script field {name}.");
                 int kind = Kind(field.FieldType);
                 if (entry.Value.GetProperty("type").GetInt32() != kind)
                     throw new InvalidOperationException(
-                        $"Serialized script field type changed: {entry.Name}.");
+                        $"Serialized script field type changed: {name}.");
                 JsonElement value = entry.Value.GetProperty("value");
                 object? decoded = field.FieldType == typeof(Vector3d)
                     ? new Vector3d(value[0].GetDouble(), value[1].GetDouble(), value[2].GetDouble())
@@ -126,7 +147,8 @@ internal static class ScriptFieldReflection {
     internal static string Describe(Type type) {
         EntityScript instance = (EntityScript)Activator.CreateInstance(type)!;
         var json = new JsonObject();
-        foreach (var (name, field) in Fields(type)) {
+        var fields = Fields(type);
+        foreach (var (name, field) in fields) {
             object? value = field.GetValue(instance);
             JsonNode? node =
                 value switch { Vector2 vector => new JsonArray(vector.X, vector.Y),
@@ -140,7 +162,9 @@ internal static class ScriptFieldReflection {
                                _ => JsonSerializer.SerializeToNode(value, field.FieldType) };
             json[name] = new JsonObject { ["type"] = Kind(field.FieldType), ["value"] = node };
         }
-        return json.ToJsonString();
+        return new JsonObject {
+            ["fields"] = json, ["aliases"] = JsonSerializer.SerializeToNode(Aliases(fields))
+        }.ToJsonString();
     }
 }
 }

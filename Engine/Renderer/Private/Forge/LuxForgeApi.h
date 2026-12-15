@@ -11,7 +11,8 @@
 extern "C" {
 #endif
 
-#define LUX_FORGE_API_VERSION 33u
+#define LUX_FORGE_API_VERSION 40u
+#define LUX_FORGE_GPU_INSTANCING 512u
 #define LUX_FORGE_SAMPLING_WATER_SPECULAR_AA 128u
 #define LUX_FORGE_SAMPLING_SPECULAR_AA 256u
 #define LUX_FORGE_SAMPLING_UNLIT 8u
@@ -112,10 +113,16 @@ typedef struct LuxForgeStats {
     uint64_t gpuTimingFrame;
     double gpuTimeMs;
     double gpuShadowTimeMs;
+    double gpuSceneColorTimeMs, gpuCompositeTimeMs, gpuTemporalTimeMs, gpuPostTimeMs;
     uint64_t uploadBytes;
     double cpuWaitMs;
     double uploadWaitMs;
     double uploadCpuMs;
+    uint32_t rayTriangleBufferAllocations, rayTriangleRangeReuses, rayTriangleBudgetMisses;
+    uint32_t rayDiffuseResolvePasses, rayDiffuseHistoryPasses, rayDepthReusePasses;
+    uint32_t instancedDrawCalls, instancedObjects;
+    uint32_t indirectDrawCalls, cullingCandidates;
+    uint32_t completedCullingCandidates, completedVisibleInstances;
 } LuxForgeStats;
 
 typedef struct LuxForgePointLight {
@@ -140,6 +147,7 @@ typedef struct LuxForgeLighting {
 #define LUX_FORGE_BUFFER_INDEX 1
 #define LUX_FORGE_BUFFER_UNIFORM 2
 #define LUX_FORGE_BUFFER_STORAGE 3
+#define LUX_FORGE_BUFFER_STREAM_VERTEX 4
 
 // One image of an environment (see createEnvironment). RGBA32F texels, level by level; each
 // level holds `layers` faces of size x size texels (size halves per level, at least 1).
@@ -183,6 +191,7 @@ typedef struct LuxForgeSceneDraw {
     uint32_t previousVertexBuffer;
     float lobes[4], optics[4], specular[4], lodTransition;
     uint32_t surfaceMaps[5];
+    uint32_t cullIndex;
 } LuxForgeSceneDraw;
 
 // One HDR scene pass (port of the Vulkan backend's Scene3DRenderer). The vec4 fields and the
@@ -216,6 +225,7 @@ typedef struct LuxForgeScene {
     uint32_t virtualShadows;
     uint64_t waterReflectionTemporal;
     float shoreRunup;
+    float coastalArc[4];   // origin XZ, half length and signed sagitta in metres
     uint64_t temporalView; // zero disables history; independent contexts have distinct IDs
     double temporalOrigin[3];
     uint32_t temporalAntialiasing, temporalRestir, rayDenoiser;
@@ -243,10 +253,13 @@ typedef struct LuxForgeScene {
     float optics[4], lensFlareStrength;
 } LuxForgeScene;
 
+typedef struct LuxForgeBounds {
+    float center[4], extent[4];
+} LuxForgeBounds;
+
 typedef struct LuxForgeApi {
     uint32_t version;
-    // Returns NULL on failure and writes the reason into error. The Forge keeps renderer-wide
-    // state in globals, so only one device can exist at a time; a second create fails.
+    // Devices share the renderer until the last device is destroyed.
     LuxForgeDevice* (*create)(const LuxForgeInitDesc* desc, char* error, size_t errorSize);
     void (*destroy)(LuxForgeDevice* device);
     void (*getInfo)(const LuxForgeDevice* device, LuxForgeInfo* info);
@@ -317,6 +330,7 @@ typedef struct LuxForgeApi {
     uint32_t (*createSkinBuffer)(LuxForgeDevice*, uint32_t vertices, uint32_t bones,
                                  const float* seed, uint32_t float4Count);
     int (*updateSkinBuffer)(LuxForgeDevice*, uint32_t buffer, const float* palette, uint32_t bones);
+    LuxForgeBounds* (*prepareVisibility)(LuxForgeDevice*, uint32_t drawCount);
 } LuxForgeApi;
 
 typedef const LuxForgeApi* (*LuxForgeGetApiFn)(void);

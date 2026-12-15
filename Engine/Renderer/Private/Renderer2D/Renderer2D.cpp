@@ -13,7 +13,8 @@ namespace {
 struct Batch {
     std::weak_ptr<Rhi::RenderBackend> owner;
     uint64 texture = 0;
-    std::vector<RenderVertex> vertices;
+    size_t first = 0;
+    size_t count = 0;
 };
 
 bool SameOwner(const std::weak_ptr<Rhi::RenderBackend>& a,
@@ -64,6 +65,7 @@ struct Renderer2D::Context::Impl {
     std::weak_ptr<Rhi::RenderBackend> deviceOwner;
     Mat4 viewProjection;
     std::vector<Batch> batches;
+    std::vector<RenderVertex> vertices;
     size_t usedBatches = 0;
     Renderer2D::Statistics stats;
     bool active = false;
@@ -91,20 +93,19 @@ struct Renderer2D::Context::Impl {
             return {};
         if (!usedBatches || batches[usedBatches - 1].texture != texture ||
             !SameOwner(batches[usedBatches - 1].owner, owner) ||
-            batches[usedBatches - 1].vertices.size() >= 6000) {
+            batches[usedBatches - 1].count >= 6000) {
             if (usedBatches == batches.size())
                 batches.emplace_back();
             auto& batch = batches[usedBatches++];
             batch.owner = owner;
             batch.texture = texture;
-            batch.vertices.clear();
-            batch.vertices.reserve(6000);
+            batch.first = vertices.size();
+            batch.count = 0;
         }
         const double c = std::cos(angle), s = std::sin(angle);
         const std::array<Vec2, 4> corners{
             {{-0.5f, -0.5f}, {0.5f, -0.5f}, {0.5f, 0.5f}, {-0.5f, 0.5f}}};
         const std::array<Vec2, 4> uv{{{0, 1}, {1, 1}, {1, 0}, {0, 0}}};
-        auto& vertices = batches[usedBatches - 1].vertices;
         for (auto i : {0, 1, 2, 2, 3, 0}) {
             const double x = corners[i].x * size.x, y = corners[i].y * size.y;
             vertices.push_back({{position.x - origin.x + c * x - s * y,
@@ -112,6 +113,7 @@ struct Renderer2D::Context::Impl {
                                 color,
                                 uv[i]});
         }
+        batches[usedBatches - 1].count += 6;
         ++stats.quadCount;
         return std::span(vertices).last(6);
     }
@@ -167,6 +169,7 @@ void Renderer2D::Context::Shutdown() {
     if (!impl_)
         return;
     impl_->batches.clear();
+    impl_->vertices = {};
     impl_->usedBatches = 0;
     impl_->device = nullptr;
     impl_->deviceOwner.reset();
@@ -197,6 +200,7 @@ void Renderer2D::Context::BeginScene(const OrthographicCamera& camera) {
     if (impl_->active)
         throw std::logic_error("2D scene already active");
     impl_->textures.clear();
+    impl_->vertices.clear();
     impl_->origin = camera.GetPosition();
     impl_->viewProjection = camera.GetProjectionMatrix() * Mat4::RotateZ(-camera.GetRotation());
     impl_->usedBatches = 0;
@@ -214,10 +218,14 @@ void Renderer2D::Context::EndScene() {
         auto& batch = impl_->batches[i];
         const bool sameDevice =
             !batch.texture || (activeDevice && batch.owner.lock() == lockedState);
-        if (activeDevice && sameDevice &&
-            activeDevice->DrawTexturedTriangles(batch.vertices, impl_->viewProjection,
-                                                batch.texture, false))
+        auto vertices = std::span(impl_->vertices).subspan(batch.first, batch.count);
+        if (!activeDevice || !sameDevice)
+            ++impl_->stats.skippedBatches;
+        else if (activeDevice->DrawTexturedTriangles(vertices, impl_->viewProjection, batch.texture,
+                                                     false))
             ++impl_->stats.drawCalls;
+        else
+            ++impl_->stats.failedBatches;
         batch.owner.reset();
     }
     impl_->usedBatches = 0;

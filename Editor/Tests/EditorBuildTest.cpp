@@ -3,11 +3,13 @@
 #include <LuxEditor/Project/PathEncoding.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -374,6 +376,43 @@ void TestPackage() {
 #endif
     Check(!CreateDistributionArchive(out / exe, out / exe, "MyGame", error),
           "packaging cannot overwrite its executable");
+    const auto product = files.path / "product";
+    const auto debug = product / "Debug";
+    Write(debug / exe, "binary");
+    Write(debug / "Content/project.luxproject", "project");
+    Write(product / "lux-content-Debug.txt", "project.luxproject\nLevels/Missing.lux\n");
+    const auto savedBytes = fs::file_size(archive);
+    Check(!CreateDistributionArchive(debug / exe, archive, "Game", error) &&
+              error.find("Missing.lux") != std::string::npos &&
+              fs::file_size(archive) == savedBytes,
+          "missing manifest asset prevents publishing a partial archive");
+    Write(debug / "Content/Levels/Missing.lux", "repaired");
+    Check(CreateDistributionArchive(debug / exe, archive, "Game", error) && error.empty(),
+          "archive succeeds after restoring the asset");
+    std::atomic_bool cancelled{true};
+    const auto readArchive = [&] {
+        std::ifstream input(archive, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const auto completeArchive = readArchive();
+    Check(!CreateDistributionArchive(debug / exe, archive, "Game", error,
+                                     product / "lux-content-Debug.txt", &cancelled) &&
+              !completeArchive.empty() && readArchive() == completeArchive && !error.empty(),
+          "cancelled packaging preserves the complete archive");
+    cancelled.store(false);
+    Check(CreateDistributionArchive(debug / exe, archive, "Game", error,
+                                    product / "lux-content-Debug.txt", &cancelled) &&
+              error.empty(),
+          "packaging succeeds after cancellation is cleared");
+    const auto completeSize = fs::file_size(archive);
+    Check(!CreateDistributionArchive(debug / exe, archive, "Game", error, product / "absent.txt") &&
+              fs::file_size(archive) == completeSize,
+          "missing content manifest rejects distribution");
+    const auto occupied = archive.parent_path() / "occupied.zip";
+    fs::create_directory(occupied);
+    Check(!CreateDistributionArchive(out / exe, occupied, "MyGame", error) &&
+              fs::is_directory(occupied) && !error.empty(),
+          "failed archive replacement preserves an existing directory");
     bool leftover = false;
     for (const auto& entry : fs::directory_iterator(files.path / "dist"))
         leftover = leftover || entry.path().filename().string().find(".tmp-") != std::string::npos;

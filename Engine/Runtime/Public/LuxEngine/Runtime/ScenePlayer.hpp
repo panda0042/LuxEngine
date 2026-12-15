@@ -3,11 +3,13 @@
 #include <LuxEngine/Application.hpp>
 #include <LuxEngine/Renderer/Renderer2D/Renderer2D.hpp>
 #include <LuxEngine/Renderer/Renderer3D/Renderer3D.hpp>
+#include <LuxEngine/Runtime/SceneLayer.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
 #include <LuxEngine/Scene/SceneManager.hpp>
 #include <LuxEngine/Scripting/ScriptRuntime.hpp>
 #include <array>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -77,6 +79,7 @@ private:
 };
 
 Entity FindScenePlayer(Scene& scene);
+bool AdvanceStreamingTimer(double& elapsed, double step);
 bool UpdateSceneSimulation(Scene& scene, ScriptRuntime& scripts, double step);
 
 // Runs a saved scene in its own window: physics, animation, Renderer3D and Renderer2D drawing.
@@ -105,6 +108,11 @@ private:
 
     ScenePlayerOptions options_;
     SceneManager sceneManager_;
+    Scene::MeshPass meshPass_;
+    Renderer3D::Context layerRenderer_;
+    SceneLayerPass layerPass_;
+    std::chrono::steady_clock::time_point nextModelCheck_{};
+    uint64 textureSerial_ = 0;
     std::unique_ptr<ScriptRuntime> scripts_ = std::make_unique<ScriptRuntime>();
     std::shared_ptr<Scene> scene_ = std::make_shared<Scene>();
     Entity player_;
@@ -116,6 +124,8 @@ private:
     double fittedAspect_ = 0;
     bool loaded_ = false;
     bool runtimeFailed_ = false;
+    bool boundReload_ = false;
+    bool boundQuit_ = false;
     uint64 presentedFrames_ = 0;
     double streamingAccumulator_ = 0;
     std::string lastStreamingError_;

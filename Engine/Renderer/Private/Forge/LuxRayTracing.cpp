@@ -76,6 +76,13 @@ struct RayMesh {
     uint32_t count = 0;
     uint64_t buildFrame = 0;
     float minimumAlpha = 0;
+    uint64_t lastFrame = 0;
+};
+
+struct TriangleRange {
+    uint32_t first;
+    uint32_t count;
+    uint64_t lastFrame;
 };
 
 struct FrameScene {
@@ -101,10 +108,9 @@ struct RetiredBuffer {
 };
 
 bool PassesMask(float alpha, const LuxForgeSceneDraw& draw) {
-    // A white base-color map cannot reject interpolation of indexed vertex alpha
-    // when the smallest vertex passes the same mask cutoff as the raster shader.
+    // Texture coverage was checked at submission. Vertex and tint alpha can still cut the mesh.
     return draw.alphaMode != 1 || draw.water[3] > 1 ||
-           (!draw.texture && std::isfinite(alpha) && draw.albedo[3] >= 0 &&
+           (std::isfinite(alpha) && draw.albedo[3] >= 0 &&
             alpha * draw.albedo[3] >= draw.alphaCutoff);
 }
 
@@ -197,6 +203,42 @@ float TexcoordDensity(const SourceVertex& a, const SourceVertex& b, const Source
     return std::min(std::sqrt(densitySquared), 1e5f);
 }
 
+struct PackedRayVertex {
+    float normal, color;
+};
+
+PackedRayVertex PackRayVertex(const SourceVertex& v) {
+    return {PackedNormal(v.normal), PackedColor(v.color)};
+}
+
+uint32_t WriteTriangles(TriangleData* attributes, const std::vector<SourceVertex>& vertices,
+                        const std::vector<uint32_t>& indices, uint32_t count) {
+    std::vector<PackedRayVertex> packed;
+    if (vertices.size() <= count * 3 / 2) {
+        packed.reserve(vertices.size());
+        for (const auto& vertex : vertices)
+            packed.push_back(PackRayVertex(vertex));
+    }
+    const auto get = [&](uint32_t index) {
+        return packed.empty() ? PackRayVertex(vertices[index]) : packed[index];
+    };
+    for (uint32_t face = 0; face < count; ++face) {
+        const auto ia = indices[3 * face], ib = indices[3 * face + 1], ic = indices[3 * face + 2];
+        const auto& a = vertices[ia];
+        const auto& b = vertices[ib];
+        const auto& c = vertices[ic];
+        const auto pa = get(ia), pb = get(ib), pc = get(ic);
+        auto normal = FaceNormal(a.position, b.position, c.position);
+        normal[3] = pa.normal;
+        auto& triangle = attributes[face];
+        triangle[0] = normal;
+        triangle[1] = {Texcoord(a.uv[0]), Texcoord(a.uv[1]), Texcoord(b.uv[0]), Texcoord(b.uv[1])};
+        triangle[2] = {Texcoord(c.uv[0]), Texcoord(c.uv[1]), TexcoordDensity(a, b, c), pb.normal};
+        triangle[3] = {pa.color, pb.color, pc.color, pc.normal};
+    }
+    return packed.empty() ? count * 3 : static_cast<uint32_t>(packed.size());
+}
+
 Buffer* CreateMetadata(uint32_t count, const char* name) {
     BufferLoadDesc load = {};
     auto& desc = load.mDesc;
@@ -234,6 +276,36 @@ void SynchronizeBuild(Cmd* cmd, VkPipelineStageFlags source, VkAccessFlags write
 #endif
 } // namespace
 
+#if defined(LUX_FORGE_TESTING)
+extern "C" LUX_FORGE_EXPORT uint32_t LuxForgeTestRayTrianglePacking() {
+    std::vector<SourceVertex> shared(4);
+    for (unsigned n = 0; n < shared.size(); ++n) {
+        shared[n].position = {float(n % 2), float(n / 2), .1f * n};
+        shared[n].normal = {float(n), .5f, 1.f};
+        shared[n].color = {.1f * n, .4f, .7f, 1};
+        shared[n].uv = {float(n % 2), float(n / 2)};
+    }
+    std::vector<uint32_t> indices{0, 1, 2, 2, 1, 3, 0, 2, 1, 3, 1, 2};
+    const std::vector<uint32_t> linear{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    uint32_t packed = 0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        std::vector<SourceVertex> expanded;
+        for (auto index : indices)
+            expanded.push_back(shared[index]);
+        std::array<TriangleData, 4> actual{}, expected{};
+        packed += WriteTriangles(actual.data(), shared, indices, 4);
+        WriteTriangles(expected.data(), expanded, linear, 4);
+        if (std::memcmp(actual.data(), expected.data(), sizeof(actual)))
+            return 0;
+        shared[1].normal = {};
+        shared[2].color[1] = .1f;
+        shared[3].position[2] += 1;
+        std::swap(indices[0], indices[2]);
+    }
+    return packed;
+}
+#endif
+
 struct ForgeRayTracing {
     Renderer* renderer = nullptr;
     Raytracing* backend = nullptr;
@@ -245,47 +317,46 @@ struct ForgeRayTracing {
     std::vector<RetiredAcceleration> retiredAcceleration;
     std::vector<RetiredBuffer> retiredBuffers;
     Buffer* triangles = nullptr;
+    std::vector<TriangleRange> retiredRanges;
+    uint32_t liveTriangles = 0;
     uint32_t triangleCount = 0;
     uint32_t triangleCapacity = 0;
 
-    bool ReserveTriangles(uint32_t count, uint64_t frame) {
+    bool ReserveTriangles(uint32_t count, uint64_t frame, LuxForgeStats& stats) {
         if (triangleCount + count <= triangleCapacity)
             return true;
 
         // Snapshots let already recorded and submitted passes retain their normal offsets.
-        uint32_t used = 0;
-        for (const auto& item : meshes)
-            used += item.second.count;
-        if (count > MaxTriangles - used)
-            return false;
-
         uint32_t capacity = std::max(triangleCapacity, 256u);
-        while (capacity < used + count)
+        while (capacity < liveTriangles + count)
             capacity = std::min(capacity * 2, MaxTriangles);
         auto* replacement =
             CreateMetadata(capacity * LUX_RAY_TRIANGLE_STRIDE, "LuxForge ray triangle attributes");
         if (!replacement)
             return false;
+        ++stats.rayTriangleBufferAllocations;
         auto* destination = static_cast<TriangleData*>(replacement->pCpuMappedAddress);
         uint32_t next = 0;
         if (triangles) {
-            const auto* source = static_cast<const TriangleData*>(triangles->pCpuMappedAddress);
+            // Repack from cached CPU geometry. Reading back an upload heap can stall the CPU.
             for (auto& item : meshes) {
                 auto& mesh = item.second;
-                std::memcpy(destination + next, source + mesh.firstTriangle,
-                            mesh.count * sizeof(TriangleData));
+                WriteTriangles(destination + next, sources.at(item.first.vertices).vertices,
+                               sources.at(item.first.indices).indices, mesh.count);
                 mesh.firstTriangle = next;
                 next += mesh.count;
             }
             retiredBuffers.push_back({triangles, frame});
         }
+        retiredRanges.clear();
         triangles = replacement;
         triangleCapacity = capacity;
         triangleCount = next;
         return true;
     }
 
-    RayMesh* FindOrCreate(const MeshKey& key, const LuxForgeSceneDraw& draw, uint64_t frame) {
+    RayMesh* FindOrCreate(const MeshKey& key, const LuxForgeSceneDraw& draw, uint64_t frame,
+                          uint64_t completedFrame, LuxForgeStats& stats) {
         const auto cached = meshes.find(key);
         if (cached != meshes.end())
             return PassesMask(cached->second.minimumAlpha, draw) ? &cached->second : nullptr;
@@ -297,8 +368,12 @@ struct ForgeRayTracing {
         const auto& vertices = positions->second.vertices;
         const auto& i = indices->second.indices;
         const uint32_t count = key.indexCount / 3;
-        if (vertices.empty() || count > MaxTriangles)
+        if (vertices.empty())
             return nullptr;
+        if (count > MaxTriangles - liveTriangles) {
+            ++stats.rayTriangleBudgetMisses;
+            return nullptr;
+        }
         float minimumAlpha = std::numeric_limits<float>::infinity();
         for (uint32_t n = 0; n < key.indexCount; ++n) {
             if (i[n] >= vertices.size())
@@ -311,7 +386,14 @@ struct ForgeRayTracing {
             minimumAlpha = std::isfinite(alpha) ? std::min(minimumAlpha, alpha)
                                                 : -std::numeric_limits<float>::infinity();
         }
-        if (!PassesMask(minimumAlpha, draw) || !ReserveTriangles(count, frame))
+        if (!PassesMask(minimumAlpha, draw))
+            return nullptr;
+        const auto available = std::find_if(
+            retiredRanges.begin(), retiredRanges.end(), [&](const TriangleRange& range) {
+                return range.lastFrame <= completedFrame && range.count >= count;
+            });
+        const bool reuse = available != retiredRanges.end();
+        if (!reuse && !ReserveTriangles(count, frame, stats))
             return nullptr;
 
         AccelerationStructureGeometryDesc geometry = {};
@@ -332,26 +414,25 @@ struct ForgeRayTracing {
         if (!blas)
             return nullptr;
 
-        auto* attributes = static_cast<TriangleData*>(triangles->pCpuMappedAddress) + triangleCount;
-        for (uint32_t face = 0; face < count; ++face) {
-            const auto& a = vertices[i[3 * face]];
-            const auto& b = vertices[i[3 * face + 1]];
-            const auto& c = vertices[i[3 * face + 2]];
-            auto& triangle = attributes[face];
-            triangle[0] = FaceNormal(a.position, b.position, c.position);
-            triangle[0][3] = PackedNormal(a.normal);
-            triangle[1] = {Texcoord(a.uv[0]), Texcoord(a.uv[1]), Texcoord(b.uv[0]),
-                           Texcoord(b.uv[1])};
-            triangle[2] = {Texcoord(c.uv[0]), Texcoord(c.uv[1]), TexcoordDensity(a, b, c),
-                           PackedNormal(b.normal)};
-            triangle[3] = {PackedColor(a.color), PackedColor(b.color), PackedColor(c.color),
-                           PackedNormal(c.normal)};
-        }
+        const uint32_t first = reuse ? available->first : triangleCount;
+        auto* attributes = static_cast<TriangleData*>(triangles->pCpuMappedAddress) + first;
+        WriteTriangles(attributes, vertices, i, count);
         RayMesh& mesh =
-            meshes.emplace(key, RayMesh{blas, triangleCount, count, 0, minimumAlpha}).first->second;
+            meshes.emplace(key, RayMesh{blas, first, count, 0, minimumAlpha}).first->second;
         positions->second.meshes.push_back(key);
         indices->second.meshes.push_back(key);
-        triangleCount += count;
+        liveTriangles += count;
+        if (reuse) {
+            ++stats.rayTriangleRangeReuses;
+            available->first += count;
+            available->count -= count;
+            if (!available->count) {
+                *available = retiredRanges.back();
+                retiredRanges.pop_back();
+            }
+        } else {
+            triangleCount += count;
+        }
         return &mesh;
     }
 
@@ -370,6 +451,9 @@ struct ForgeRayTracing {
                 retiredAcceleration.push_back({mesh->second.acceleration, frame});
             else
                 removeAccelerationStructure(backend, mesh->second.acceleration);
+            const auto& removed = mesh->second;
+            retiredRanges.push_back({removed.firstTriangle, removed.count, removed.lastFrame});
+            liveTriangles -= removed.count;
             meshes.erase(mesh);
         }
         source.meshes.clear();
@@ -522,7 +606,7 @@ void ForgetForgeRayBuffer(ForgeRayTracing* ray, Buffer* buffer, uint64_t frame) 
 
 ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
                                  uint64_t completedFrame, uint32_t instanceSlot,
-                                 const ForgeRayDraw* draws, size_t count) {
+                                 const ForgeRayDraw* draws, size_t count, LuxForgeStats& stats) {
     if (!ray || !count)
         return {};
     // Resolve every mesh first. Growing/compacting the atlas can relocate an earlier mesh.
@@ -537,13 +621,13 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
         const auto& input = draws[i];
         const auto& draw = *input.draw;
         const bool water = draw.water[3] > 1;
-        if (!water && (draw.alphaMode > 1 || (draw.alphaMode == 1 && draw.texture)))
+        if (!water && draw.alphaMode > 1)
             continue;
         InstanceData material{};
         if (!NormalMatrix(draw, material))
             continue;
-        RayMesh* mesh =
-            ray->FindOrCreate({input.vertices, input.indices, draw.indexCount}, draw, frame);
+        RayMesh* mesh = ray->FindOrCreate({input.vertices, input.indices, draw.indexCount}, draw,
+                                          frame, completedFrame, stats);
         if (!mesh)
             continue;
 
@@ -640,6 +724,7 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
     constexpr bool issueBarrier = true;
 #endif
     for (RayMesh* mesh : meshes) {
+        mesh->lastFrame = frame;
         if (mesh->buildFrame)
             continue;
 #if defined(VULKAN)
@@ -687,7 +772,7 @@ void UpdateForgeRayBuffer(ForgeRayTracing*, Buffer*, int, uint32_t, const void*,
 void ForgetForgeRayBuffer(ForgeRayTracing*, Buffer*, uint64_t) {}
 
 ForgeRayScene BuildForgeRayScene(ForgeRayTracing*, Cmd*, uint64_t, uint64_t, uint32_t,
-                                 const ForgeRayDraw*, size_t) {
+                                 const ForgeRayDraw*, size_t, LuxForgeStats&) {
     return {};
 }
 #endif

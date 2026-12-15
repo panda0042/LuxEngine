@@ -6,6 +6,7 @@
 #include <LuxEngine/Renderer/Renderer3D/Renderer3D.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
+#include <LuxEngine/Testing/SceneSaveFault.hpp>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -74,6 +75,15 @@ void Scene::DestroyEntity(Entity entity) {
     DestroySubtrees({entity.GetId()});
 }
 
+void Scene::DestroyEntities(const std::vector<uint32>& roots) {
+    std::vector<uint32> live;
+    live.reserve(roots.size());
+    for (const auto id : roots)
+        if (IsAlive(id))
+            live.push_back(id);
+    DestroySubtrees(live);
+}
+
 void Scene::DestroySubtrees(const std::vector<uint32>& roots) {
     if (roots.empty())
         return;
@@ -111,13 +121,38 @@ std::vector<Entity> Scene::GetEntities() {
     return result;
 }
 
+Scene::WorldMatrices::WorldMatrices(const Scene& scene) : scene_(scene) {}
+
+Mat4 Scene::WorldMatrices::World(uint32 id) {
+    scene_.RequireAlive(id);
+    chain_.clear();
+    Mat4 parent;
+    for (auto cursor = scene_.GetParent(id); cursor; cursor = scene_.GetParent(cursor)) {
+        if (auto known = parents_.find(cursor); known != parents_.end()) {
+            parent = known->second;
+            break;
+        }
+        if (!scene_.IsAlive(cursor) || chain_.size() >= scene_.GetEntityCount())
+            throw std::logic_error("Invalid scene hierarchy");
+        chain_.push_back(cursor);
+    }
+    for (auto it = chain_.rbegin(); it != chain_.rend(); ++it) {
+        if (auto* local = scene_.TryGetComponent<TransformComponent>(*it))
+            parent = parent * local->GetTransform();
+        parents_.emplace(*it, parent);
+    }
+    const auto* local = scene_.TryGetComponent<TransformComponent>(id);
+    return local ? parent * local->GetTransform() : parent;
+}
+
 std::vector<Entity> Scene::GetEntitiesIn2DLayerOrder() {
+    WorldMatrices transforms(*this);
     std::vector<std::pair<Entity, double>> depths;
     depths.reserve(entities_.size());
     for (const auto& entity : GetEntities()) {
         if (!entity.HasComponent<TransformComponent>())
             continue;
-        const double depth = GetWorldMatrix(entity.GetId()).elements[14];
+        const double depth = transforms.World(entity.GetId()).elements[14];
         if (std::isfinite(depth))
             depths.emplace_back(entity, depth);
     }
@@ -143,6 +178,20 @@ PhysicsBodies OrderPhysicsBodies(const Scene& scene, const std::vector<uint32>& 
                                  const std::vector<uint32>& colliders3D,
                                  const std::vector<uint32>& characters) {
     const auto bodyCount = colliders2D.size() + colliders3D.size() + characters.size();
+    const auto parented = [&scene](uint32 id) { return scene.GetParent(id) != 0; };
+    if (!std::ranges::any_of(colliders2D, parented) &&
+        !std::ranges::any_of(colliders3D, parented) && !std::ranges::any_of(characters, parented)) {
+        PhysicsBodies result{{}, colliders2D, colliders3D};
+        result.ordered.reserve(bodyCount);
+        std::ranges::merge(colliders2D, colliders3D, std::back_inserter(result.ordered));
+        if (!characters.empty()) {
+            const auto count = result.ordered.size();
+            result.ordered.insert(result.ordered.end(), characters.begin(), characters.end());
+            std::inplace_merge(result.ordered.begin(), result.ordered.begin() + count,
+                               result.ordered.end());
+        }
+        return result;
+    }
     std::unordered_map<uint32, std::vector<uint32>> children;
     std::unordered_set<uint32> visited;
     for (const auto* colliders : {&colliders2D, &colliders3D, &characters})
@@ -181,17 +230,26 @@ PhysicsBodies OrderPhysicsBodies(const Scene& scene, const std::vector<uint32>& 
 }
 } // namespace
 
+void Scene::RetainModels(const FrameModels& models) {
+    std::erase_if(modelAssets_, [&models](const auto& entry) {
+        const auto active = models.find(entry.first);
+        return active == models.end() || !active->second;
+    });
+    for (const auto& [path, model] : models)
+        if (model && (modelAssets_.contains(path) || modelAssets_.size() < 128))
+            modelAssets_[path] = model;
+}
+
 void Scene::OnUpdate(double dt) {
     collisionEvents2D_.clear();
     collisionEvents3D_.clear();
     if (!std::isfinite(dt) || dt <= 0.0)
         return;
-    updateBuffer_.assign(entities_.begin(), entities_.end());
     RootMotionDeltas frameMotion;
-    UpdateAnimations(dt, true, &frameMotion);
-    std::unordered_map<std::string, Ref<ModelAsset>> models;
-    std::map<std::tuple<std::string, int32, double>, ModelPose> modelPoses;
-    for (const auto id : updateBuffer_) {
+    FrameModels models;
+    UpdateAnimations(dt, true, &frameMotion, models);
+    std::map<std::tuple<std::string, int32, double>, std::vector<ModelTransform>> modelPoses;
+    for (const auto id : GetComponentEntityIds<ModelAnimationComponent>()) {
         auto* animation = TryGetComponent<ModelAnimationComponent>(id);
         auto* transform = TryGetComponent<TransformComponent>(id);
         if (animation && animation->mixedPose)
@@ -231,27 +289,35 @@ void Scene::OnUpdate(double dt) {
         if (animation->applyNodeTransform && animation->clip >= 0) {
             const auto key = std::tuple{path, animation->clip, animation->time};
             auto [pose, newPose] = modelPoses.try_emplace(key);
-            if (newPose &&
-                !model->Evaluate(animation->time, animation->clip, pose->second, error)) {
-                modelPoses.erase(pose);
-                continue;
+            if (newPose) {
+                const auto sample = model->EvaluateShared(animation->time, animation->clip, error);
+                if (!sample) {
+                    modelPoses.erase(pose);
+                    continue;
+                }
+                pose->second = sample->nodeLocalTransforms;
             }
-            // Scene transforms need node poses only. The model retains its CPU vertex cache
-            // for rendering; do not retain another complete vertex array for every node pose.
-            pose->second.submeshes.clear();
-            if (animation->nodeIndex < pose->second.nodeLocalTransforms.size()) {
-                const auto& node = pose->second.nodeLocalTransforms[animation->nodeIndex];
+            if (animation->nodeIndex < pose->second.size()) {
+                const auto& node = pose->second[animation->nodeIndex];
                 transform->position = node.position;
                 transform->rotation = node.rotation;
                 transform->scale = node.scale;
             }
         }
     }
-    std::erase_if(modelAssets_,
-                  [&models](const auto& entry) { return !models.contains(entry.first); });
-    for (const auto& [path, model] : models)
-        if (model && (modelAssets_.contains(path) || modelAssets_.size() < 128))
-            modelAssets_[path] = model;
+    RetainModels(models);
+    double remainingFrameTime = std::min(dt, .25);
+    physicsAccumulator_ += remainingFrameTime;
+    const double fixedStep = settings_.fixedStep;
+    const auto accumulateMotion = [&](double time) {
+        if (time > 0)
+            for (const auto& [id, delta] : frameMotion)
+                pendingPhysicsMotion_[id] += delta * (time / dt);
+    };
+    if (physicsAccumulator_ + 1e-8 < fixedStep) {
+        accumulateMotion(remainingFrameTime);
+        return;
+    }
     auto colliders2D = GetComponentEntityIds<BoxCollider2DComponent>();
     auto colliders3D = GetComponentEntityIds<BoxCollider3DComponent>();
     const auto capsules = GetComponentEntityIds<CapsuleCollider3DComponent>();
@@ -281,19 +347,10 @@ void Scene::OnUpdate(double dt) {
         physics2D_.reset();
     if (!has3D)
         physics3D_.reset();
-    double remainingFrameTime = std::min(dt, .25);
-    physicsAccumulator_ += remainingFrameTime;
-    const double fixedStep = settings_.fixedStep;
-    const bool stepped = physicsAccumulator_ + 1e-8 >= fixedStep;
-    const auto bodies = stepped && (has2D || has3D)
+    const auto bodies = (has2D || has3D)
                             ? OrderPhysicsBodies(*this, colliders2D, colliders3D, characters)
                             : PhysicsBodies{};
     uint32 failedPose2D = 0, failedPose3D = 0;
-    const auto accumulateMotion = [&](double time) {
-        if (time > 0)
-            for (const auto& [id, delta] : frameMotion)
-                pendingPhysicsMotion_[id] += delta * (time / dt);
-    };
     while (physicsAccumulator_ + 1e-8 >= fixedStep) {
         physicsAccumulator_ = std::max(0.0, physicsAccumulator_ - fixedStep);
         const double remaining = std::min(remainingFrameTime, physicsAccumulator_);
@@ -325,10 +382,9 @@ void Scene::OnUpdate(double dt) {
                 collisionEvents3D_.insert(collisionEvents3D_.end(), contacts.begin(),
                                           contacts.end());
             }
-            const auto world2D = physics2D_ ? physics2D_->GetWorldPoses(*this)
-                                            : std::unordered_map<uint32, TransformComponent>{};
-            const auto world3D = physics3D_ ? physics3D_->GetWorldPoses(*this, characters)
-                                            : std::unordered_map<uint32, TransformComponent>{};
+            static const ScenePhysicsWorld::Poses empty;
+            const auto& world2D = physics2D_ ? physics2D_->GetWorldPoses(*this) : empty;
+            const auto& world3D = physics3D_ ? physics3D_->GetWorldPoses(*this, characters) : empty;
             // Apply every physics family together, parent before child. A hierarchy may contain
             // both 2D and 3D bodies; each simulation's absolute world pose must remain independent.
             for (const auto id : bodies.ordered) {
@@ -360,9 +416,9 @@ void Scene::OnUpdate(double dt) {
         pendingPhysicsMotion_.clear();
     }
     accumulateMotion(remainingFrameTime);
-    if (stepped && physics2D_)
+    if (physics2D_)
         physics2D_->SetPoseError(failedPose2D);
-    if (stepped && physics3D_)
+    if (physics3D_)
         physics3D_->SetPoseError(failedPose3D);
 }
 
@@ -412,10 +468,23 @@ void Scene::RemovePhysicsBody(uint32 id) {
 }
 
 bool Scene::Raycast3D(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit3D& hit,
-                      uint32 ignoreEntity, bool includeTriggers) const {
+                      uint32 ignoreEntity, bool includeTriggers,
+                      PhysicsQueryTargets targets) const {
     hit = {};
-    return physics3D_ &&
-           physics3D_->Raycast(origin, direction, maxDistance, hit, ignoreEntity, includeTriggers);
+    return physics3D_ && physics3D_->Raycast(origin, direction, maxDistance, hit, ignoreEntity,
+                                             includeTriggers, targets);
+}
+
+bool Scene::Overlap3D(Vec3 center, const OverlapShape3D& shape, std::vector<uint32>& results,
+                      uint32 ignoreEntity, bool includeTriggers,
+                      PhysicsQueryTargets targets) const {
+    if (physics3D_)
+        return physics3D_->Overlap3D(center, shape, results, ignoreEntity, includeTriggers,
+                                     targets);
+    if (targets > PhysicsQueryTargets::Characters || !shape.IsValid(center))
+        return false;
+    results.clear();
+    return true;
 }
 
 bool Scene::GetVelocity3D(uint32 entity, Vec3& velocity) const {
@@ -463,6 +532,9 @@ bool Scene::AddImpulse3D(uint32 entity, Vec3 impulse) {
 }
 
 bool Scene::IsGrounded3D(uint32 entity) const {
+    if (const auto it = characterMotions_.find(entity);
+        it != characterMotions_.end() && it->second.state)
+        return it->second.state->grounded;
     const auto* body = TryGetComponent<Rigidbody3DComponent>(entity);
     return body && (body->type == BodyType::Dynamic || body->type == BodyType::Kinematic) &&
            physics3D_ && physics3D_->IsGrounded(entity);
@@ -546,16 +618,28 @@ Vec4 Exposed(Vec4 color, float exposure) {
 
 void Scene::OnRender() {
     // 개발 중: 타일 종류는 고정 색상으로 표시합니다. 텍스처 아틀라스는 아직 연결되지 않았습니다.
-    const auto entities = GetEntitiesIn2DLayerOrder();
+    WorldMatrices transforms(*this);
     for (const bool tilemaps : {true, false}) {
-        for (Entity entity : entities) {
-            if (!entity.HasComponent<TransformComponent>())
+        const auto ids = tilemaps ? GetComponentEntityIds<TilemapComponent>()
+                                  : GetComponentEntityIds<SpriteRendererComponent>();
+        std::vector<std::pair<uint32, Mat4>> visible;
+        visible.reserve(ids.size());
+        for (const auto id : ids) {
+            if (!HasComponent<TransformComponent>(id))
                 continue;
-            const auto matrix = GetWorldMatrix(entity.GetId());
+            const auto matrix = transforms.World(id);
+            if (std::isfinite(matrix.elements[14]))
+                visible.emplace_back(id, matrix);
+        }
+        std::stable_sort(visible.begin(), visible.end(), [](const auto& a, const auto& b) {
+            return a.second.elements[14] < b.second.elements[14];
+        });
+        for (const auto& [id, matrix] : visible) {
+            Entity entity{id, this};
             if (!std::all_of(std::begin(matrix.elements), std::end(matrix.elements),
                              [](double value) { return std::isfinite(value); }))
                 continue;
-            if (tilemaps && entity.HasComponent<TilemapComponent>()) {
+            if (tilemaps) {
                 const auto& map = entity.GetComponent<TilemapComponent>();
                 if (map.width == 0 || map.width > 256 || map.height == 0 || map.height > 256 ||
                     !std::isfinite(map.tileSize) || map.tileSize <= 0.0f || map.tileSize > 64.0f ||
@@ -583,7 +667,7 @@ void Scene::OnRender() {
                                              Exposed(TileColor(tile), settings_.exposure));
                     }
             }
-            if (!tilemaps && entity.HasComponent<SpriteRendererComponent>()) {
+            if (!tilemaps) {
                 const auto& sprite = entity.GetComponent<SpriteRendererComponent>();
                 if (Finite(sprite.color)) {
                     const auto tint = Exposed(sprite.color, settings_.exposure);
@@ -598,51 +682,55 @@ void Scene::OnRender() {
     }
 }
 
-void Scene::OnRender3D() {
-    struct GltfAsset {
-        Ref<ModelAsset> model;
-        std::string error;
-    };
+Material3D Scene::ResolveMaterial(uint32 id) const {
+    auto material = GetComponent<MeshRendererComponent>(id).material;
+    material.motionInstance = GetRenderInstanceId(id);
+    for (auto* path : MaterialTexturePaths(material))
+        if (!path->empty())
+            *path = ResolveAssetPath(*path);
+    return material;
+}
 
-    std::unordered_map<std::string, GltfAsset> gltfModels;
-    for (Entity entity : GetEntities()) {
-        if (!entity.HasComponent<TransformComponent>() ||
-            !entity.HasComponent<MeshRendererComponent>())
+void Scene::SubmitMesh(MeshPass& pass, uint32 id, const Mat4& world,
+                       const Material3D& material) const {
+    const auto& mesh = GetComponent<MeshRendererComponent>(id);
+    if (!Finite(material.albedoColor) || !Finite(material.metallic) || !Finite(material.roughness))
+        return;
+    if (mesh.meshPath.empty()) {
+        Renderer3D::DrawMesh(world, material);
+        return;
+    }
+    const auto path = ResolveAssetPath(mesh.meshPath);
+    if (ModelAsset::IsGltfPath(path)) {
+        auto [entry, inserted] = pass.models.try_emplace(path);
+        auto& [model, error] = entry->second;
+        if (inserted)
+            model = ModelAsset::Load(path, error);
+        Renderer3D::DrawGltfAsset(path, world, material, mesh.modelSubmesh, model, error);
+        return;
+    }
+    const auto* animation = TryGetComponent<ModelAnimationComponent>(id);
+    Renderer3D::DrawMeshAsset(
+        path, world, material, mesh.modelSubmesh, animation ? animation->clip : -1,
+        animation ? animation->time : 0.0, material.motionInstance,
+        animation ? animation->mixedPose.get() : nullptr, animation ? animation->poseRevision : 0,
+        animation ? animation->mixedPose : nullptr);
+}
+
+void Scene::OnRender3D() {
+    MeshPass pass;
+    OnRender3D(pass);
+}
+
+void Scene::OnRender3D(MeshPass& pass) {
+    WorldMatrices transforms(*this);
+    for (const auto id : GetComponentEntityIds<MeshRendererComponent>()) {
+        if (!HasComponent<TransformComponent>(id))
             continue;
-        const auto world = GetWorldMatrix(entity.GetId());
-        if (!std::all_of(std::begin(world.elements), std::end(world.elements),
-                         [](double value) { return std::isfinite(value); }))
-            continue;
-        const auto& meshComp = entity.GetComponent<MeshRendererComponent>();
-        if (Finite(meshComp.material.albedoColor) && Finite(meshComp.material.metallic) &&
-            Finite(meshComp.material.roughness)) {
-            auto material = meshComp.material;
-            material.motionInstance = GetRenderInstanceId(entity.GetId());
-            for (auto* path : MaterialTexturePaths(material))
-                if (!path->empty())
-                    *path = ResolveAssetPath(*path);
-            if (meshComp.meshPath.empty())
-                Renderer3D::DrawMesh(world, material);
-            else {
-                const auto path = ResolveAssetPath(meshComp.meshPath);
-                if (ModelAsset::IsGltfPath(path)) {
-                    const auto [entry, inserted] = gltfModels.try_emplace(path);
-                    auto& [model, error] = entry->second;
-                    if (inserted)
-                        model = ModelAsset::Load(path, error);
-                    Renderer3D::DrawGltfAsset(path, world, material, meshComp.modelSubmesh, model,
-                                              error);
-                    continue;
-                }
-                const auto* animation = entity.TryGetComponent<ModelAnimationComponent>();
-                Renderer3D::DrawMeshAsset(
-                    path, world, material, meshComp.modelSubmesh, animation ? animation->clip : -1,
-                    animation ? animation->time : 0.0, material.motionInstance,
-                    animation ? animation->mixedPose.get() : nullptr,
-                    animation ? animation->poseRevision : 0,
-                    animation ? animation->mixedPose : nullptr);
-            }
-        }
+        const auto world = transforms.World(id);
+        if (std::all_of(std::begin(world.elements), std::end(world.elements),
+                        [](double value) { return std::isfinite(value); }))
+            SubmitMesh(pass, id, world, ResolveMaterial(id));
     }
 }
 
@@ -674,34 +762,28 @@ std::string PathToUtf8(const std::filesystem::path& p) {
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
-std::mutex s_SaveErrorMutex;
-std::string s_LastSaveError;
-std::mutex s_SaveFaultMutex;
-Scene::SaveFault s_InjectedSaveFault = Scene::SaveFault::None;
-uint32 s_InjectedSaveFaultCount = 0;
+thread_local std::string s_LastSaveError;
+thread_local LuxEngine::Testing::SaveFault s_InjectedSaveFault =
+    LuxEngine::Testing::SaveFault::None;
+thread_local uint32 s_InjectedSaveFaultCount = 0;
 std::atomic<uint64> s_SaveSequence{0};
 std::mutex s_FileReplaceMutex;
 
 void SetSaveError(const std::string& message) {
-    {
-        std::lock_guard<std::mutex> lock(s_SaveErrorMutex);
-        s_LastSaveError = message;
-    }
+    s_LastSaveError = message;
     if (!message.empty())
         Log::Error(message);
 }
 
 void ClearSaveError() {
-    std::lock_guard<std::mutex> lock(s_SaveErrorMutex);
     s_LastSaveError.clear();
 }
 
-bool ConsumeSaveFault(Scene::SaveFault expected) {
-    std::lock_guard<std::mutex> lock(s_SaveFaultMutex);
+bool ConsumeSaveFault(LuxEngine::Testing::SaveFault expected) {
     if (s_InjectedSaveFault == expected && s_InjectedSaveFaultCount > 0) {
         --s_InjectedSaveFaultCount;
         if (s_InjectedSaveFaultCount == 0)
-            s_InjectedSaveFault = Scene::SaveFault::None;
+            s_InjectedSaveFault = LuxEngine::Testing::SaveFault::None;
         return true;
     }
     return false;
@@ -710,7 +792,7 @@ bool ConsumeSaveFault(Scene::SaveFault expected) {
 bool WriteTempFileFlushed(const std::filesystem::path& tempPath, const std::string& data) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    if (ConsumeSaveFault(Scene::SaveFault::TempWriteFailure)) {
+    if (ConsumeSaveFault(LuxEngine::Testing::SaveFault::TempWriteFailure)) {
         SetSaveError("Scene save failed: injected temporary file write failure (Win32 error 5: "
                      "ERROR_ACCESS_DENIED) for " +
                      PathToUtf8(tempPath));
@@ -726,7 +808,7 @@ bool WriteTempFileFlushed(const std::filesystem::path& tempPath, const std::stri
                      "' (Win32 error " + std::to_string(err) + ")");
         return false;
     }
-    if (ConsumeSaveFault(Scene::SaveFault::DiskFull)) {
+    if (ConsumeSaveFault(LuxEngine::Testing::SaveFault::DiskFull)) {
         CloseHandle(handle);
         DeleteFileW(tempW.c_str());
         SetSaveError("Scene save failed: disk full while writing temporary file '" +
@@ -767,7 +849,7 @@ bool WriteTempFileFlushed(const std::filesystem::path& tempPath, const std::stri
     }
     return true;
 #else
-    if (ConsumeSaveFault(Scene::SaveFault::DiskFull)) {
+    if (ConsumeSaveFault(LuxEngine::Testing::SaveFault::DiskFull)) {
         SetSaveError("Scene save failed: disk full while writing temporary file '" +
                      PathToUtf8(tempPath) + "'");
         return false;
@@ -833,7 +915,7 @@ bool AtomicReplaceFile(const std::filesystem::path& tempPath,
                          "' (Win32 error " + std::to_string(attrErr) + ")");
             return false;
         }
-        if (ConsumeSaveFault(Scene::SaveFault::ReplaceAccessDenied)) {
+        if (ConsumeSaveFault(LuxEngine::Testing::SaveFault::ReplaceAccessDenied)) {
             DeleteFileW(tempW.c_str());
             SetSaveError("Scene save failed: access denied moving temporary file to '" +
                          PathToUtf8(targetPath) + "' (Win32 error 5: ERROR_ACCESS_DENIED)");
@@ -863,10 +945,10 @@ bool AtomicReplaceFile(const std::filesystem::path& tempPath,
     DWORD replaceErr = ERROR_SUCCESS;
     bool injectRestoreFailure = false;
 
-    if (ConsumeSaveFault(Scene::SaveFault::ReplaceAccessDenied)) {
+    if (ConsumeSaveFault(LuxEngine::Testing::SaveFault::ReplaceAccessDenied)) {
         replaceSucceeded = false;
         replaceErr = ERROR_ACCESS_DENIED;
-    } else if (ConsumeSaveFault(Scene::SaveFault::ReplaceFailedAfterBackup)) {
+    } else if (ConsumeSaveFault(LuxEngine::Testing::SaveFault::ReplaceFailedAfterBackup)) {
         // Simulate step 1 of ReplaceFileW succeeding (target moved to backup) and step 2 failing.
         if (MoveFileExW(targetW.c_str(), backupW.c_str(), MOVEFILE_WRITE_THROUGH)) {
             replaceSucceeded = false;
@@ -875,7 +957,7 @@ bool AtomicReplaceFile(const std::filesystem::path& tempPath,
             replaceSucceeded = false;
             replaceErr = GetLastError();
         }
-    } else if (ConsumeSaveFault(Scene::SaveFault::BackupRestoreFailure)) {
+    } else if (ConsumeSaveFault(LuxEngine::Testing::SaveFault::BackupRestoreFailure)) {
         // Simulate target moved to backup, replacement failing, AND backup restoration failing.
         if (MoveFileExW(targetW.c_str(), backupW.c_str(), MOVEFILE_WRITE_THROUGH)) {
             replaceSucceeded = false;
@@ -965,7 +1047,7 @@ bool AtomicReplaceFile(const std::filesystem::path& tempPath,
                  "). Original scene preserved at backup path: " + PathToUtf8(backupPath));
     return false;
 #else
-    if (ConsumeSaveFault(Scene::SaveFault::ReplaceAccessDenied)) {
+    if (ConsumeSaveFault(LuxEngine::Testing::SaveFault::ReplaceAccessDenied)) {
         fs::remove(tempPath, ec);
         SetSaveError("Scene save failed: access denied replacing '" + PathToUtf8(targetPath) + "'");
         return false;
@@ -1097,8 +1179,10 @@ bool ValidSceneMetadata(Scene& scene) {
                 reference->path.find('\0') != std::string::npos || !IsValidUtf8(reference->path) ||
                 !IsValidUtf8(reference->baseline) || !IsValidUtf8(reference->suspended) ||
                 referenceBytes > MaxSceneSizeBytes || mode < 0 || mode > 2 ||
-                !Finite(reference->streamCenter) || !Finite(reference->streamLoadRadius) ||
-                !Finite(reference->streamUnloadRadius) || reference->streamLoadRadius < 0 ||
+                !Finite(reference->streamCenter) ||
+                (reference->streamCenterZ && !Finite(*reference->streamCenterZ)) ||
+                !Finite(reference->streamLoadRadius) || !Finite(reference->streamUnloadRadius) ||
+                reference->streamLoadRadius < 0 ||
                 reference->streamUnloadRadius < reference->streamLoadRadius ||
                 reference->entityMap.size() > MaxSceneEntities)
                 return false;
@@ -1118,68 +1202,69 @@ bool ValidSceneMetadata(Scene& scene) {
 } // namespace
 
 bool Scene::ValidateForSerialization() {
-    if (entities_.size() > MaxSceneEntities || !ValidSceneMetadata(*this))
+    serializationError_.clear();
+    if (entities_.size() > MaxSceneEntities || !ValidSceneMetadata(*this)) {
+        serializationError_ = entities_.size() > MaxSceneEntities
+                                  ? "Scene entity limit exceeded"
+                                  : "Invalid scene settings or hierarchy";
         return false;
-    const std::unordered_set<std::type_index> supported{typeid(TagComponent),
-                                                        typeid(TransformComponent),
-                                                        typeid(SpriteRendererComponent),
-                                                        typeid(MeshRendererComponent),
-                                                        typeid(ModelAnimationComponent),
-                                                        typeid(CameraComponent),
-                                                        typeid(Rigidbody2DComponent),
-                                                        typeid(BoxCollider2DComponent),
-                                                        typeid(Rigidbody3DComponent),
-                                                        typeid(BoxCollider3DComponent),
-                                                        typeid(CapsuleCollider3DComponent),
-                                                        typeid(TriangleMeshCollider3DComponent),
-                                                        typeid(CharacterController3DComponent),
-                                                        typeid(TilemapComponent),
-                                                        typeid(AnimationComponent),
-                                                        typeid(AnimatorComponent),
-                                                        typeid(ScriptComponent),
-                                                        typeid(HierarchyComponent),
-                                                        typeid(SceneReferenceComponent),
-                                                        typeid(InstanceSourceComponent)};
-    for (const auto& [type, pool] : pools_)
-        if (!pool->Empty() && !supported.contains(type))
-            return false;
+    }
+    const auto invalid = [this](uint32 id, const char* field) {
+        serializationError_ = "Entity #" + std::to_string(id) + ": invalid " + field;
+        return false;
+    };
+    const auto& supported = SceneComponentTypes();
+    for (const auto& [type, pool] : pools_) {
+        if (pool->Empty() || pool->RuntimeOnly() || supported.contains(type))
+            continue;
+        serializationError_ = std::string("Unsupported component ") + type.name();
+        for (const auto id : entities_)
+            if (pool->Contains(id)) {
+                serializationError_ += " on entity #" + std::to_string(id);
+                break;
+            }
+        return false;
+    }
     for (const uint32 id : entities_) {
         if (const auto* tag = TryGetComponent<TagComponent>(id))
             if (tag->tag.size() > MaxTagStringLength || !IsValidUtf8(tag->tag))
-                return false;
+                return invalid(id, "TagComponent");
         if (const auto* transform = TryGetComponent<TransformComponent>(id)) {
             if (!Finite(transform->position) || !Finite(transform->rotation) ||
                 !Finite(transform->scale))
-                return false;
+                return invalid(id, "TransformComponent");
         }
         if (const auto* sprite = TryGetComponent<SpriteRendererComponent>(id)) {
             if (!Finite(sprite->color) || sprite->columns == 0 || sprite->columns > 4096 ||
                 sprite->rows == 0 || sprite->rows > 4096 ||
                 (!sprite->texturePath.empty() && sprite->frame >= sprite->columns * sprite->rows))
-                return false;
+                return invalid(id, "SpriteRendererComponent");
         }
         if (const auto* mesh = TryGetComponent<MeshRendererComponent>(id)) {
             for (const auto* path : MaterialTexturePaths(mesh->material))
                 if (path->size() > 4096 || path->find('\0') != std::string::npos ||
                     !IsValidUtf8(*path))
-                    return false;
+                    return invalid(id, "MeshRendererComponent");
+            if (!Finite(mesh->material.triplanarScale) || mesh->material.triplanarScale < 0 ||
+                mesh->material.triplanarScale > 512)
+                return invalid(id, "MeshRendererComponent.triplanarScale");
             if (!Finite(mesh->material.parallaxDepth) || mesh->material.parallaxDepth < 0 ||
                 mesh->material.parallaxDepth > 1 ||
                 (mesh->material.terrainLayer &&
                  (!Finite(mesh->material.terrainLayer->heightBlend) ||
                   mesh->material.terrainLayer->heightBlend < 0 ||
                   mesh->material.terrainLayer->heightBlend > 1)))
-                return false;
+                return invalid(id, "MeshRendererComponent");
             if ((mesh->material.surface && !mesh->material.surface->IsValid()) ||
                 !(mesh->material.lodTransition >= -1 && mesh->material.lodTransition <= 1))
-                return false;
+                return invalid(id, "MeshRendererComponent");
             const auto& emission = mesh->material.emissive;
             if (!Finite(emission) || std::min({emission.x, emission.y, emission.z}) < 0 ||
                 std::max({emission.x, emission.y, emission.z}) > 65504)
-                return false;
+                return invalid(id, "MeshRendererComponent");
             if (!Finite(mesh->material.wettingResponse) || mesh->material.wettingResponse < 0 ||
                 mesh->material.wettingResponse > 1)
-                return false;
+                return invalid(id, "MeshRendererComponent");
             if (const auto& w = mesh->material.water) {
                 if (!Finite(w->absorption) ||
                     std::min({w->absorption.x, w->absorption.y, w->absorption.z}) < 0 ||
@@ -1187,7 +1272,7 @@ bool Scene::ValidateForSerialization() {
                     !Finite(w->indexOfRefraction) || w->indexOfRefraction <= 1 ||
                     w->indexOfRefraction > 2.5f || !Finite(w->rippleStrength) ||
                     w->rippleStrength < 0 || w->rippleStrength > 1)
-                    return false;
+                    return invalid(id, "MeshRendererComponent");
             }
             const auto& scatter = mesh->material.subsurfaceRadius;
             if (!Finite(scatter) || std::min({scatter.x, scatter.y, scatter.z}) < 0 ||
@@ -1196,12 +1281,12 @@ bool Scene::ValidateForSerialization() {
                 mesh->material.subsurfaceThickness < 0 || mesh->material.subsurfaceThickness > 1 ||
                 !Finite(mesh->material.windAmplitude) || mesh->material.windAmplitude < 0 ||
                 mesh->material.windAmplitude > 10)
-                return false;
+                return invalid(id, "MeshRendererComponent");
             if (!Finite(mesh->material.normalScale) || mesh->material.normalScale < 0 ||
                 mesh->material.normalScale > 16 || !Finite(mesh->material.occlusionStrength) ||
                 mesh->material.occlusionStrength < 0 || mesh->material.occlusionStrength > 1 ||
                 static_cast<unsigned>(mesh->material.textureSampling.addressMode) > 1)
-                return false;
+                return invalid(id, "MeshRendererComponent");
             if (!Finite(mesh->material.albedoColor) || !Finite(mesh->material.metallic) ||
                 !Finite(mesh->material.roughness) ||
                 static_cast<unsigned>(mesh->material.alphaMode) > 2 ||
@@ -1212,7 +1297,7 @@ bool Scene::ValidateForSerialization() {
                 mesh->material.baseColorTexture.size() > 4096 ||
                 mesh->material.baseColorTexture.find('\0') != std::string::npos ||
                 !IsValidUtf8(mesh->material.baseColorTexture))
-                return false;
+                return invalid(id, "MeshRendererComponent");
         }
         if (const auto* animation = TryGetComponent<ModelAnimationComponent>(id)) {
             if (animation->modelPath.empty() || animation->modelPath.size() > 4096 ||
@@ -1221,20 +1306,20 @@ bool Scene::ValidateForSerialization() {
                 animation->clip < -1 || animation->clip >= 4096 ||
                 !std::isfinite(animation->time) || animation->time < 0 || animation->time > 1e12 ||
                 !std::isfinite(animation->speed) || std::abs(animation->speed) > 1000)
-                return false;
+                return invalid(id, "ModelAnimationComponent");
         }
         if (const auto* camera = TryGetComponent<CameraComponent>(id)) {
             if (!Finite(camera->fov) || camera->fov <= 0.0f || camera->fov >= 180.0f ||
                 !Finite(camera->orthoSize) || camera->orthoSize <= 0.0f ||
                 !Finite(camera->nearClip) || !Finite(camera->farClip) || camera->nearClip <= 0 ||
                 camera->farClip <= camera->nearClip)
-                return false;
+                return invalid(id, "CameraComponent");
             if (camera->isPerspective) {
                 try {
                     Mat4::Perspective(ToRadians(camera->fov), 1.0f, camera->nearClip,
                                       camera->farClip);
                 } catch (const std::invalid_argument&) {
-                    return false;
+                    return invalid(id, "CameraComponent");
                 }
             }
         }
@@ -1242,34 +1327,34 @@ bool Scene::ValidateForSerialization() {
             const int type = static_cast<int>(rb2d->type);
             if (type < 0 || type > 2 || !Finite(rb2d->velocity) || !Finite(rb2d->mass) ||
                 rb2d->mass <= 0.0f || !Finite(rb2d->gravityScale))
-                return false;
+                return invalid(id, "Rigidbody2DComponent");
         }
         if (const auto* col2d = TryGetComponent<BoxCollider2DComponent>(id)) {
             if (!Finite(col2d->size) || col2d->size.x <= 0.0f || col2d->size.y <= 0.0f ||
                 !Finite(col2d->offset))
-                return false;
+                return invalid(id, "BoxCollider2DComponent");
         }
         if (const auto* rb3d = TryGetComponent<Rigidbody3DComponent>(id)) {
             const int type = static_cast<int>(rb3d->type);
             if (type < 0 || type > 2 || !Finite(rb3d->velocity) || !Finite(rb3d->mass) ||
                 rb3d->mass <= 0.0f || !Finite(rb3d->gravityScale))
-                return false;
+                return invalid(id, "Rigidbody3DComponent");
         }
         if (const auto* col3d = TryGetComponent<BoxCollider3DComponent>(id)) {
             if (!Finite(col3d->size) || col3d->size.x <= 0.0f || col3d->size.y <= 0.0f ||
                 col3d->size.z <= 0.0f || !Finite(col3d->offset))
-                return false;
+                return invalid(id, "BoxCollider3DComponent");
         }
         if (const auto* capsule = TryGetComponent<CapsuleCollider3DComponent>(id)) {
             if (HasComponent<BoxCollider3DComponent>(id) || !Finite(capsule->radius) ||
                 capsule->radius <= 0 || !Finite(capsule->halfHeight) || capsule->halfHeight <= 0 ||
                 !Finite(capsule->offset))
-                return false;
+                return invalid(id, "CapsuleCollider3DComponent");
         }
         if (const auto* triangleMesh = TryGetComponent<TriangleMeshCollider3DComponent>(id)) {
             if (GetPhysicsCollider(id) == PhysicsCollider::ConflictingSpatial ||
                 !triangleMesh->mesh || !PhysicsWorld::ValidTriangleMesh(*triangleMesh->mesh))
-                return false;
+                return invalid(id, "TriangleMeshCollider3DComponent");
         }
         if (const auto* character = TryGetComponent<CharacterController3DComponent>(id)) {
             if (GetPhysicsCollider(id) != PhysicsCollider::Character ||
@@ -1278,7 +1363,7 @@ bool Scene::ValidateForSerialization() {
                 !Finite(character->maxSlopeRadians) || character->maxSlopeRadians < 0 ||
                 character->maxSlopeRadians >= std::numbers::pi / 2 ||
                 !Finite(character->stepHeight) || character->stepHeight < 0)
-                return false;
+                return invalid(id, "CharacterController3DComponent");
         }
         if (const auto* map = TryGetComponent<TilemapComponent>(id)) {
             if (map->width == 0 || map->width > 256 || map->height == 0 || map->height > 256 ||
@@ -1286,58 +1371,59 @@ bool Scene::ValidateForSerialization() {
                 map->tiles.size() != static_cast<size_t>(map->width) * map->height ||
                 std::any_of(map->tiles.begin(), map->tiles.end(),
                             [](uint8_t tile) { return tile > 5; }))
-                return false;
+                return invalid(id, "TilemapComponent");
         }
         if (const auto* script = TryGetComponent<ScriptComponent>(id)) {
             std::string fields;
             if (!SerializeScriptFields(script->fields, fields))
-                return false;
+                return invalid(id, "ScriptComponent");
             if (script->typeName.size() > 512 || script->typeName.find('\0') != std::string::npos ||
                 !IsValidUtf8(script->typeName))
-                return false;
+                return invalid(id, "ScriptComponent");
         }
         if (const auto* animation = TryGetComponent<AnimationComponent>(id)) {
             if (!std::isfinite(animation->speed) ||
                 animation->clip.name.size() > MaxClipNameLength ||
                 !IsValidUtf8(animation->clip.name) || !std::isfinite(animation->clip.duration) ||
                 animation->clip.duration <= 0 || animation->clip.keyframes.size() > 4096)
-                return false;
+                return invalid(id, "AnimationComponent");
             double previousTime = -1;
             for (const auto& key : animation->clip.keyframes) {
                 if (!std::isfinite(key.time) || key.time < 0 || key.time <= previousTime ||
                     !Finite(key.position) || !Finite(key.rotation) || !Finite(key.scale))
-                    return false;
+                    return invalid(id, "AnimationComponent");
                 previousTime = key.time;
             }
         }
         if (const auto* animator = TryGetComponent<AnimatorComponent>(id)) {
             if (animator->parameters.size() > 256)
-                return false;
+                return invalid(id, "AnimatorComponent");
             for (const auto& parameter : animator->parameters)
                 if (parameter.type < AnimationParameterType::Float ||
                     parameter.type > AnimationParameterType::Trigger ||
                     !std::isfinite(parameter.value))
-                    return false;
+                    return invalid(id, "AnimatorComponent");
         }
     }
     return true;
 }
 
-void Scene::InjectSaveFault(SaveFault fault, uint32 count) {
-    std::lock_guard<std::mutex> lock(s_SaveFaultMutex);
+void Testing::InjectSaveFault(SaveFault fault, uint32 count) {
     s_InjectedSaveFault = fault;
     s_InjectedSaveFaultCount = count;
 }
 
-void Scene::ClearSaveFaults() {
-    std::lock_guard<std::mutex> lock(s_SaveFaultMutex);
+void Testing::ClearSaveFaults() {
     s_InjectedSaveFault = SaveFault::None;
     s_InjectedSaveFaultCount = 0;
 }
 
 std::string Scene::GetLastSaveError() {
-    std::lock_guard<std::mutex> lock(s_SaveErrorMutex);
     return s_LastSaveError;
+}
+
+const std::string& Scene::GetLastSerializationError() const noexcept {
+    return serializationError_;
 }
 
 bool Scene::Serialize(const std::string& filepath) {
@@ -1351,10 +1437,24 @@ bool Scene::Serialize(const std::string& filepath, std::string* writtenData) {
     }
     std::string serialized;
     if (!SerializeToString(serialized)) {
-        SetSaveError("Scene save failed: scene validation/serialization failed");
+        SetSaveError("Scene save failed: " + serializationError_);
         return false;
     }
     namespace fs = std::filesystem;
+    WorldMatrices transforms(*this);
+    for (const auto id : entities_) {
+        const auto collider = GetPhysicsCollider(id);
+        if (collider != PhysicsCollider::PlanarBox && collider != PhysicsCollider::SpatialBox &&
+            collider != PhysicsCollider::Capsule && collider != PhysicsCollider::TriangleMesh &&
+            collider != PhysicsCollider::Character)
+            continue;
+        if (const auto* error = ScenePhysicsWorld::ValidateAuthoredBody(
+                *this, transforms, id, collider == PhysicsCollider::PlanarBox)) {
+            serializationError_ = "Entity #" + std::to_string(id) + ": " + error;
+            SetSaveError("Scene save failed: " + serializationError_);
+            return false;
+        }
+    }
     const fs::path targetPath = Utf8Path(filepath);
     std::error_code ec;
     const fs::path parentDir = targetPath.parent_path();
@@ -1665,28 +1765,49 @@ bool Scene::DeserializeFromString(const std::string& data) {
 
 bool Scene::DeserializeWithSource(const std::string& data, const std::string& source,
                                   const std::string& assetRoot) {
-    if (data.empty() || data.size() > MaxSceneSizeBytes)
+    serializationError_.clear();
+    if (data.empty() || data.size() > MaxSceneSizeBytes) {
+        serializationError_ = data.empty() ? "Empty scene" : "Scene exceeds 64 MiB";
         return false;
+    }
     const auto first = data.find_first_not_of(" \t\r\n");
     if (first != std::string::npos && data[first] == '{')
         return DeserializeJson(data);
     std::istringstream in(data);
-    return DeserializeStream(in, source, assetRoot);
+    if (!DeserializeStream(in, source, assetRoot)) {
+        serializationError_ = "Invalid legacy scene data";
+        return false;
+    }
+    return true;
 }
 
 bool Scene::Deserialize(const std::string& filepath) {
-    if (filepath.empty() || filepath.find('\0') != std::string::npos || !IsValidUtf8(filepath))
+    serializationError_.clear();
+    if (filepath.empty() || filepath.find('\0') != std::string::npos || !IsValidUtf8(filepath)) {
+        serializationError_ = "Invalid scene path";
         return false;
+    }
     std::error_code ec;
-    const auto fileSize = std::filesystem::file_size(Utf8Path(filepath), ec);
-    if (ec || fileSize == 0 || fileSize > MaxSceneSizeBytes)
+    const auto path = Utf8Path(filepath);
+    const auto fileSize = std::filesystem::file_size(path, ec);
+    if (ec || fileSize == 0 || fileSize > MaxSceneSizeBytes) {
+        serializationError_ = ec              ? "Cannot access scene: " + filepath
+                              : fileSize == 0 ? "Empty scene"
+                                              : "Scene exceeds 64 MiB";
         return false;
-    std::ifstream in(Utf8Path(filepath), std::ios::binary);
-    if (!in)
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        serializationError_ = "Cannot open scene: " + filepath;
         return false;
+    }
     std::string data(static_cast<size_t>(fileSize), '\0');
     if (!in.read(data.data(), static_cast<std::streamsize>(data.size())) ||
-        in.peek() != std::char_traits<char>::eof() || !DeserializeWithSource(data, filepath, {}))
+        in.peek() != std::char_traits<char>::eof() || in.bad()) {
+        serializationError_ = "Cannot read complete scene: " + filepath;
+        return false;
+    }
+    if (!DeserializeWithSource(data, filepath, {}))
         return false;
     sourcePath_ = filepath;
     return true;

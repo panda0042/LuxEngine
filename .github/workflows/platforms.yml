@@ -126,7 +126,7 @@ jobs:
             -DCMAKE_BUILD_TYPE="${{ matrix.configuration }}" \
             -DCMAKE_PREFIX_PATH="$prefix_path"
           cmake --build sdk-consumer --parallel 2
-          test -f sdk-consumer/MinimalGame
+          (cd sdk-consumer && ./MinimalGame)
 
       - name: Upload test and configuration diagnostics
         if: always()

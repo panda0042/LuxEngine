@@ -48,6 +48,12 @@ ShowSceneSettingsDialog(LuxUI::Widget* parent, const LuxEngine::SceneSettings& s
     auto* rendering = group(LUX_UI_TEXT("렌더링"));
     auto* exposure = number(rendering, LUX_UI_TEXT("노출 배율"), settings.exposure, .05, 16);
     const auto& r = settings.render3D;
+    auto* culling = new LuxUI::CheckBox(LUX_UI_TEXT("GPU 시야 선별"), &dialog);
+    culling->setObjectName(LUX_UI_TEXT("gpuFrustumCulling"));
+    culling->setChecked(r.gpuFrustumCulling);
+    culling->setToolTip(LUX_UI_TEXT("Direct3D 12에서 GPU 인스턴싱을 켠 메시의 가시성을 판정합니다. "
+                                    "화면 밖 물체가 많으면 CPU 선별이 더 빠를 수 있습니다."));
+    rendering->addRow(culling);
     auto* sunGroup = group(LUX_UI_TEXT("방향광"));
     std::array<LuxUI::DoubleSpinBox*, 3> sunDirection, sunColor, ambientColor;
     const std::array<double, 3> directions{r.sun.direction.x, r.sun.direction.y, r.sun.direction.z};
@@ -155,6 +161,13 @@ ShowSceneSettingsDialog(LuxUI::Widget* parent, const LuxEngine::SceneSettings& s
     auto* substeps = new LuxUI::SpinBox(&dialog);
     substeps->setRange(1, 16);
     substeps->setValue(static_cast<int>(settings.physicsSubsteps));
+    auto* workers = new LuxUI::SpinBox(&dialog);
+    workers->setRange(0, 8);
+    workers->setValue(static_cast<int>(settings.physicsWorkers));
+    physics->addRow(LUX_UI_TEXT("물리 작업 스레드 (0은 단일 스레드)"), workers);
+    auto* sleeping = new LuxUI::CheckBox(LUX_UI_TEXT("정지한 강체 휴면"), &dialog);
+    sleeping->setChecked(settings.physicsSleeping);
+    physics->addRow(sleeping);
     physics->addRow(LUX_UI_TEXT("물리 하위 단계"), substeps);
     auto* buttons = new LuxUI::DialogButtonBox(
         LuxUI::DialogButtonBox::Ok | LuxUI::DialogButtonBox::Cancel, &dialog);
@@ -190,6 +203,7 @@ ShowSceneSettingsDialog(LuxUI::Widget* parent, const LuxEngine::SceneSettings& s
     render.imageBasedLighting = ibl->isChecked();
     render.showSkybox = skybox->isChecked();
     render.toneMapping = tone->isChecked();
+    render.gpuFrustumCulling = culling->isChecked();
     render.shadows = shadows->isChecked();
     render.shadowResolution = static_cast<LuxEngine::uint32>(resolution->currentData().toUInt());
     render.shadowRange = value(range, r.shadowRange);
@@ -202,6 +216,8 @@ ShowSceneSettingsDialog(LuxUI::Widget* parent, const LuxEngine::SceneSettings& s
                         value(gravity3D[2], settings.gravity3D.z)};
     result.fixedStep = value(step, settings.fixedStep);
     result.physicsSubsteps = static_cast<LuxEngine::uint32>(substeps->value());
+    result.physicsWorkers = static_cast<LuxEngine::uint32>(workers->value());
+    result.physicsSleeping = sleeping->isChecked();
     return result;
 }
 } // namespace LuxEditor

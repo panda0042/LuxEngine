@@ -14,11 +14,13 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <iterator>
 #include <mutex>
 #include <numbers>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -233,6 +235,12 @@ void ForgeBackend::CollectFrameStats(GpuFrameStats& frame) const {
     LuxForgeStats stats = {};
     lib_->api->stats(lib_->device, &stats);
     frame.drawCalls = stats.drawCalls;
+    frame.instancedDrawCalls = stats.instancedDrawCalls;
+    frame.instancedObjects = stats.instancedObjects;
+    frame.indirectDrawCalls = stats.indirectDrawCalls;
+    frame.cullingCandidates = stats.cullingCandidates;
+    frame.completedCullingCandidates = stats.completedCullingCandidates;
+    frame.completedVisibleInstances = stats.completedVisibleInstances;
     frame.pipelineBinds = stats.pipelineBinds;
     frame.descriptorBinds = stats.descriptorBinds;
     frame.uniformBinds = stats.uniformBinds;
@@ -241,6 +249,9 @@ void ForgeBackend::CollectFrameStats(GpuFrameStats& frame) const {
     frame.accelerationStructureBuilds = stats.accelerationStructureBuilds;
     frame.rayInstanceBufferAllocations = stats.rayInstanceBufferAllocations;
     frame.rayInstanceBufferReuses = stats.rayInstanceBufferReuses;
+    frame.rayTriangleBufferAllocations = stats.rayTriangleBufferAllocations;
+    frame.rayTriangleRangeReuses = stats.rayTriangleRangeReuses;
+    frame.rayTriangleBudgetMisses = stats.rayTriangleBudgetMisses;
     frame.volumetricFogPasses = stats.volumetricFogPasses;
     frame.rayVolumetricFogPasses = stats.rayVolumetricFogPasses;
     frame.waterReflectionPasses = stats.waterReflectionPasses;
@@ -258,6 +269,9 @@ void ForgeBackend::CollectFrameStats(GpuFrameStats& frame) const {
     frame.deformedMotionDraws = stats.deformedMotionDraws;
     frame.waterMotionDraws = stats.waterMotionDraws;
     frame.rayDenoiserPasses = stats.rayDenoiserPasses;
+    frame.rayDiffuseResolvePasses = stats.rayDiffuseResolvePasses;
+    frame.rayDiffuseHistoryPasses = stats.rayDiffuseHistoryPasses;
+    frame.rayDepthReusePasses = stats.rayDepthReusePasses;
     frame.radianceCascadePasses = stats.radianceCascadePasses;
     frame.virtualShadowPages = stats.virtualShadowPages;
     frame.reusedShadowPages = stats.reusedShadowPages;
@@ -270,6 +284,10 @@ void ForgeBackend::CollectFrameStats(GpuFrameStats& frame) const {
     frame.gpuTimingFrame = stats.gpuTimingFrame;
     frame.gpuTimeMs = stats.gpuTimeMs;
     frame.gpuShadowTimeMs = stats.gpuShadowTimeMs;
+    frame.gpuSceneColorTimeMs = stats.gpuSceneColorTimeMs;
+    frame.gpuCompositeTimeMs = stats.gpuCompositeTimeMs;
+    frame.gpuTemporalTimeMs = stats.gpuTemporalTimeMs;
+    frame.gpuPostTimeMs = stats.gpuPostTimeMs;
 }
 
 GpuDeviceCounters ForgeBackend::GetCounters() const {
@@ -346,8 +364,14 @@ bool ForgeBackend::Clear(float r, float g, float b, float a) {
     return lib_->api->clear(lib_->device, r, g, b, a) != 0 || ForgeFailure();
 }
 
-static_assert(sizeof(RenderVertex) == sizeof(LuxForgeVertex),
-              "RenderVertex must match LuxForgeVertex");
+static_assert(std::is_standard_layout_v<RenderVertex>);
+static_assert(sizeof(RenderVertex) == sizeof(LuxForgeVertex));
+static_assert(alignof(RenderVertex) == alignof(LuxForgeVertex));
+static_assert(offsetof(RenderVertex, position) == offsetof(LuxForgeVertex, position));
+static_assert(offsetof(RenderVertex, uv) == offsetof(LuxForgeVertex, uv));
+static_assert(offsetof(RenderVertex, color) == offsetof(LuxForgeVertex, color));
+static_assert(offsetof(RenderVertex, normal) == offsetof(LuxForgeVertex, normal));
+static_assert(offsetof(RenderVertex, uvBounds) == offsetof(LuxForgeVertex, uvBounds));
 
 bool ForgeBackend::DrawTexturedTriangles(std::span<const RenderVertex> vertices,
                                          const Mat4& viewProjection, uint64 texture, bool depth) {
@@ -479,6 +503,8 @@ bool ForgeBackend::ReadFrameCapture(GpuFrameCapture& capture) {
         return ForgeFailure();
     capture.width = width;
     capture.height = height;
+    if (!frameOpen_)
+        CollectFrameStats(frameStats_);
     return true;
 }
 
@@ -498,6 +524,9 @@ bool ForgeBackend::CreateBuffer(BufferType type, uint32 sizeBytes, uint64& handl
         break;
     case BufferType::Storage:
         forgeType = LUX_FORGE_BUFFER_STORAGE;
+        break;
+    case BufferType::StreamVertex:
+        forgeType = LUX_FORGE_BUFFER_STREAM_VERTEX;
         break;
     default:
         return Reject("Unknown GPU buffer type");
@@ -712,6 +741,10 @@ public:
         Copy4(d.surfaceWeather, draw.surfaceWeather);
         Copy4(d.foliage, draw.foliage);
         d.subsurfaceThickness = draw.subsurfaceThickness;
+        if (draw.deferVisibility) {
+            bounds_.push_back({draw.minimum, draw.maximum});
+            d.cullIndex = static_cast<uint32_t>(bounds_.size());
+        }
         draws_.push_back(d);
         models_.push_back(draw.model);
         return true;
@@ -724,6 +757,7 @@ public:
     void ClearDraws() override {
         draws_.clear();
         models_.clear();
+        bounds_.clear();
     }
 
     bool EnvironmentReady() const override {
@@ -776,9 +810,17 @@ public:
         LuxForgeScene scene = {};
         CopyMatrix(scene.viewProjection, viewProjection);
         scene.temporalView = temporalView_;
-        scene.dlss = settings.dlss ? (settings.dlssQuality ? 2u : 1u) : 0u;
+        const auto upscale = 2u + static_cast<uint32>(settings.dlssPreset);
+        scene.dlss = settings.dlss ? (settings.dlssQuality ? upscale : 1u) : 0u;
         scene.waterReflectionTemporal = water.temporalAntialiasing ? temporalView_ : 0;
         scene.shoreRunup = coastalWater ? coastalWater->shoreRunup : 0.f;
+        if (coastalWater && coastalWater->arc) {
+            const auto& arc = *coastalWater->arc;
+            scene.coastalArc[0] = static_cast<float>(arc.center.x);
+            scene.coastalArc[1] = static_cast<float>(arc.center.y);
+            scene.coastalArc[2] = arc.halfLength;
+            scene.coastalArc[3] = arc.sagitta;
+        }
         scene.postView = temporalView_;
         Copy4(scene.optics, {settings.vignette, settings.filmGrain, settings.chromaticAberration,
                              settings.lensDistortion});
@@ -881,8 +923,50 @@ public:
                       {float(x) + scene.weatherOrigin[0], float(z) + scene.weatherOrigin[1],
                        area.radius, area.strength});
         }
-        for (size_t index = 0; index < draws_.size(); ++index)
-            CopyMatrix(draws_[index].model, Mat4::Translate(origin * -1.0) * models_[index]);
+        auto* upload =
+            bounds_.size() > 1
+                ? api.prepareVisibility(lib->device, static_cast<uint32_t>(draws_.size()))
+                : nullptr;
+        const auto relative = Mat4::Translate(origin * -1.0);
+        const bool retainRayCasters =
+            backend_->info_.rayTracing &&
+            (settings.rayTracing.Enabled() || settings.radianceCascades.strength > 0 ||
+             ((settings.fog.density > 0 || !settings.fog.volumes.empty()) &&
+              settings.fog.rayTracedShadows) ||
+             std::any_of(relativeLights.begin(), relativeLights.end(),
+                         [](const auto& light) { return light.castsShadow; }));
+        size_t kept = 0;
+        for (size_t index = 0; index < draws_.size(); ++index) {
+            auto& draw = draws_[index];
+            const auto model = relative * models_[index];
+            CopyMatrix(draw.model, model);
+            if (draw.cullIndex) {
+                const auto& bounds = bounds_[draw.cullIndex - 1];
+                if (upload) {
+                    auto& dst = upload[draw.cullIndex - 1];
+                    const auto center = (bounds.maximum + bounds.minimum) * .5;
+                    const auto extent = (bounds.maximum - bounds.minimum) * .5;
+                    Copy4(dst.center, {float(center.x), float(center.y), float(center.z),
+                                       draw.shadowPageMask ? 1.f : 0.f});
+                    Copy4(dst.extent, {float(extent.x), float(extent.y), float(extent.z), 0});
+                } else {
+                    draw.cullIndex = 0;
+                    if (Rhi::OutsideClipVolume(viewProjection * model, bounds.minimum,
+                                               bounds.maximum)) {
+                        if ((!settings.shadows || !draw.shadowPageMask) && !retainRayCasters)
+                            continue;
+                        draw.shadowOnly = 1;
+                    }
+                }
+            }
+            if (kept != index) {
+                draws_[kept] = draw;
+                models_[kept] = models_[index];
+            }
+            ++kept;
+        }
+        draws_.resize(kept);
+        models_.resize(kept);
         Copy4(scene.camera, {0, 0, 0, exposure});
         Copy4(scene.environment,
               {static_cast<float>(settings.environmentColor.x),
@@ -947,7 +1031,9 @@ public:
                   {1, water.rotation * std::numbers::pi_v<float> / 180, water.intensity, 0});
         }
         if (coastalWater)
-            scene.waterReflection[3] = coastalWater->timeSeconds + 1.f;
+            scene.waterReflection[3] =
+                1.f + (coastalWater->arc ? coastalWater->arc->WaveTime(coastalWater->timeSeconds)
+                                         : coastalWater->timeSeconds);
         const auto& rays = settings.rayTracing;
         const bool waterReflections =
             rays.waterReflections || (rays.reflections && rays.inheritWaterReflections);
@@ -1186,6 +1272,12 @@ private:
     const uint64 temporalView_ = nextTemporalView.fetch_add(1, std::memory_order_relaxed);
     std::vector<LuxForgeSceneDraw> draws_;
     std::vector<Mat4> models_;
+
+    struct Bounds {
+        Vec3 minimum, maximum;
+    };
+
+    std::vector<Bounds> bounds_;
     uint32_t neutral_ = 0;
     std::vector<GradingEntry> gradingCache_;
     uint64_t lastGradingSweep_ = 0;

@@ -96,11 +96,49 @@ CoastalBreakerSample EvaluateCoastalBreaker(float x, float z, float time, float 
     return EvaluateCoastalBreakerSample(x, z, time, height, false);
 }
 
+float CoastalArcOffset(float z, float halfLength, float sagitta) {
+    const float t = z / halfLength;
+    return sagitta * t * t;
+}
+
+float ArcAttenuation(float z, float halfLength) {
+    return 1.0f - BreakerSmooth(halfLength - min(18.0f, 0.25f * halfLength), halfLength, abs(z));
+}
+
+float SpillingCycle(float z, float time, float groupShift) {
+    return time * 0.25f + 0.14f + z * 0.020f + 0.057f * sin(z * 0.23f) + 0.027f * sin(z * 0.52f) +
+           0.036f * groupShift;
+}
+
+float CoastalFilm(float d, float z, float time, float height, float halfLength) {
+    if (d < -9.0f || abs(z) >= halfLength || height <= 0.0f)
+        return 0.0f;
+    const float edge = ArcAttenuation(z, halfLength);
+    if (d >= 0.0f)
+        return edge;
+    const float groupShift = sin(time * 0.3926991f + z * 0.106f);
+    const float cycle = SpillingCycle(z, time, groupShift);
+    const float distance = -d;
+    const float reach =
+        min(7.7f, 4.35f * height) * (0.93f + 0.08f * groupShift + 0.06f * sin(z * 0.46f));
+    const float fringe = 0.13f * sin(z * 2.7f + d * 1.4f) + 0.055f * sin(z * 6.2f);
+    const float stain =
+        1.0f - BreakerSmooth(0.24f * reach, reach * 1.25f + 0.37f, distance + fringe);
+    const float age = cycle - 0.645f - distance * 0.047f;
+    const float elapsed = age - floor(age);
+    const float after = exp(-2.6f * elapsed);
+    const float arrival = BreakerSmooth(0.92f, 1.0f, elapsed);
+    const float front = 1.0f - BreakerSmooth(0.78f * reach, reach + 0.25f, distance + fringe);
+    const float saturation =
+        min(1.0f, 0.48f * stain + 0.67f * front * (after + arrival * (1.0f - after)));
+    const float drainage = BreakerSmooth(0.0f, max(0.45f, 0.42f * reach), distance);
+    return edge * (1.0f - drainage * (1.0f - saturation));
+}
+
 CoastalSpillingProfile SpillingProfileAt(float z, float time) {
     const float groupPhase = time * 0.3926991f + z * 0.106f;
     const float groupShift = sin(groupPhase);
-    const float cycle = time * 0.25f + 0.14f + z * 0.020f + 0.057f * sin(z * 0.23f) +
-                        0.027f * sin(z * 0.52f) + 0.036f * groupShift;
+    const float cycle = SpillingCycle(z, time, groupShift);
     const float chop = sin(z * 1.07f - 2.0f * groupPhase + 0.71f * sin(z * 0.41f + groupPhase));
     const float packet = 0.5f + 0.5f * sin(z * 0.74f + 2.0f * groupPhase + 0.81f * chop);
     CoastalSpillingProfile profile;
@@ -180,6 +218,18 @@ CoastalBreakerSample EvaluateCoastalSpillingBreakerSample(float x, float z, floa
         return wave;
     }
     return EvaluateCoastalSpillingProfile(x, height, SpillingProfileAt(z, time), horizontalOnly);
+}
+
+CoastalBreakerSample EvaluateArcBreaker(float d, float z, float time, float height,
+                                        float halfLength) {
+    if (d <= -10.0f || d >= 20.0f || abs(z) >= halfLength || height <= 0.0f) {
+        CoastalBreakerSample wave;
+        wave.horizontal = wave.height = wave.foam = wave.capFoam = wave.apronFoam = 0.0f;
+        return wave;
+    }
+    CoastalSpillingProfile profile = SpillingProfileAt(z, time);
+    profile.alongShore = ArcAttenuation(z, halfLength);
+    return EvaluateCoastalSpillingProfile(d - 4.0f, height, profile, false);
 }
 
 #ifdef __cplusplus

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -88,6 +89,8 @@ struct PackageResult {
 std::optional<PackageResult> CreateDistributionArchive(const std::filesystem::path& executable,
                                                        const std::filesystem::path& archive,
                                                        const std::string& rootName,
-                                                       std::string& error);
+                                                       std::string& error,
+                                                       std::filesystem::path manifest = {},
+                                                       std::atomic_bool* cancel = nullptr);
 
 } // namespace LuxEditor

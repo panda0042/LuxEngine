@@ -1489,8 +1489,14 @@ void SceneViewport3D::AdvanceFlyCamera() {
     const auto now = std::chrono::steady_clock::now();
     const auto dt = std::clamp(std::chrono::duration<double>(now - cameraTick_).count(), 0., .05);
     cameraTick_ = now;
-    if (!orbiting_ || orbitDrag_ || !hasFocus() || !isVisible() || flyKeys_.empty())
+    if (!isVisible())
         return;
+    if (!orbiting_ || orbitDrag_ || !hasFocus() || flyKeys_.empty()) {
+        if (engineFrame_ && (engineRenderer_->HasPendingMaterialTextures() ||
+                             !document_.GetScene().GetSettings().renderLayer.empty()))
+            update();
+        return;
+    }
     const auto camera = GetViewCamera();
     const auto forward = (camera.GetTarget() - camera.GetPosition()).Normalized();
     const auto right = forward.Cross({0, 1, 0}).Normalized();

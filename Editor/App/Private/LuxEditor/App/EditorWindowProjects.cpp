@@ -7,6 +7,7 @@
 #include <LuxEditor/Ui/IconFactory.hpp>
 #include <LuxEditor/Viewport/SceneViewport2D.hpp>
 #include <LuxEditor/Viewport/SceneViewport3D.hpp>
+#include <LuxEngine/Runtime/ScenePlayer.hpp>
 #include <LuxUI/Widgets.hpp>
 #include <algorithm>
 
@@ -48,7 +49,7 @@ void EditorWindow::NewProject() {
     StopPreview();
     ResetSceneWorkspace();
     project_ = std::move(created);
-    sceneProjects_[document_.GetActiveTabId()] = project_;
+    tabSessions_[document_.GetActiveTabId()].project = project_;
     RememberSceneBaseline();
     ApplyProjectPreferences();
     recentProjects_.Add(project_->GetFile());
@@ -94,7 +95,7 @@ void EditorWindow::OpenProjectFile(const std::filesystem::path& file,
     document_ = std::move(candidate);
     ResetSceneWorkspace();
     project_ = std::move(opened);
-    sceneProjects_[document_.GetActiveTabId()] = project_;
+    tabSessions_[document_.GetActiveTabId()].project = project_;
     ApplyProjectPreferences();
     if (result == SceneOpenResult::Recovered) {
         undo_->resetClean();
@@ -118,9 +119,9 @@ void EditorWindow::EditProjectSettings() {
         ShowError(LUX_UI_TEXT("프로젝트 설정 저장 실패"), Q(error));
         return;
     }
-    for (auto& [id, context] : sceneProjects_)
-        if (context && context->GetFile() == project_->GetFile())
-            context = project_;
+    for (auto& [id, session] : tabSessions_)
+        if (session.project && session.project->GetFile() == project_->GetFile())
+            session.project = project_;
     for (auto& pending : pendingSceneLoads_)
         if (pending.project && pending.project->GetFile() == project_->GetFile())
             pending.project = project_;
@@ -130,12 +131,13 @@ void EditorWindow::EditProjectSettings() {
 
 void EditorWindow::ApplyProjectPreferences() {
     autosaveTimer_.stop();
-    uint32_t interval = project_ ? project_->GetSettings().autosaveSeconds : 0;
-    for (const auto& [id, context] : sceneProjects_)
-        if (context && context->GetSettings().autosaveSeconds > 0)
-            interval = interval == 0 ? context->GetSettings().autosaveSeconds
-                                     : std::min(interval, context->GetSettings().autosaveSeconds);
-    if (interval > 0)
+    uint32_t interval = 0;
+    for (const auto& [id, session] : tabSessions_) {
+        const auto seconds = session.project ? session.project->GetSettings().autosaveSeconds : 60u;
+        if (seconds)
+            interval = interval ? std::min(interval, seconds) : seconds;
+    }
+    if (interval)
         autosaveTimer_.start(static_cast<int>(interval * 1000));
     if (!project_) {
         setWindowIcon(MakeBrandIcon(theme_ != LuxUI::Latin1String("light")));
@@ -179,7 +181,7 @@ bool EditorWindow::OpenProjectScene(const std::filesystem::path& file) {
     EndTimelineEdit();
     CancelViewportEdit();
     const auto previousTab = document_.GetActiveTabId();
-    sceneProjects_[previousTab] = project_;
+    tabSessions_[previousTab].project = project_;
     const bool owned = project_ && project_->ContainsScene(file);
     const auto context = owned ? project_ : std::nullopt;
     const bool placeholder = document_.ListTabs().size() == 1 && document_.GetPath().empty() &&
@@ -196,7 +198,7 @@ bool EditorWindow::OpenProjectScene(const std::filesystem::path& file) {
         return false;
     }
     project_ = context;
-    sceneProjects_[nextTab] = context;
+    tabSessions_[nextTab].project = context;
     ApplyProjectPreferences();
     if (result == SceneOpenResult::Recovered)
         undo_->resetClean();
@@ -204,6 +206,18 @@ bool EditorWindow::OpenProjectScene(const std::filesystem::path& file) {
         RecoverAutosaveIfNeeded();
     RememberSceneBaseline(!document_.IsDirty());
     RefreshAll();
+    auto& scene = document_.GetScene();
+    if (!scene.GetSettings().renderLayer.empty()) {
+        const auto view = LuxEngine::ResolveScenePlayerCamera(scene, {});
+        LuxEngine::PerspectiveCamera camera(LuxEngine::ToRadians(view.fovDegrees), 1.,
+                                            view.nearClip, view.farClip);
+        camera.SetPosition(view.position);
+        camera.SetTarget(view.position + (view.target - view.position).Normalized() * 25.);
+        camera.SetUp(view.up);
+        SetWorkspace(false);
+        viewportTabs_->setCurrentIndex(0);
+        canvas3D_->SetViewCamera(camera, view.fovDegrees, view.nearClip, view.farClip);
+    }
     return true;
 }
 
@@ -223,31 +237,60 @@ void EditorWindow::RecoverAutosaveIfNeeded() {
         project_->ClearAutosave(PathFromUtf8(document_.GetPath()));
 }
 
+namespace {
+std::filesystem::path RecoveryFolder() {
+    const auto path = LuxUI::StandardPaths::writableLocation(LuxUI::StandardPaths::AppDataLocation);
+    return path.isEmpty() ? std::filesystem::path{} : PathFromUtf8(Utf8(path)) / "Recovery";
+}
+} // namespace
+
+void EditorWindow::OpenDetachedRecovery() {
+    const auto file = LuxUI::FileDialog::getOpenFileName(
+        this, LUX_UI_TEXT("임시 복구본 열기"), Q(RecoveryFolder()), LUX_UI_TEXT("Lux 씬 (*.lux)"));
+    if (file.isEmpty())
+        return;
+    StopPreview();
+    EndTimelineEdit();
+    CancelViewportEdit();
+    const auto previous = document_.GetActiveTabId();
+    std::string error;
+    const auto id = SceneTabSession::RecoverDetached(document_, PathFromUtf8(Utf8(file)), error);
+    if (!id) {
+        ShowError(LUX_UI_TEXT("씬 복구 실패"), Q(error));
+        return;
+    }
+    tabSessions_[previous].project = project_;
+    project_.reset();
+    tabSessions_[id].project.reset();
+    ApplyProjectPreferences();
+    RefreshAll();
+}
+
 void EditorWindow::AutoSaveScene() {
-    if (!viewportEditBefore_.isEmpty())
-        return;
-    if (preview_.IsActive())
-        return;
+    const bool editing =
+        !viewportEditBefore_.isEmpty() || preview_.IsActive() || !timelineBefore_.isEmpty();
+    const auto now = std::chrono::steady_clock::now();
     for (const auto& tab : document_.ListTabs()) {
-        if (!tab.dirty || tab.path.empty())
+        if (!tab.dirty || (editing && tab.id == document_.GetActiveTabId()))
             continue;
-        const auto found = sceneProjects_.find(tab.id);
-        const auto context =
-            found == sceneProjects_.end() ? std::optional<EditorProject>{} : found->second;
+        auto& session = tabSessions_[tab.id];
+        const auto& context = session.project;
+        const auto seconds = context ? context->GetSettings().autosaveSeconds : 60u;
+        if (!seconds ||
+            now - std::max(openedAt_, session.autosavedAt) < std::chrono::seconds(seconds))
+            continue;
         auto* scene = document_.GetScene(tab.id);
-        if (!context || !scene || !context->ContainsScene(PathFromUtf8(tab.path)))
-            continue;
-        const auto seconds = context->GetSettings().autosaveSeconds;
-        const auto now = std::chrono::steady_clock::now();
-        const auto foundTime = autosavedAt_.find(tab.id);
-        const auto previous = foundTime == autosavedAt_.end() ? openedAt_ : foundTime->second;
-        if (seconds == 0 || now - previous < std::chrono::seconds(seconds))
+        if (!scene)
             continue;
         std::string error;
-        if (!context->SaveAutosave(PathFromUtf8(tab.path), *scene, error))
-            Log(Q(error), true);
+        const auto file = PathFromUtf8(tab.path);
+        const bool saved = context && !tab.path.empty() && context->ContainsScene(file)
+                               ? context->SaveAutosave(file, *scene, error)
+                               : session.SaveDetached(*scene, RecoveryFolder(), error);
+        if (saved)
+            session.autosavedAt = now;
         else
-            autosavedAt_[tab.id] = now;
+            Log(Q(error), true);
     }
 }
 
@@ -294,7 +337,7 @@ bool EditorWindow::SaveSceneTab(EditorDocument::TabId tab, bool choosePath) {
     }
     const auto path = PathFromUtf8(document_.GetPath(tab));
     const bool active = tab == document_.GetActiveTabId();
-    auto context = active ? project_ : sceneProjects_[tab];
+    auto context = active ? project_ : tabSessions_[tab].project;
     if (context) {
         if (!previous.empty())
             context->ClearAutosave(PathFromUtf8(previous));
@@ -304,7 +347,8 @@ bool EditorWindow::SaveSceneTab(EditorDocument::TabId tab, bool choosePath) {
     }
     if (active)
         project_ = context;
-    sceneProjects_[tab] = std::move(context);
+    tabSessions_[tab].project = std::move(context);
+    tabSessions_[tab].ClearRecovery(path);
     undo_->setClean();
     RememberSceneBaseline(tab, true);
     RefreshProjectExplorer();
@@ -431,7 +475,7 @@ void EditorWindow::RestoreCurrentProject() {
     document_ = std::move(candidate);
     ResetSceneWorkspace();
     project_ = std::move(restored);
-    sceneProjects_[document_.GetActiveTabId()] = project_;
+    tabSessions_[document_.GetActiveTabId()].project = project_;
     RememberSceneBaseline();
     ApplyProjectPreferences();
     RefreshAll();
@@ -473,7 +517,7 @@ void EditorWindow::OpenPreRestoreAutosave() {
         ShowError(LUX_UI_TEXT("자동 저장 복구 실패"), Q(document_.GetLastError()));
         return;
     }
-    sceneProjects_[tab] = project_;
+    tabSessions_[tab].project = project_;
     RememberSceneBaseline(false);
     RefreshAll();
     Log(LUX_UI_TEXT("복원 전 자동 저장본을 새 탭에서 열었습니다."));

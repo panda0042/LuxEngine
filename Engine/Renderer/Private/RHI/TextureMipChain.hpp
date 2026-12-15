@@ -41,6 +41,8 @@ constexpr bool ValidMipSemantic(TextureMipSemantic semantic, bool normalMap,
                 semantic == TextureMipSemantic::NormalMean);
     if (semantic == TextureMipSemantic::PerceptualRoughness)
         return colorSpace == TextureColorSpace::Linear && alphaMaskCutoff == 0;
+    if (semantic == TextureMipSemantic::OpaqueColor)
+        return alphaMaskCutoff == 0;
     return semantic == TextureMipSemantic::Default;
 }
 

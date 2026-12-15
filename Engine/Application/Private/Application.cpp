@@ -75,36 +75,36 @@ bool Application::Initialize() {
         return false;
     }
     sdlInitialized_ = true;
-    Input::Initialize();
-
-    window_ = CreateScope<Window>();
-    WindowProps props;
-    props.title = spec_.name;
-    props.width = spec_.width;
-    props.height = spec_.height;
-    props.resizable = spec_.resizable;
-    props.vulkan = true;
-
-    if (!window_->Initialize(props)) {
-        Log::Error("Failed to initialize window.");
-        Shutdown();
-        return false;
-    }
-
-    window_->SetEventCallback([this](Event& e) { OnEvent(e); });
-
-    gpuDevice_ = CreateScope<GpuDevice>();
-    if (!gpuDevice_->Initialize(*window_)) {
-        Log::Error("Failed to initialize GPU Device.");
-        Shutdown();
-        return false;
-    }
-
-    window_->SetPresentCallback(
-        [this](bool enabled) { return gpuDevice_ && gpuDevice_->SetVSync(enabled); });
-    initHookEntered_ = true;
-    running_ = true;
     try {
+        Input::Initialize();
+
+        window_ = CreateScope<Window>();
+        WindowProps props;
+        props.title = spec_.name;
+        props.width = spec_.width;
+        props.height = spec_.height;
+        props.resizable = spec_.resizable;
+        props.vulkan = true;
+
+        if (!window_->Initialize(props)) {
+            Log::Error("Failed to initialize window.");
+            Shutdown();
+            return false;
+        }
+
+        window_->SetEventCallback([this](Event& e) { OnEvent(e); });
+
+        gpuDevice_ = CreateScope<GpuDevice>();
+        if (!gpuDevice_->Initialize(*window_)) {
+            Log::Error("Failed to initialize GPU Device.");
+            Shutdown();
+            return false;
+        }
+
+        window_->SetPresentCallback(
+            [this](bool enabled) { return gpuDevice_ && gpuDevice_->SetVSync(enabled); });
+        initHookEntered_ = true;
+        running_ = true;
         OnInit();
     } catch (...) {
         Shutdown();
@@ -171,11 +171,11 @@ Application::FrameResult Application::RunFrame() {
         }
 
         const uint64 now = SDL_GetTicksNS();
-        const double dt =
-            std::clamp(static_cast<double>(now - lastTicksNs_) / 1'000'000'000.0, 0.0, 0.25);
+        const double raw = static_cast<double>(now - lastTicksNs_) / 1'000'000'000.0;
+        const double dt = std::min(raw, .25);
         lastTicksNs_ = now;
         elapsedSeconds_ += dt;
-        fixedUpdates_.AddElapsed(dt);
+        fixedUpdates_.AddElapsed(raw);
 
         int steps = 0;
         while (running_ && steps < FixedStepAccumulator::MaxUpdatesPerFrame) {
@@ -278,6 +278,10 @@ void Application::Shutdown() noexcept {
 
     AttemptShutdown([] { Log::Shutdown(); }, "Log shutdown failed");
     shuttingDown_ = false;
+}
+
+double Application::GetDroppedUpdateSeconds() const noexcept {
+    return fixedUpdates_.DroppedSeconds();
 }
 
 void Application::Close() {

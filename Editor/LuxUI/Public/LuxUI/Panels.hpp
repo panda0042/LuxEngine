@@ -3,6 +3,7 @@
 #include <LuxUI/Framework.hpp>
 #include <LuxUI/Widgets.hpp>
 #include <memory>
+#include <span>
 
 namespace LuxUI {
 
@@ -26,8 +27,10 @@ public:
     ~ProfilerPanel();
     Widget* View() const;
     void Sample(FrameSample sample);
+    void SampleFrames(std::span<const FrameSample> samples);
 
 private:
+    void RefreshReadout();
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

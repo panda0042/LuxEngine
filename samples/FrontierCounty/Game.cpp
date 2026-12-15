@@ -145,7 +145,8 @@ bool Game::HasTerrainAt(Vec2 position) const {
     const auto height = Height(position, seed_);
     RaycastHit3D hit;
     return found != terrain_.end() &&
-           scene_->Raycast3D({position.x, height + 2, position.y}, {0, -1, 0}, 4, hit) &&
+           scene_->Raycast3D({position.x, height + 2, position.y}, {0, -1, 0}, 4, hit, 0, false,
+                             PhysicsQueryTargets::Bodies) &&
            hit.entityId == found->second.GetId() && std::abs(hit.point.y - height) <= .001;
 }
 
@@ -451,7 +452,8 @@ double Game::VehicleCameraClearance(Vec3 eye, Vec3 offset, Vec3 side) const {
         const double distance = Length(direction);
         RaycastHit3D hit;
         if (distance > 1e-6 &&
-            scene_->Raycast3D(eye, direction, float(distance), hit, truck_.GetId()))
+            scene_->Raycast3D(eye, direction, float(distance), hit, truck_.GetId(), false,
+                              PhysicsQueryTargets::Bodies))
             clearance = std::min(clearance, std::max(0., (hit.distance - padding) / distance));
     }
     return clearance;
@@ -519,7 +521,8 @@ Game::RenderView Game::GetRenderView(double dt, double alpha) {
         const Vec3 delta = desired - eye;
         RaycastHit3D hit;
         const double length = Length(delta);
-        if (length > .1 && scene_->Raycast3D(eye, delta, float(length), hit, truck_.GetId()))
+        if (length > .1 && scene_->Raycast3D(eye, delta, float(length), hit, truck_.GetId(), false,
+                                             PhysicsQueryTargets::Bodies))
             desired = eye + delta * (std::max(.1, double(hit.distance) - .2) / length);
     }
     if (!cameraReady_ || firstPerson_)

@@ -1,19 +1,21 @@
 #pragma once
 
 namespace LuxEngine {
+template <class T>
+inline constexpr bool PhysicsComponent =
+    std::is_same_v<T, BoxCollider2DComponent> || std::is_same_v<T, Rigidbody2DComponent> ||
+    std::is_same_v<T, BoxCollider3DComponent> || std::is_same_v<T, Rigidbody3DComponent> ||
+    std::is_same_v<T, CapsuleCollider3DComponent> ||
+    std::is_same_v<T, TriangleMeshCollider3DComponent> ||
+    std::is_same_v<T, CharacterController3DComponent>;
+
 template <class T, class... Args> T& Scene::AddComponent(uint32 id, Args&&... args) {
     RequireAlive(id);
     auto& values = GetPool<T>().values;
     auto [it, added] = values.try_emplace(id, T{std::forward<Args>(args)...});
     if (!added)
         throw std::logic_error("Component already exists");
-    if constexpr (std::is_same_v<T, BoxCollider2DComponent> ||
-                  std::is_same_v<T, Rigidbody2DComponent> ||
-                  std::is_same_v<T, BoxCollider3DComponent> ||
-                  std::is_same_v<T, Rigidbody3DComponent> ||
-                  std::is_same_v<T, CapsuleCollider3DComponent> ||
-                  std::is_same_v<T, TriangleMeshCollider3DComponent> ||
-                  std::is_same_v<T, CharacterController3DComponent>) {
+    if constexpr (PhysicsComponent<T>) {
         const auto collider = GetPhysicsCollider(id);
         if (collider == PhysicsCollider::ConflictingSpatial ||
             collider == PhysicsCollider::ConflictingCharacter)
@@ -55,6 +57,15 @@ template <class T> bool Scene::HasComponent(uint32 id) const {
            static_cast<const Pool<T>&>(*it->second).values.contains(id);
 }
 
+template <class T, class F> void Scene::ForEachComponent(F&& visit) const {
+    const auto found = pools_.find(typeid(T));
+    if (found == pools_.end())
+        return;
+    const auto& values = static_cast<const Pool<T>&>(*found->second).values;
+    for (const auto& [id, component] : values)
+        visit(id, component);
+}
+
 template <class T> std::vector<uint32> Scene::GetComponentEntityIds() const {
     const auto found = pools_.find(typeid(T));
     if (found == pools_.end())
@@ -76,20 +87,17 @@ template <class T> void Scene::RemoveComponent(uint32 id) {
     auto it = pools_.find(typeid(T));
     if (it != pools_.end()) {
         it->second->Erase(id);
-        if constexpr (std::is_same_v<T, TransformComponent> ||
-                      std::is_same_v<T, Rigidbody2DComponent> ||
-                      std::is_same_v<T, BoxCollider2DComponent> ||
-                      std::is_same_v<T, Rigidbody3DComponent> ||
-                      std::is_same_v<T, BoxCollider3DComponent> ||
-                      std::is_same_v<T, CapsuleCollider3DComponent> ||
-                      std::is_same_v<T, TriangleMeshCollider3DComponent> ||
-                      std::is_same_v<T, CharacterController3DComponent>)
+        if constexpr (std::is_same_v<T, TransformComponent> || PhysicsComponent<T>)
             RemovePhysicsBody(id);
     }
 }
 
 template <class T> void Scene::Pool<T>::Erase(uint32 id) {
     values.erase(id);
+}
+
+template <class T> bool Scene::Pool<T>::RuntimeOnly() const {
+    return RuntimeOnlyComponent<T>;
 }
 
 template <class T> bool Scene::Pool<T>::Empty() const {

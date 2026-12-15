@@ -14,7 +14,7 @@ Jolt는 반드시 `DOUBLE_PRECISION=ON`으로 빌드한다. `tools/ci/SetupUnixD
 
 Jolt의 월드 위치와 접촉점은 double이다. Jolt 내부의 로컬 형상·회전·속도 계산과 GPU 정점은 각 라이브러리의 전송 형식을 사용한다. 물리·모델링·속성 편집의 월드 좌표 정책 상한은 10¹⁵ 단위다. double은 큰 범위에서도 무한한 소수 정밀도를 제공하지는 않는다.
 
-C# `Transform.Position/Rotation/Scale`은 `Vector3d`다. 기존 `System.Numerics.Vector3`에서의 입력 변환은 제공하며, float 벡터로 내보낼 때는 명시적으로 변환한다. 네이티브 스크립트 ABI 버전은 4다. 이 변경은 C++ ABI를 바꾸므로 엔진 소비자와 C# 어셈블리를 함께 다시 빌드해야 한다.
+C# `Transform.Position/Rotation/Scale`은 `Vector3d`다. 기존 `System.Numerics.Vector3`에서의 입력 변환은 제공하며, float 벡터로 내보낼 때는 명시적으로 변환한다. 현재 네이티브 스크립트 ABI 버전은 [C# 스크립팅 문서](CSharpScripting.md)에 기록한다. 이 변경은 C++ ABI를 바꾸므로 엔진 소비자와 C# 어셈블리를 함께 다시 빌드해야 한다.
 
 ## 직접 회귀 테스트
 

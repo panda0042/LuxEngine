@@ -133,8 +133,11 @@ bool PrepareDlss(LuxForgeDevice* device, Cmd* cmd, uint32_t mode) {
         creation.Feature.InWidth = creation.Feature.InTargetWidth = device->width;
         creation.Feature.InHeight = creation.Feature.InTargetHeight = device->height;
         creation.Feature.InPerfQualityValue = NVSDK_NGX_PerfQuality_Value_DLAA;
-        if (mode == 2) {
-            creation.Feature.InPerfQualityValue = NVSDK_NGX_PerfQuality_Value_MaxQuality;
+        if (mode >= 2 && mode <= 4) {
+            creation.Feature.InPerfQualityValue =
+                mode == 4   ? NVSDK_NGX_PerfQuality_Value_UltraPerformance
+                : mode == 3 ? NVSDK_NGX_PerfQuality_Value_MaxPerf
+                            : NVSDK_NGX_PerfQuality_Value_MaxQuality;
             unsigned maxWidth = 0, maxHeight = 0, minWidth = 0, minHeight = 0;
             float sharpness = 0.f;
             const auto optimum = NGX_DLSS_GET_OPTIMAL_SETTINGS(

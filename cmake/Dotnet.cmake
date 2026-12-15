@@ -51,7 +51,9 @@ find_file(LUX_NETHOST_LIBRARY ${LUX_NETHOST_NAME}
 message(STATUS "C# native host: ${LUX_DOTNET_HOST_INCLUDE_DIR}")
 set(LUX_MANAGED_OUTPUT "${CMAKE_BINARY_DIR}/managed")
 set(LUX_SCRIPT_CORE_PROJECT "${CMAKE_SOURCE_DIR}/Engine/Scripting/Managed/LuxEngine.ScriptCore/LuxEngine.ScriptCore.csproj")
-file(GLOB LUX_SCRIPT_CORE_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/Engine/Scripting/Managed/LuxEngine.ScriptCore/*.cs")
+file(GLOB_RECURSE LUX_SCRIPT_CORE_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/Engine/Scripting/Managed/LuxEngine.ScriptCore/*.cs")
+list(FILTER LUX_SCRIPT_CORE_SOURCES EXCLUDE REGEX "/(bin|obj)/")
+list(APPEND LUX_SCRIPT_CORE_SOURCES "${CMAKE_SOURCE_DIR}/Engine/Scripting/Managed/NuGet.Config")
 add_custom_command(OUTPUT "${LUX_MANAGED_OUTPUT}/LuxEngine.ScriptCore.dll"
     COMMAND ${CMAKE_COMMAND} -E env "DOTNET_CLI_TELEMETRY_OPTOUT=1" "DOTNET_NOLOGO=1"
         "${LUX_DOTNET_EXECUTABLE}" build "${LUX_SCRIPT_CORE_PROJECT}" --configuration Release

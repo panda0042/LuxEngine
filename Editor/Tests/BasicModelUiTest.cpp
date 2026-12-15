@@ -4,9 +4,11 @@
 #include <LuxEditor/Viewport/EngineSceneRenderer.hpp>
 #include <LuxEditor/Viewport/ModelViewportGeometry.hpp>
 #include <LuxEngine/Assets/BasicModelLibrary.hpp>
+#include <LuxEngine/Renderer/Water/SandSurface.hpp>
 #include <LuxEngine/Runtime/ScenePlayer.hpp>
 #include <LuxUI/Widgets.hpp>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -208,6 +210,160 @@ void CheckRedModels(const LuxUI::Image& image) {
                 (x < image.width() / 2 ? left : right)++;
         }
     Check(left > 25 && right > 25, "the imported GLB and glTF textures render on opposite sides");
+    const auto bare = image.pixelColor(138, 40);
+    const auto snow = image.pixelColor(182, 40);
+    std::cout << "Foliage green bare/snow " << bare.green() << "/" << snow.green() << '\n';
+    Check(snow.green() > bare.green() + 15, "snow brightens the matching foliage sample");
+}
+
+void TestSceneLayer(const fs::path& file) {
+    Scene scene;
+    Check(scene.Deserialize(PathUtf8(file)), "load the coastal scene");
+    const auto original = scene.GetSettings();
+    Check(original.renderLayer == "lux.haeundae" &&
+              scene.GetComponentEntityIds<CameraComponent>().size() == 9,
+          "coastal scene includes all cameras");
+    const auto view = ResolveGameViewCamera(scene, 960, 540);
+    Check(view.perspective, "authored camera enables a 3D game view");
+    EngineSceneRenderer::SetForceAllowed(true);
+    EngineSceneRenderer viewport;
+    LuxUI::Image frame, background;
+    auto unsupported = original;
+    unsupported.renderLayer = "test.missing";
+    Check(scene.SetSettings(unsupported) && !viewport.RenderGame(scene, 960, 540, frame) &&
+              !viewport.LastError().isEmpty() && scene.GetEntityCount() == 9,
+          "unknown layer fails without losing entities");
+    Check(scene.SetSettings(original), "restore the registered layer");
+    for (int i = 0; i < 5; ++i) {
+        const bool game = i % 2 == 0;
+        const bool ok = game ? viewport.RenderGame(scene, 960, 540, frame)
+                             : viewport.Render3D(scene, 960, 540, {}, 0, 0, 25, frame, &background,
+                                                 &view.camera3D);
+        Check(ok && !frame.isNull() && background.isNull(), "both views render the full layer");
+        const auto& gpu = *viewport.GetGpuDevice();
+        const auto stats = gpu.GetFrameStats();
+        Check(stats.drawCalls > 100 && stats.computeDispatches >= 3 &&
+                  stats.instancedObjects > 100 && gpu.GetCounters().validationErrors == 0,
+              "ocean FFT and beach instances are submitted");
+    }
+    Check(scene.GetEntityCount() == 9, "rendering does not add duplicate cameras");
+    viewport.Shutdown();
+}
+
+void SandEditorAndPlayer(const fs::path& root) {
+    SandSurface grains;
+    Check(BuildSandSurface({256, 40, .00036, .37, 350159}, grains), "create sediment textures");
+    const auto write = [&](const char* name, const auto& pixels) {
+        const auto path = PathUtf8(root / name);
+        LuxUI::Image map(pixels.data(), 256, 256, LuxUI::Image::Format_RGBA8888);
+        Check(map.save(LuxUI::String::fromUtf8(path), "PNG"), "save sand maps");
+        return path;
+    };
+    const auto color = write("quartz.png", grains.color);
+    const auto normal = write("relief.png", grains.normal);
+    const auto rough = write("roughness.png", grains.roughness);
+    Scene scene;
+    auto camera = scene.CreateEntity("Camera");
+    camera.GetComponent<TransformComponent>().position.z = 3;
+    camera.AddComponent<CameraComponent>().isPerspective = true;
+    auto settings = scene.GetSettings();
+    settings.render3D.environmentColor = {.33, .34, .38};
+    settings.render3D.sun = {{-.355, -.35, -1}, {1, 1, 1}, 2.4f};
+    settings.render3D.temporalAntialiasing = true;
+    settings.render3D.rayTracing.shadows = true;
+    settings.render3D.rayTracing.refractions = true;
+    Check(scene.SetSettings(settings), "enable sand and water lighting");
+    for (float side : {-1.f, 1.f}) {
+        auto sand = scene.CreateEntity(side < 0 ? "Reference" : "Sand");
+        auto& p = sand.GetComponent<TransformComponent>();
+        p.position = {.66 * side, .17, 0};
+        p.scale = {1.19, 1.18, .09};
+        auto& m = sand.AddComponent<MeshRendererComponent>().material;
+        m.alphaMode = MaterialAlphaMode::Opaque;
+        m.albedoColor = {.64f, .43f, .25f, 1};
+        m.specularAntialiasing = true;
+        m.wettingResponse = 1.f;
+        auto& surface = m.surface.emplace();
+        surface.detailScale = 1.f;
+        if (side > 0) {
+            surface.detailColorTexture = color;
+            surface.detailNormalTexture = normal;
+            surface.detailRoughnessTexture = rough;
+        }
+    }
+    auto water = scene.CreateEntity("Sea");
+    water.GetComponent<TransformComponent>().position = {0, -.66, 0};
+    water.GetComponent<TransformComponent>().scale = {6., .08, 4.};
+    auto& waterMaterial = water.AddComponent<MeshRendererComponent>().material;
+    waterMaterial.alphaMode = MaterialAlphaMode::Opaque;
+    waterMaterial.water.emplace().rippleStrength = .46f;
+    const auto path = PathUtf8(root / "Sand.lux");
+    Scene opened;
+    Check(scene.Serialize(path) && opened.Deserialize(path), "reload sand and water materials");
+    const auto inspect = [](const LuxUI::Image& frame, const GpuDevice& device) {
+        const auto contrast = [&](int center) {
+            double sum = 0., square = 0.;
+            for (int y = 81; y < 123; ++y)
+                for (int x = center - 20; x < center + 20; ++x) {
+                    const auto c = frame.pixelColor(x, y).green();
+                    sum += c;
+                    square += c * c;
+                }
+            constexpr double pixels = 40. * 42.;
+            return std::sqrt(std::max(0., square / pixels - sum * sum / (pixels * pixels)));
+        };
+        const double plain = contrast(95), sand = contrast(225);
+        const auto s = device.GetFrameStats();
+        std::cout << "Reference/sand contrast " << plain << "/" << sand << " water motion "
+                  << s.waterMotionDraws << " ray " << s.rayTracedPasses << '\n';
+        Check(sand > plain + 1.5 && s.waterMotionDraws > 0 &&
+                  (!device.GetInfo().rayTracing || s.rayTracedPasses > 0) &&
+                  device.GetCounters().validationErrors == 0,
+              "grain texture, water motion and illumination reach the rendered image");
+        return sand;
+    };
+    EngineSceneRenderer::SetForceAllowed(true);
+    EngineSceneRenderer viewport;
+    PerspectiveCamera view(ToRadians(45), 4. / 3., .1, 100.);
+    view.SetPosition({0, 0, 3});
+    view.SetTarget({});
+    LuxUI::Image image;
+    for (int i = 0; i < 24; ++i) {
+        Check(viewport.Render3D(opened, 320, 240, {}, 0, 0, 3, image, nullptr, &view),
+              "render sand in editor");
+        if (i >= 5 && !viewport.HasPendingMaterialTextures())
+            break;
+    }
+    const auto reference = inspect(image, *viewport.GetGpuDevice());
+    viewport.Shutdown();
+    ScenePlayerOptions options;
+    options.scenePath = path;
+    options.width = 320;
+    options.height = 240;
+    ScenePlayer player(options);
+    Check(player.Initialize() && player.LoadedScene(), "initialize sand scene in player");
+    for (int i = 0; i < 12; ++i)
+        Check(player.RunFrame() == Application::FrameResult::Continue, "render sand in player");
+    Check(player.GetGpuDevice().RequestFrameCapture() &&
+              player.RunFrame() == Application::FrameResult::Continue,
+          "capture sand");
+    GpuFrameCapture pixels;
+    Check(player.GetGpuDevice().ReadFrameCapture(pixels), "read back sand");
+    LuxUI::Image result(pixels.rgba.data(), int(pixels.width), int(pixels.height),
+                        LuxUI::Image::Format_RGBA8888);
+    const auto actual = inspect(result, player.GetGpuDevice());
+    Check(std::abs(reference - actual) < std::max(3., reference * .5),
+          "editor and player retain comparable grain contrast");
+    player.Shutdown();
+    LuxUI::Process process;
+    process.setProgram(LuxUI::String::fromUtf8(LUX_GLTF_TEST_PLAYER));
+    process.setWorkingDirectory(LuxUI::CoreApplication::applicationDirPath());
+    process.setArguments({LuxUI::String::fromUtf8(path), LUX_UI_TEXT("--frames"), LUX_UI_TEXT("12"),
+                          LUX_UI_TEXT("--size"), LUX_UI_TEXT("320"), LUX_UI_TEXT("240")});
+    process.start();
+    Check(process.waitForStarted(10000) && process.waitForFinished(90000) &&
+              process.exitStatus() == LuxUI::Process::NormalExit && process.exitCode() == 0,
+          "LuxPlayer executable runs the test beach");
 }
 
 void GltfEditorAndPlayer(const fs::path& root, bool gpu) {
@@ -273,15 +429,90 @@ void GltfEditorAndPlayer(const fs::path& root, bool gpu) {
     auto camera = document.CreateEntity("Camera");
     camera.GetComponent<TransformComponent>().position.z = 3;
     camera.AddComponent<CameraComponent>().isPerspective = true;
+    uint32 waterId = 0, snowyId = 0;
+    if (gpu) {
+        for (int i = 0; i < 3; ++i) {
+            const bool snowy = i != 0;
+            auto card = document.CreateEntity(snowy ? "Snowy foliage" : "Bare foliage");
+            if (snowy)
+                snowyId = card.GetId();
+            auto& placement = card.GetComponent<TransformComponent>();
+            placement.position = {i * .44 - .22, .8, 0};
+            placement.rotation.x = -ToRadians(45);
+            placement.scale = {.32, .32, .12};
+            auto& sample = card.AddComponent<MeshRendererComponent>().material;
+            sample.gpuInstancing = true;
+            sample.albedoColor = {.095f, .025f, .012f, 1};
+            sample.surface.emplace().model = SurfaceModel::Foliage;
+            sample.surface->foliageSnow = snowy ? 1.f : 0.f;
+        }
+        auto lake = document.CreateEntity("Water");
+        waterId = lake.GetId();
+        auto& transform = lake.GetComponent<TransformComponent>();
+        transform.position = {0, -.79, 0};
+        transform.scale = {8, .08, 6};
+        auto& material = lake.AddComponent<MeshRendererComponent>().material;
+        material.alphaMode = MaterialAlphaMode::Opaque;
+        material.roughness = .11f;
+        material.specularAntialiasing = true;
+        material.water.emplace().rippleStrength = .65f;
+        auto settings = document.GetScene().GetSettings();
+        settings.render3D.temporalAntialiasing = true;
+        settings.render3D.windVelocity = {4, 1};
+        settings.render3D.gpuFrustumCulling = true;
+        settings.render3D.rayTracing.indirectDiffuse = true;
+        settings.render3D.rayTracing.denoiser = true;
+        settings.render3D.rayTracing.shadows = true;
+        Check(document.GetScene().SetSettings(settings), "enable filtered GI in the editor scene");
+    }
     const auto scenePath = project->GetSceneFile();
     Check(document.SaveAs(PathUtf8(scenePath)), "save the editor-authored glTF scene");
     Scene reopened;
     Check(reopened.Deserialize(PathUtf8(scenePath)) &&
-              reopened.GetComponentEntityIds<MeshRendererComponent>().size() == 2 &&
+              reopened.GetComponentEntityIds<MeshRendererComponent>().size() == (gpu ? 6u : 2u) &&
               PathFromUtf8(reopened.GetComponent<MeshRendererComponent>(first.GetId()).meshPath)
                   .is_relative(),
           "reopening preserves the two models and their project-relative paths");
     if (gpu) {
+        const auto& material = reopened.GetComponent<MeshRendererComponent>(snowyId).material;
+        const auto& snow = material.surface;
+        Check(material.gpuInstancing && snow && snow->model == SurfaceModel::Foliage &&
+                  snow->foliageSnow == 1.f,
+              "editor reload preserves foliage snow");
+        const auto& lake = reopened.GetComponent<MeshRendererComponent>(waterId).material;
+        Check(lake.water && lake.water->rippleStrength == .65f && lake.specularAntialiasing,
+              "editor reload preserves the animated water material");
+        const auto& rays = reopened.GetSettings().render3D.rayTracing;
+        Check(rays.indirectDiffuse && rays.denoiser && rays.shadows,
+              "editor preserves GI, filtering and shadows across reload");
+        const auto verifyLighting = [](const GpuDevice& gpu, bool firstFrame) {
+            const auto stats = gpu.GetFrameStats();
+            std::cout << "GPU instance batches " << stats.instancedDrawCalls << '\n';
+            std::cout << "GPU indirect draws " << stats.indirectDrawCalls << '\n';
+            if (gpu.GetInfo().deviceType == "The Forge / Direct3D 12")
+                Check(stats.indirectDrawCalls > 0, "editor and player use GPU visibility");
+            Check(stats.instancedDrawCalls > 0 && stats.instancedObjects >= 2,
+                  "matching saved materials instance in editor and player");
+            std::cout << gpu.GetInfo().deviceType << " ray passes " << stats.rayTracedPasses
+                      << " filters " << stats.rayDenoiserPasses << '\n';
+            if (gpu.GetInfo().rayTracing && gpu.GetInfo().deviceType == "The Forge / Direct3D 12") {
+                Check(stats.rayTracedPasses > 0 && stats.rayDenoiserPasses > 0,
+                      "editor and player both render filtered DXR GI");
+                std::cout << "DXR diffuse history " << stats.rayDiffuseHistoryPasses
+                          << " TAA history " << stats.temporalHistoryPasses << std::endl;
+                Check(stats.rayDiffuseResolvePasses == 1 &&
+                          stats.rayDiffuseHistoryPasses == stats.temporalHistoryPasses &&
+                          (!firstFrame || !stats.rayDiffuseHistoryPasses),
+                      "diffuse history starts clean and follows environment changes");
+            }
+            std::cout << "Water motion draws " << stats.waterMotionDraws << '\n';
+            Check(stats.waterMotionDraws > 0,
+                  "editor and player submit the animated water surface");
+            Check(gpu.GetCounters().validationErrors == 0, "glTF lighting validates");
+            return !gpu.GetInfo().rayTracing ||
+                   gpu.GetInfo().deviceType != "The Forge / Direct3D 12" ||
+                   stats.rayDiffuseHistoryPasses == 1;
+        };
         EngineSceneRenderer::SetForceAllowed(true);
         EngineSceneRenderer renderer;
         PerspectiveCamera view;
@@ -292,6 +523,14 @@ void GltfEditorAndPlayer(const fs::path& root, bool gpu) {
         Check(renderer.Render3D(reopened, 320, 240, {}, 0, 0, 3, frame, nullptr, &view),
               "render the imported meshes in the editing viewport");
         CheckRedModels(frame);
+        verifyLighting(*renderer.GetGpuDevice(), true);
+        bool accumulated = false;
+        for (int i = 0; i < 2 && !accumulated; ++i) {
+            Check(renderer.Render3D(reopened, 320, 240, {}, 0, 0, 3, frame, nullptr, &view),
+                  "render the next editing viewport frame");
+            accumulated = verifyLighting(*renderer.GetGpuDevice(), false);
+        }
+        Check(accumulated, "editor reuses diffuse lighting after environment upload");
         renderer.Shutdown();
 
         ScenePlayerOptions playerOptions;
@@ -308,6 +547,14 @@ void GltfEditorAndPlayer(const fs::path& root, bool gpu) {
         CheckRedModels(LuxUI::Image(capture.rgba.data(), static_cast<int>(capture.width),
                                     static_cast<int>(capture.height),
                                     LuxUI::Image::Format_RGBA8888));
+        verifyLighting(player.GetGpuDevice(), true);
+        accumulated = false;
+        for (int i = 0; i < 2 && !accumulated; ++i) {
+            Check(player.RunFrame() == Application::FrameResult::Continue,
+                  "render the next player frame");
+            accumulated = verifyLighting(player.GetGpuDevice(), false);
+        }
+        Check(accumulated, "player reuses diffuse lighting after environment upload");
         player.Shutdown();
 
         LuxUI::Process process;
@@ -316,9 +563,15 @@ void GltfEditorAndPlayer(const fs::path& root, bool gpu) {
         process.setArguments({LuxUI::String::fromUtf8(PathUtf8(scenePath)), LUX_UI_TEXT("--frames"),
                               LUX_UI_TEXT("2"), LUX_UI_TEXT("--size"), LUX_UI_TEXT("320"),
                               LUX_UI_TEXT("240")});
+        const auto start = std::chrono::steady_clock::now();
         process.start();
-        Check(process.waitForStarted(10000) && process.waitForFinished(30000) &&
-                  process.exitStatus() == LuxUI::Process::NormalExit && process.exitCode() == 0,
+        Check(process.waitForStarted(10000), "start LuxPlayer for the saved editor scene");
+        const bool finished = process.waitForFinished(90000);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        std::cout << "LuxPlayer elapsed " << std::chrono::duration<double>(elapsed).count()
+                  << " s, exit " << process.exitCode() << std::endl;
+        Check(finished, "LuxPlayer did not finish the two-frame scene within 90 seconds");
+        Check(process.exitStatus() == LuxUI::Process::NormalExit && process.exitCode() == 0,
               "LuxPlayer executable runs the scene saved by the editor");
     }
     Close(window);
@@ -339,6 +592,14 @@ int main(int argc, char** argv) {
               "Temporary model test directories are invalid");
         const auto root = PathFromUtf8(files.path().toUtf8().toStdString());
         const std::string_view suite = argc > 1 ? argv[1] : "basic";
+        if (suite == "scene-layer" && argc == 3) {
+            TestSceneLayer(PathFromUtf8(argv[2]));
+            return 0;
+        }
+        if (suite == "sand") {
+            SandEditorAndPlayer(root);
+            return 0;
+        }
         if (suite == "gltf" || suite == "gltf-gpu") {
             GltfEditorAndPlayer(root, suite == "gltf-gpu");
             std::cout << "glTF/GLB editor import, placement and scene persistence passed\n";

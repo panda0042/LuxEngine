@@ -22,7 +22,13 @@ enum class TextureAddressMode { Clamp, Repeat };
 // PerceptualRoughness averages the GGX slope-variance parameter r⁴. NormalVariance
 // stores the length of the mean normal in alpha. NormalMean keeps the mean in RGB and
 // averages the original alpha separately for packed normal/foam maps.
-enum class TextureMipSemantic { Default, NormalVariance, PerceptualRoughness, NormalMean };
+enum class TextureMipSemantic {
+    Default,
+    NormalVariance,
+    PerceptualRoughness,
+    NormalMean,
+    OpaqueColor
+};
 
 struct TextureSampling {
     bool mipmaps = false;
@@ -81,6 +87,10 @@ private:
     friend class GpuDevice;
     friend class Renderer2D;
     friend class Renderer3D;
+    bool Upload(GpuDevice* device, uint32 width, uint32 height, const void* pixelData,
+                std::span<const TextureMipLevel> tail, TextureFilter filter,
+                TextureColorSpace colorSpace, TextureSampling sampling, float alphaMaskCutoff);
+
     std::weak_ptr<Rhi::RenderBackend> owner_;
     uint64 handle_ = 0;
     uint32 width_ = 0;

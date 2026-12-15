@@ -121,7 +121,8 @@ private:
     using PropertyReader =
         std::function<std::optional<std::array<double, 4>>(const AnimationSample&)>;
     AnimationFrame Update(double dt, bool emitEvents, const PropertyReader& readProperty,
-                          bool extractRootMotion);
+                          bool extractRootMotion,
+                          const std::function<bool(const AnimationFrame&)>& apply = {});
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

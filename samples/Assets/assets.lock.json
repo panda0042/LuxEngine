@@ -160,6 +160,14 @@
       "files": 14,
       "version": "2K Boulder 01, Rock 07, and Damp Beach Sand",
       "manifest_sha256": "21af37ea62c240eace583efee0b16363186932548573f6a813e379cea84c75e9"
+    },
+    {
+      "name": "HaeundaeSky",
+      "source": "https://polyhaven.com/",
+      "license": "CC0-1.0",
+      "files": 3,
+      "version": "4K HDR skies",
+      "manifest_sha256": "5706e37ebd715543865fd1f29dd9ea7d79f3de5f114318df600252a4c07dbce4"
     }
   ],
   "admission": "Existing CC0 graphics/audio plus the official Public Domain DungGeunMo Korean font; source grants, archive CRC/SHA-256 and copied-byte roster verified manually."

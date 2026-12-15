@@ -174,8 +174,14 @@ void WritePpmCapture(le::GpuDevice& device, const std::filesystem::path& path) {
     if (!output)
         throw std::runtime_error("캡처 파일을 열지 못했습니다.");
     output << "P6\n" << image.width << ' ' << image.height << "\n255\n";
-    for (size_t index = 0; index < image.rgba.size(); index += 4)
-        output.write(reinterpret_cast<const char*>(image.rgba.data() + index), 3);
+    auto* pixels = image.rgba.data();
+    size_t packed = 0;
+    for (size_t index = 0; index < image.rgba.size(); index += 4) {
+        pixels[packed++] = pixels[index];
+        pixels[packed++] = pixels[index + 1];
+        pixels[packed++] = pixels[index + 2];
+    }
+    output.write(reinterpret_cast<const char*>(pixels), static_cast<std::streamsize>(packed));
     // Final buffered writes can fail at close even when every preceding write succeeded.
     output.close();
     if (!output)

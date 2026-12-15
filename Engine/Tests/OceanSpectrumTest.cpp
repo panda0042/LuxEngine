@@ -147,6 +147,72 @@ void TestBuoyancy() {
           "buoyancy impulse did not lift the Jolt body against gravity");
 }
 
+void TestCurvedSurf() {
+    CoastalArc arc{{13., -8.}, 740.f, 100.f, 5.33f};
+    Check(arc.IsValid() && arc.ShoreX(-8) == 13 && arc.ShoreX(732) == 113,
+          "arc offsets are in metres");
+    Check(arc.ShoreX(-378) == 38 && arc.ShoreX(362) == 38, "shore follows a symmetric quadratic");
+    const auto period = arc.periodSeconds * 64.;
+    double peak = 0, foam = 0, wet = 0, dry = 1, tail = 0;
+    for (int i = 0; i < 740; ++i) {
+        const double t = i / 60.;
+        const Vec2 onShore{arc.ShoreX(553.), 553.};
+        const Vec2 sand{onShore.x - 2.4, onShore.y};
+        const auto sample = arc.Sample(onShore, t, 1.05f);
+        const auto repeat = arc.Sample(onShore, t + period, 1.05f);
+        Check(sample && repeat && sample->normal.y > .7 &&
+                  std::abs(repeat->displacement.y - sample->displacement.y) < .001,
+              "long arc waves wrap without a pop");
+        peak = std::max(peak, sample->displacement.y);
+        foam = std::max(foam, sample->foam);
+        const auto film = arc.Wetness(sand, t, 1.05f);
+        Check(film && *film >= 0 && *film <= 1, "wet film is bounded");
+        wet = std::max(wet, double(*film));
+        dry = std::min(dry, double(*film));
+        const auto wash = arc.Sample(sand, t, 1.05f);
+        if (wash && wash->displacement.y < .05)
+            tail = std::max(tail, double(*film));
+    }
+    Check(peak > .38 && foam > .10, "breakers reach the ends of a kilometre beach");
+    unsigned breaking = 0;
+    for (int i = 0; i < 140; ++i) {
+        const double t = i * .05;
+        if (const auto x = arc.CrestX(553., t, 1.05f)) {
+            const auto sample = arc.Sample({*x, 553.}, t, 1.05f);
+            Check(sample && sample->foam > .08 && sample->displacement.y > .09,
+                  "spray emission follows aerated crests");
+            ++breaking;
+        }
+    }
+    Check(breaking > 18 && breaking < 110 && !arc.CrestX(733, 2, 1) && !arc.CrestX(0, 0, 0) &&
+              !arc.CrestX(0, 2, -1),
+          "spray starts and ends with each breaking wave");
+    Check(wet > .65 && dry < wet - .13 && tail > .46, "sand holds moisture as the wave recedes");
+    for (int i = 0; i < 100; ++i) {
+        const auto wet = arc.Wetness({13.0001, -8}, i * .08, 1.1f).value();
+        const auto dry = arc.Wetness({12.9999, -8}, i * .08, 1.1f).value();
+        Check(std::abs(wet - dry) < .001f, "discontinuous moisture at still water line");
+    }
+    Check(arc.Wetness({-30, 0}, 2, 1) == 0 && arc.Wetness({14, -8}, 0, 1) == 1 &&
+              arc.Wetness({14, -8}, 0, 0) == 0 && arc.Wetness({300, 800}, 2, 1) == 0,
+          "dry land, water, disabled waves and arc ends");
+    Check(arc.Sample({118, 732}, 2, 1)->displacement.y == 0 &&
+              arc.Sample({12, 553}, 2, 1)->displacement.y == 0,
+          "no residual breaker at the boundary or at the old uncurved position");
+    const double bad = std::numeric_limits<double>::quiet_NaN();
+    Check(!arc.Sample({bad, 0}, 0, 1) && !arc.Wetness({}, bad, 1) && !arc.Sample({}, 0, 5),
+          "invalid input rejected");
+    const auto saved = arc;
+    arc.periodSeconds = 0;
+    Check(!arc.IsValid() && !arc.Sample({}, 0, 1) && !arc.Wetness({}, 0, 1),
+          "invalid arc rejected");
+    arc = saved;
+    arc.halfLength = 0;
+    Check(!arc.IsValid(), "zero extent rejected");
+    arc = saved;
+    Check(arc.Sample({13, -8}, 2, 1).has_value(), "valid coast reusable after rejection");
+}
+
 void TestCoastalBreaker() {
     const auto crest = SampleCoastalBreaker({-3.52, 0}, 2, 1.28f);
     const auto advanced = SampleCoastalBreaker({-5.32, 0}, 2.4, 1.28f);
@@ -272,6 +338,7 @@ void TestCoastalSpillingBreaker() {
 int main() {
     try {
         TestSpectrum();
+        TestCurvedSurf();
         TestCoastalBreaker();
         TestCoastalSpillingBreaker();
         TestBuoyancy();

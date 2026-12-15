@@ -1,5 +1,6 @@
 // Tests for the Runtime library: LuxPlayer argument parsing, view fitting and a scene file for
 // the LuxPlayer smoke test.
+#include <LuxEngine/Assets/AssetManager.hpp>
 #include <LuxEngine/Assets/ModelAsset.hpp>
 #include <LuxEngine/ECS/ECS.hpp>
 #include <LuxEngine/Physics/PhysicsEngine.hpp>
@@ -197,6 +198,32 @@ void Assets() {
                   "fixed glTF resources load without the previous diagnostic");
         }
     }
+#if defined(_WIN32)
+    {
+        const auto file = files.root / "triangle.gltf";
+        const auto original = ModelAsset::Load(Utf8Path(file), error);
+        Check(original && error.empty(), "the file identity fixture loads");
+        const auto timestamp = std::filesystem::last_write_time(file);
+        const auto size = std::filesystem::file_size(file);
+        nlohmann::ordered_json edited;
+        {
+            std::ifstream input(file, std::ios::binary);
+            edited = nlohmann::ordered_json::parse(input);
+        }
+        edited["materials"][0]["pbrMetallicRoughness"]["roughnessFactor"] = .4;
+        const auto replacement = files.root / "replacement.gltf";
+        std::ofstream(replacement, std::ios::binary) << edited.dump();
+        std::filesystem::last_write_time(replacement, timestamp);
+        Check(std::filesystem::file_size(replacement) == size,
+              "the replacement deliberately preserves length and modified time");
+        std::filesystem::remove(file);
+        std::filesystem::rename(replacement, file);
+        const auto reloaded = ModelAsset::Load(Utf8Path(file), error);
+        Check(reloaded && error.empty() && reloaded != original &&
+                  std::abs(reloaded->materials.front().roughness - .4) < .001,
+              "the file identity invalidates cached glTF after an equal-metadata replacement");
+    }
+#endif
     {
         const auto original = files.root / "triangle.gltf";
         std::ifstream input(original);
@@ -311,7 +338,141 @@ void PlayerGpu() {
     }
     player.Shutdown();
 }
+
+std::array<int, 3> Pixel(const GpuFrameCapture& capture, uint32 x, uint32 y) {
+    const auto offset = (static_cast<size_t>(y) * capture.width + x) * 4;
+    return {capture.rgba.at(offset), capture.rgba.at(offset + 1), capture.rgba.at(offset + 2)};
+}
+
+SceneSettings FixtureLighting() {
+    SceneSettings settings;
+    settings.render3D.sun.direction = {0, 0, -1};
+    settings.render3D.sun.intensity = 0;
+    settings.render3D.environmentIntensity = 0;
+    settings.render3D.imageBasedLighting = false;
+    settings.render3D.shadows = false;
+    settings.render3D.toneMapping = false;
+    return settings;
+}
+
+void FixtureCamera(Scene& scene) {
+    auto camera = scene.CreateEntity("Camera");
+    camera.GetComponent<TransformComponent>().position.z = 3;
+    camera.AddComponent<CameraComponent>().isPerspective = true;
+}
+
 } // namespace Gltf
+
+int MaterialStreamingGpu() {
+    using namespace LuxEngine;
+    constexpr uint32 side = 1024;
+    constexpr uint64 fullMipBytes = (4ull * side * side * 4 - 4) / 3;
+    RuntimeFiles files;
+    const auto texturePath = files.root / "material.tga";
+    const auto writeTexture = [&](std::array<uint8, 3> rgb) {
+        std::vector<uint8> bytes(18 + size_t(side) * side * 3);
+        bytes[2] = 2;
+        bytes[13] = bytes[15] = side >> 8;
+        bytes[16] = 24;
+        bytes[17] = 32;
+        for (size_t i = 18; i < bytes.size(); i += 3) {
+            bytes[i] = rgb[2];
+            bytes[i + 1] = rgb[1];
+            bytes[i + 2] = rgb[0];
+        }
+        Gltf::WriteModelBytes(texturePath, bytes);
+    };
+    writeTexture({0, 255, 0});
+
+    Scene scene;
+    auto settings = Gltf::FixtureLighting();
+    settings.render3D.sun.intensity = 2;
+    Check(scene.SetSettings(settings), "set material streaming fixture lighting");
+    Gltf::FixtureCamera(scene);
+    auto& material =
+        scene.CreateEntity("Material receiver").AddComponent<MeshRendererComponent>().material;
+    material.alphaMode = MaterialAlphaMode::Opaque;
+    ScenePlayerOptions options;
+    options.scenePath = Gltf::Utf8Path(files.root / "material-streaming.lux");
+    options.width = 320;
+    options.height = 240;
+    Check(scene.Serialize(options.scenePath), "save the material streaming fixture");
+    scene.SetSourcePath(options.scenePath);
+    ScenePlayer player(options);
+    if (!player.Initialize()) {
+        std::cout << "SKIP: scene player GPU/window backend is unavailable\n";
+        return 77;
+    }
+    Check(player.LoadedScene(), "open the material streaming fixture");
+    auto& gpu = player.GetGpuDevice();
+    Renderer3D::Context context(&gpu);
+    const auto cameras =
+        ResolveScenePlayerCameras(scene, static_cast<double>(options.width) / options.height, {});
+    GpuFrameCapture capture;
+    const auto frame = [&] {
+        Check(gpu.RequestFrameCapture() && gpu.BeginFrame() == GpuDevice::FrameStart::Ready,
+              "begin capturing the material fixture");
+        Check(gpu.Clear(0, 0, 0, 1), "clear the material fixture");
+        Renderer3D::ScopedContext selected(context);
+        context.BeginScene(cameras.camera3D, settings.render3D, settings.exposure);
+        scene.OnRender3D();
+        context.EndScene();
+        Check(context.GetLastAssetError().empty(), "render the material fixture without errors");
+        Check(gpu.EndFrame() && gpu.ReadFrameCapture(capture), "capture the material fixture");
+        return gpu.GetFrameStats().uploadBytes;
+    };
+    const auto pixel = [&] { return Gltf::Pixel(capture, capture.width / 2, capture.height / 2); };
+    const auto awaitUpload = [&] {
+        const auto deadline = SDL_GetTicks() + 15000;
+        uint64 bytes = 0;
+        do {
+            SDL_Delay(5);
+            bytes = frame();
+        } while (bytes == 0 && SDL_GetTicks() < deadline);
+        Check(bytes == fullMipBytes && !context.HasPendingMaterialTextures(),
+              "one publication uploads the complete material mip chain");
+        return bytes;
+    };
+
+    frame();
+    Check(frame() == 0, "the fixture is warm before requesting its first texture");
+    const auto fallback = pixel();
+    material.baseColorTexture = "material.tga";
+    Check(frame() == 0 && context.HasPendingMaterialTextures() && pixel() == fallback,
+          "the cold material request stays visible with fallback and performs no upload");
+    const auto coldBytes = awaitUpload();
+    const auto green = pixel();
+    Check(green[1] > green[0] + 35 && green[1] > green[2] + 35,
+          "the uploaded texture colours the actual scene pixels");
+
+    material.baseColorTexture.clear();
+    Check(frame() == 0 && pixel() == fallback, "detaching the texture uses the fallback");
+    material.baseColorTexture = "material.tga";
+    Check(frame() == 0 && !context.HasPendingMaterialTextures() && pixel() == green,
+          "reattaching a warm material keeps its pixels without another upload");
+
+    std::string reloadError;
+    writeTexture({255, 0, 0});
+    Check(AssetManager::ReloadTexture(Gltf::Utf8Path(texturePath), reloadError),
+          "validate the first material replacement");
+    Check(frame() == 0 && context.HasPendingMaterialTextures() && pixel() == green,
+          "a pending replacement keeps the last valid texture");
+    writeTexture({0, 0, 255});
+    Check(AssetManager::ReloadTexture(Gltf::Utf8Path(texturePath), reloadError),
+          "validate a newer material replacement");
+    Check(frame() == 0 && context.HasPendingMaterialTextures() && pixel() == green,
+          "the superseded revision cannot upload on the new request frame");
+    const auto reloadBytes = awaitUpload();
+    const auto blue = pixel();
+    Check(blue[2] > blue[0] + 35 && blue[2] > blue[1] + 35 && frame() == 0 && pixel() == blue,
+          "the newest revision publishes once and renders its blue pixels");
+    std::cout << "Cold/reload full mip bytes: " << coldBytes << '/' << reloadBytes
+              << ", cached green RGB: " << green[0] << ',' << green[1] << ',' << green[2]
+              << ", latest blue RGB: " << blue[0] << ',' << blue[1] << ',' << blue[2] << '\n';
+    context.Shutdown();
+    player.Shutdown();
+    return 0;
+}
 
 using Args = std::vector<std::string>;
 using LuxEngine::ParseScenePlayerArguments;
@@ -682,6 +843,15 @@ void StreamingObserverSkipsInvalidPlayer() {
 }
 
 void FixedUpdateTime() {
+    double elapsed = 0;
+    Check(!LuxEngine::AdvanceStreamingTimer(elapsed, std::numeric_limits<double>::quiet_NaN()) &&
+              !LuxEngine::AdvanceStreamingTimer(elapsed, -1) && elapsed == 0,
+          "invalid time samples leave the streaming clock unchanged");
+    int checks = 0;
+    for (int i = 0; i < 25; ++i)
+        if (LuxEngine::AdvanceStreamingTimer(elapsed, .04))
+            ++checks;
+    Check(checks == 10 && elapsed < 1e-8, "streaming timer retains fractional steps");
     constexpr double step = 1.0 / 30;
     LuxEngine::FixedStepAccumulator clock;
     Check(clock.InterpolationAlpha(step) == 0, "render phase starts at zero");
@@ -698,10 +868,14 @@ void FixedUpdateTime() {
     clock.AddElapsed(step * .51);
     Check(clock.Consume(step), "substep time is carried across frames");
     clock.AddElapsed(5);
+    Check(std::abs(clock.DroppedSeconds() - 4.75) < 1e-8, "clamp is measured");
     for (int i = 0; i < clock.MaxUpdatesPerFrame; ++i)
         Check(clock.Consume(step), "the catch-up cap still permits timely simulation");
     clock.DropBacklog(step);
     Check(!clock.Consume(step), "excess backlog is dropped after catch-up");
+    Check(clock.DroppedSeconds() > 4.75, "unconsumed backlog is counted");
+    clock.Reset();
+    Check(clock.DroppedSeconds() == 0, "reset clears drop metrics");
     Check(clock.InterpolationAlpha(step) == 0, "discarded backlog also resets the render phase");
     Check(clock.InterpolationAlpha(0) == 1 &&
               clock.InterpolationAlpha(std::numeric_limits<double>::quiet_NaN()) == 1,
@@ -966,7 +1140,10 @@ int main(int argc, char** argv) {
             Gltf::Assets();
         else if (suite == "gltf-gpu")
             Gltf::PlayerGpu();
-        else
+        else if (suite == "material-streaming-gpu") {
+            if (const auto result = MaterialStreamingGpu(); result != 0)
+                return result;
+        } else
             throw std::runtime_error("Unknown suite");
         std::cout << suite << ": " << checks << " checks passed\n";
         return 0;

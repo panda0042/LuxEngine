@@ -1,3 +1,4 @@
+#include "SceneComponentData.hpp"
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/PrefabLibrary.hpp>
 #include <LuxEngine/Scene/SceneManager.hpp>
@@ -5,6 +6,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -22,11 +25,68 @@
 namespace LuxEngine {
 namespace {
 namespace fs = std::filesystem;
+
+class SceneWorkers {
+public:
+    ~SceneWorkers() {
+        {
+            std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        ready_.notify_all();
+        for (auto& thread : threads_)
+            thread.join();
+    }
+
+    void Submit(std::function<void()> task) {
+        std::lock_guard lock(mutex_);
+        if (tasks_.size() >= 64)
+            throw std::runtime_error("씬 로드 대기열이 가득 찼습니다.");
+        if (threads_.size() < 4 && idle_ <= tasks_.size())
+            threads_.emplace_back([this] { Run(); });
+        tasks_.push_back(std::move(task));
+        ready_.notify_one();
+    }
+
+private:
+    void Run() {
+        for (;;) {
+            std::function<void()> task;
+            {
+                std::unique_lock lock(mutex_);
+                ++idle_;
+                ready_.wait(lock, [this] { return stopping_ || !tasks_.empty(); });
+                --idle_;
+                if (tasks_.empty())
+                    return;
+                task = std::move(tasks_.front());
+                tasks_.pop_front();
+            }
+            task();
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    bool stopping_ = false;
+    size_t idle_ = 0;
+    std::deque<std::function<void()>> tasks_;
+    std::vector<std::thread> threads_;
+};
+
+SceneWorkers& Workers() {
+    static SceneWorkers workers;
+    return workers;
+}
+
 constexpr std::uintmax_t MaxFileBytes = 64 * 1024 * 1024;
 constexpr std::uintmax_t MaxLoadBytes = 128 * 1024 * 1024;
 constexpr size_t MaxCacheBytes = 64 * 1024 * 1024;
 constexpr size_t MaxReferences = 128;
 constexpr size_t MaxDepth = 16;
+constexpr size_t MaxStreamRegionsPerUpdate = 4;
+constexpr size_t TargetStreamEntitiesPerUpdate = 512;
+constexpr size_t MaxPendingStreamRegions = 8;
 constexpr uint32 MaxEntities = 100000;
 void ValidateInheritance(Scene& scene);
 
@@ -63,10 +123,12 @@ bool SamePath(const fs::path& first, const fs::path& second) {
 std::unique_ptr<Scene> CloneAuthoredScene(Scene& source) {
     std::string data;
     if (!source.SerializeToString(data))
-        throw std::runtime_error("씬 상태를 복사할 수 없습니다.");
+        throw std::runtime_error("씬 상태를 복사할 수 없습니다: " +
+                                 source.GetLastSerializationError());
     auto result = std::make_unique<Scene>();
     if (!result->DeserializeFromString(data))
-        throw std::runtime_error("씬 상태를 복원할 수 없습니다.");
+        throw std::runtime_error("씬 상태를 복원할 수 없습니다: " +
+                                 result->GetLastSerializationError());
     result->SetSourcePath(source.GetSourcePath());
     return result;
 }
@@ -173,6 +235,8 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
     inherit(result.fixedStep, previous.fixedStep, source.fixedStep);
     inherit(result.overrideGravity, previous.overrideGravity, source.overrideGravity);
     inherit(result.physicsSubsteps, previous.physicsSubsteps, source.physicsSubsteps);
+    inherit(result.physicsWorkers, previous.physicsWorkers, source.physicsWorkers);
+    inherit(result.physicsSleeping, previous.physicsSleeping, source.physicsSleeping);
 
     auto& render = result.render3D;
     const auto& oldRender = previous.render3D;
@@ -197,6 +261,9 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
             newRender.screenSpaceAntialiasing);
     inherit(render.temporalAntialiasing, oldRender.temporalAntialiasing,
             newRender.temporalAntialiasing);
+    inherit(render.dlss, oldRender.dlss, newRender.dlss);
+    inherit(render.dlssQuality, oldRender.dlssQuality, newRender.dlssQuality);
+    inherit(render.dlssPreset, oldRender.dlssPreset, newRender.dlssPreset);
     inherit(render.temporalDebugView, oldRender.temporalDebugView, newRender.temporalDebugView);
     inherit(render.temporalSharpness, oldRender.temporalSharpness, newRender.temporalSharpness);
     inherit(render.motionBlurShutter, oldRender.motionBlurShutter, newRender.motionBlurShutter);
@@ -297,6 +364,7 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
     inherit(render.windVelocity.x, oldRender.windVelocity.x, newRender.windVelocity.x);
     inherit(render.windVelocity.y, oldRender.windVelocity.y, newRender.windVelocity.y);
     inherit(render.shadows, oldRender.shadows, newRender.shadows);
+    inherit(render.gpuFrustumCulling, oldRender.gpuFrustumCulling, newRender.gpuFrustumCulling);
     inherit(render.virtualShadows, oldRender.virtualShadows, newRender.virtualShadows);
     inherit(render.cascadedShadows, oldRender.cascadedShadows, newRender.cascadedShadows);
     inherit(render.shadowResolution, oldRender.shadowResolution, newRender.shadowResolution);
@@ -350,33 +418,6 @@ SceneSettings InheritedSettings(const SceneSettings& current, const SceneSetting
     return result;
 }
 
-std::string EntitySignature(Scene& scene, uint32 id, const IdMap& referenceIds) {
-    Scene single;
-    auto entity = single.CreateEntity();
-    if (!single.CopyEntityComponents(scene, id, entity.GetId()))
-        throw std::runtime_error("인스턴스 속성을 비교할 수 없습니다.");
-    std::string externalReferences;
-    if (auto* script = entity.TryGetComponent<ScriptComponent>())
-        for (auto& [name, value] : script->fields)
-            if (auto* reference = std::get_if<ScriptEntityReference>(&value)) {
-                const auto found = referenceIds.find(reference->id);
-                if (reference->id && found == referenceIds.end())
-                    externalReferences += std::to_string(name.size()) + ":" + name + ":" +
-                                          std::to_string(reference->id) + ";";
-                *reference = {found == referenceIds.end() ? 0 : found->second};
-            }
-    if (auto* reference = entity.TryGetComponent<SceneReferenceComponent>()) {
-        reference->baseline.clear();
-        reference->suspended.clear();
-        reference->entityMap.clear();
-        reference->loaded = true;
-    }
-    std::string signature;
-    if (!single.SerializeToString(signature))
-        throw std::runtime_error("인스턴스 속성을 비교할 수 없습니다.");
-    return signature + "\nexternal:" + externalReferences;
-}
-
 bool SameEntity(Scene& current, uint32 local, Scene& previous, uint32 source, const IdMap& map,
                 const IdMap& localReferences, const IdMap& sourceReferences, uint32 container) {
     if (!current.IsAlive(local) || !previous.IsAlive(source))
@@ -388,8 +429,8 @@ bool SameEntity(Scene& current, uint32 local, Scene& previous, uint32 source, co
     const auto* localHierarchy = current.TryGetComponent<HierarchyComponent>(local);
     return current.GetParent(local) == expectedParent &&
            (oldHierarchy && oldHierarchy->group) == (localHierarchy && localHierarchy->group) &&
-           EntitySignature(current, local, localReferences) ==
-               EntitySignature(previous, source, sourceReferences);
+           SameAuthoredComponents(current, local, previous, source, localReferences,
+                                  sourceReferences);
 }
 
 void RewritePaths(Scene& scene, const fs::path& owner, const fs::path* destination, size_t depth);
@@ -557,35 +598,7 @@ void SceneManager::RebaseImportedEntityPaths(Scene& target, uint32 entity,
 }
 
 std::unique_ptr<Scene> SceneManager::CloneForComposition(Scene& source) {
-    auto result = CloneAuthoredScene(source);
-    result->nextEntityId_ = source.nextEntityId_;
-    for (auto entity : source.GetEntities()) {
-        const auto id = entity.GetId();
-        if (const auto* animation = entity.TryGetComponent<AnimationComponent>()) {
-            auto& copy = result->GetComponent<AnimationComponent>(id);
-            copy.currentTime = animation->currentTime;
-            copy.playbackStarted = animation->playbackStarted;
-            copy.asset = animation->asset;
-            copy.loadedPath = animation->loadedPath;
-            copy.pendingEvents = animation->pendingEvents;
-        }
-        if (const auto* animator = entity.TryGetComponent<AnimatorComponent>()) {
-            auto& copy = result->GetComponent<AnimatorComponent>(id);
-            copy.player = animator->player;
-            copy.loadedPath = animator->loadedPath;
-            copy.pendingEvents = animator->pendingEvents;
-        }
-        if (const auto* model = entity.TryGetComponent<ModelAnimationComponent>()) {
-            auto& copy = result->GetComponent<ModelAnimationComponent>(id);
-            copy.mixedPose = model->mixedPose;
-            copy.poseRevision = model->poseRevision;
-            copy.poseOwner = model->poseOwner;
-            copy.playbackStarted = model->playbackStarted;
-        }
-        if (const auto* body = entity.TryGetComponent<Rigidbody2DComponent>())
-            result->GetComponent<Rigidbody2DComponent>(id).isGrounded = body->isGrounded;
-    }
-    return result;
+    return source.CloneRuntimeState();
 }
 
 void SceneManager::CommitComposition(Scene& target, Scene& staged) {
@@ -595,6 +608,17 @@ void SceneManager::CommitComposition(Scene& target, Scene& staged) {
     if (!target.ApplyState(staged, true))
         throw std::runtime_error("합성 씬 상태를 적용할 수 없습니다.");
 }
+
+struct SceneManager::StreamLoad {
+    SceneLoadResult source;
+    std::shared_ptr<Scene> prepared;
+    std::string baseline, suspended;
+};
+
+struct SceneManager::StreamRegion {
+    uint32 root;
+    StreamLoad load;
+};
 
 struct SceneManager::State {
     struct CacheEntry {
@@ -608,7 +632,8 @@ struct SceneManager::State {
         std::weak_ptr<int> lifetime;
         uint32 root = 0;
         std::string path;
-        std::future<SceneLoadResult> future;
+        std::future<StreamLoad> future;
+        std::optional<StreamLoad> ready;
     };
 
     struct FailedStream {
@@ -617,6 +642,7 @@ struct SceneManager::State {
         uint32 root = 0;
         std::string path;
         std::chrono::steady_clock::time_point retry;
+        bool unloading = false;
     };
 
     mutable std::mutex mutex;
@@ -627,6 +653,9 @@ struct SceneManager::State {
     // Streaming state is accessed only by the caller's scene-update thread.
     std::vector<StreamJob> streams;
     std::vector<FailedStream> failedStreams;
+    SceneStreamingStats streamingStats;
+    std::weak_ptr<int> observerLifetime;
+    Vec3 lastObserver;
 
     void Store(std::map<std::string, CacheEntry>& cache, const std::string& key, std::string data,
                std::vector<Stamp> dependencies, uint64 expectedGeneration) {
@@ -690,7 +719,8 @@ struct SceneManager::State {
     }
 
     std::shared_ptr<Scene> LoadResolved(const fs::path& requested, LoadContext& context,
-                                        const fs::path& spriteAssetRoot = {});
+                                        const fs::path& spriteAssetRoot = {},
+                                        std::string* validated = nullptr);
     void RefreshOne(Scene& target, uint32 root, Scene& source, bool reset = false);
     SceneLoadResult LoadTop(const fs::path& requested, bool preload,
                             std::optional<uint64> submittedGeneration = std::nullopt);
@@ -1024,7 +1054,8 @@ void SceneManager::State::RefreshOne(Scene& target, uint32 root, Scene& source, 
 
 std::shared_ptr<Scene> SceneManager::State::LoadResolved(const fs::path& requested,
                                                          LoadContext& context,
-                                                         const fs::path& spriteAssetRoot) {
+                                                         const fs::path& spriteAssetRoot,
+                                                         std::string* validated) {
     const auto path = Canonical(requested);
     if (context.stack.size() >= MaxDepth)
         throw std::runtime_error("씬 참조의 중첩 한도 16단계를 넘었습니다.");
@@ -1035,7 +1066,8 @@ std::shared_ptr<Scene> SceneManager::State::LoadResolved(const fs::path& request
     try {
         auto result = std::make_shared<Scene>();
         if (!result->DeserializeWithSource(Read(path, context), Utf8(path), Utf8(spriteAssetRoot)))
-            throw std::runtime_error("씬 파일 형식이 올바르지 않습니다: " + Utf8(path));
+            throw std::runtime_error("씬 파일 형식이 올바르지 않습니다: " + Utf8(path) + " " +
+                                     result->GetLastSerializationError());
         if (PrefabLibrary::IsPrefabPath(path) && result->GetChildren(0).size() != 1)
             throw std::runtime_error("프리팹은 최상위 오브젝트 하나를 포함해야 합니다.");
         result->SetSourcePath(Utf8(path));
@@ -1064,6 +1096,8 @@ std::shared_ptr<Scene> SceneManager::State::LoadResolved(const fs::path& request
         std::string verify;
         if (result->GetEntityCount() > MaxEntities || !result->SerializeToString(verify))
             throw std::runtime_error("합성 씬이 저장 가능한 크기 한도를 넘었습니다.");
+        if (validated)
+            *validated = std::move(verify);
         context.stack.pop_back();
         return result;
     } catch (...) {
@@ -1103,11 +1137,9 @@ SceneLoadResult SceneManager::State::LoadTop(const fs::path& requested, bool pre
         LoadContext context;
         context.force = preload;
         context.cacheGeneration = currentGeneration;
-        auto scene = LoadResolved(path, context);
+        std::string snapshot;
+        auto scene = LoadResolved(path, context, {}, preload ? &snapshot : nullptr);
         if (preload) {
-            std::string snapshot;
-            if (!scene->SerializeToString(snapshot))
-                throw std::runtime_error("프리로드한 씬 상태를 보관할 수 없습니다.");
             Store(preloadCache, key, std::move(snapshot), std::move(context.dependencies),
                   currentGeneration);
         }
@@ -1170,14 +1202,68 @@ std::future<SceneLoadResult> SceneManager::LoadAsync(const fs::path& path) {
         return future;
     }
     try {
-        std::thread([state, submitted, promise, submittedGeneration] {
+        Workers().Submit([state, submitted, promise, submittedGeneration] {
             auto result = state->LoadTop(submitted, false, submittedGeneration);
             --state->activeJobs;
             promise->set_value(std::move(result));
-        }).detach();
+        });
     } catch (const std::exception& error) {
         --state->activeJobs;
         promise->set_value({nullptr, error.what()});
+    }
+    return future;
+}
+
+std::future<SceneManager::StreamLoad>
+SceneManager::LoadStreamAsync(fs::path path, uint32 root,
+                              const SceneReferenceComponent& reference) {
+    auto promise = std::make_shared<std::promise<StreamLoad>>();
+    auto future = promise->get_future();
+    const auto state = state_;
+    uint64 generation;
+    {
+        std::lock_guard lock(state->mutex);
+        generation = state->generation;
+    }
+    StreamLoad result;
+    if (reference.mode != SceneReferenceMode::Inherited && !reference.suspended.empty() &&
+        !reference.baseline.empty()) {
+        result.baseline = reference.baseline;
+        result.suspended = reference.suspended;
+    }
+    if (state->activeJobs.fetch_add(1) >= 8) {
+        --state->activeJobs;
+        result.source = {nullptr, "동시에 로드할 수 있는 씬은 8개입니다.", true};
+        promise->set_value(std::move(result));
+        return future;
+    }
+    try {
+        Workers().Submit([state, promise, path = std::move(path), root, generation,
+                          result = std::move(result)]() mutable {
+            try {
+                result.source = state->LoadTop(path, false, generation);
+                std::string current;
+                if (result.source && !result.baseline.empty() &&
+                    result.source.scene->SerializeToString(current) && current == result.baseline) {
+                    auto prepared = std::make_shared<Scene>();
+                    if (prepared->DeserializeFromString(result.suspended) &&
+                        prepared->IsAlive(root))
+                        result.prepared = std::move(prepared);
+                }
+                if (!result.prepared) {
+                    result.baseline.clear();
+                    result.suspended.clear();
+                }
+            } catch (...) {
+                result.prepared.reset();
+            }
+            --state->activeJobs;
+            promise->set_value(std::move(result));
+        });
+    } catch (const std::exception& error) {
+        --state->activeJobs;
+        result.source = {nullptr, error.what()};
+        promise->set_value(std::move(result));
     }
     return future;
 }
@@ -1212,11 +1298,11 @@ std::future<SceneLoadResult> SceneManager::PreloadAsync(const fs::path& path) {
         return future;
     }
     try {
-        std::thread([state, submitted, promise, submittedGeneration] {
+        Workers().Submit([state, submitted, promise, submittedGeneration] {
             auto result = state->LoadTop(submitted, true, submittedGeneration);
             --state->activeJobs;
             promise->set_value(std::move(result));
-        }).detach();
+        });
     } catch (const std::exception& error) {
         --state->activeJobs;
         promise->set_value({nullptr, error.what()});
@@ -1398,12 +1484,15 @@ bool SceneManager::RevertInstance(Scene& target, uint32 root, std::string& error
     }
 }
 
-void SceneManager::RestoreSubtree(Scene& target, uint32 root) {
+void SceneManager::RestoreSubtree(Scene& target, uint32 root, Scene* prepared) {
     auto reference = target.GetComponent<SceneReferenceComponent>(root);
     if (reference.suspended.empty())
         return;
-    Scene snapshot;
-    if (!snapshot.DeserializeFromString(reference.suspended) || !snapshot.IsAlive(root))
+    Scene decoded;
+    if (!prepared && !decoded.DeserializeFromString(reference.suspended))
+        throw std::runtime_error("언로드된 씬 상태를 복원할 수 없습니다.");
+    auto& snapshot = prepared ? *prepared : decoded;
+    if (!snapshot.IsAlive(root))
         throw std::runtime_error("언로드된 씬 상태를 복원할 수 없습니다.");
     const auto mapping = target.ImportEntitiesInternal(snapshot, {root}, 0, false, true);
     if (mapping.empty())
@@ -1479,28 +1568,33 @@ void SceneManager::RestoreSubtree(Scene& target, uint32 root) {
     PruneMaps(target);
 }
 
-void SceneManager::UnloadSubtree(Scene& target, uint32 root) {
+void SceneManager::UnloadSubtree(Scene& target, uint32 root, bool isolated) {
     auto& reference = target.GetComponent<SceneReferenceComponent>(root);
     if (!reference.loaded)
         return;
-    Scene snapshot;
-    std::unordered_set<uint32> anchors;
-    target.StageRegion(snapshot, {root}, anchors);
-    snapshot.GetComponent<SceneReferenceComponent>(root).suspended.clear();
     std::string suspended;
-    if (!snapshot.SerializeToString(suspended))
-        throw std::runtime_error("언로드할 씬의 상태를 보관할 수 없습니다.");
+    if (isolated) {
+        reference.suspended.clear();
+        if (!target.SerializeToString(suspended))
+            throw std::runtime_error("언로드할 씬의 상태를 보관할 수 없습니다.");
+    } else {
+        Scene snapshot;
+        std::unordered_set<uint32> anchors;
+        target.StageRegion(snapshot, {root}, anchors);
+        snapshot.GetComponent<SceneReferenceComponent>(root).suspended.clear();
+        if (!snapshot.SerializeToString(suspended))
+            throw std::runtime_error("언로드할 씬의 상태를 보관할 수 없습니다.");
+    }
     target.DestroySubtrees(target.GetChildren(root));
     reference.suspended = std::move(suspended);
     reference.loaded = false;
     reference.entityMap.clear();
 }
 
-void SceneManager::ApplyStreaming(
-    Scene& target, const std::vector<uint32>& unloads,
-    const std::vector<std::pair<uint32, std::shared_ptr<Scene>>>& loads) {
+SceneStreamingStats SceneManager::ApplyStreaming(Scene& target, const std::vector<uint32>& unloads,
+                                                 const std::vector<StreamRegion>& loads) {
     auto roots = unloads;
-    for (const auto& [root, source] : loads)
+    for (const auto& [root, load] : loads)
         roots.push_back(root);
     Scene staged;
     std::unordered_set<uint32> anchors;
@@ -1509,14 +1603,26 @@ void SceneManager::ApplyStreaming(
     for (const auto id : anchors)
         affected.erase(id);
     auto references = target.PrepareRegionReferences(staged, affected);
+    SceneStreamingStats stats;
     for (const auto root : unloads)
-        if (staged.IsAlive(root))
-            UnloadSubtree(staged, root);
-    for (const auto& [root, source] : loads)
-        if (staged.IsAlive(root))
-            state_->RefreshOne(staged, root, *source);
+        if (staged.IsAlive(root)) {
+            UnloadSubtree(staged, root, unloads.size() == 1 && loads.empty());
+            ++stats.unloadedRegions;
+        }
+    for (const auto& [root, load] : loads)
+        if (staged.IsAlive(root)) {
+            const auto& reference = staged.GetComponent<SceneReferenceComponent>(root);
+            if (reference.mode != SceneReferenceMode::Inherited && !reference.loaded &&
+                load.prepared && reference.suspended == load.suspended &&
+                reference.baseline == load.baseline)
+                RestoreSubtree(staged, root, load.prepared.get());
+            else
+                state_->RefreshOne(staged, root, *load.source.scene);
+            ++stats.loadedRegions;
+        }
     if (!target.CommitRegion(staged, anchors, affected, references))
         throw std::runtime_error("씬 스트리밍 상태를 적용할 수 없습니다.");
+    return stats;
 }
 
 bool SceneManager::UnloadInstance(Scene& target, uint32 root, std::string& error) {
@@ -1548,6 +1654,7 @@ bool SceneManager::ConfigureStreaming(Scene& target, uint32 root, Vec2 center, f
             throw std::runtime_error("씬 참조 루트를 선택해 주세요.");
         auto& reference = target.GetComponent<SceneReferenceComponent>(root);
         reference.streamCenter = center;
+        reference.streamCenterZ.reset();
         reference.streamLoadRadius = loadRadius;
         reference.streamUnloadRadius = unloadRadius;
         return true;
@@ -1557,14 +1664,54 @@ bool SceneManager::ConfigureStreaming(Scene& target, uint32 root, Vec2 center, f
     }
 }
 
+bool SceneManager::ConfigureStreaming3D(Scene& target, uint32 root, Vec3 center, float loadRadius,
+                                        float unloadRadius, std::string& error) {
+    if (!std::isfinite(center.z)) {
+        error = "스트리밍 중심의 Z 좌표가 올바르지 않습니다.";
+        return false;
+    }
+    if (!ConfigureStreaming(target, root, {center.x, center.y}, loadRadius, unloadRadius, error))
+        return false;
+    target.GetComponent<SceneReferenceComponent>(root).streamCenterZ = center.z;
+    return true;
+}
+
 bool SceneManager::UpdateStreaming(Scene& target, Vec2 observer, std::string& error,
                                    bool* changed) {
+    return UpdateStreamingImpl(target, {observer.x, observer.y, 0}, false, {}, error, changed);
+}
+
+bool SceneManager::UpdateStreaming3D(Scene& target, Vec3 observer, std::string& error,
+                                     bool* changed, Vec3 lookAhead) {
+    return UpdateStreamingImpl(target, observer, true, lookAhead, error, changed);
+}
+
+bool SceneManager::UpdateStreamingImpl(Scene& target, Vec3 observer, bool spatial, Vec3 lookAhead,
+                                       std::string& error, bool* changed) {
     error.clear();
+    auto& stats = state_->streamingStats;
+    stats = {};
     if (changed)
         *changed = false;
     try {
-        if (!std::isfinite(observer.x) || !std::isfinite(observer.y))
+        const auto finite = [](Vec3 v) {
+            return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+        };
+        if (!finite(observer) || !finite(observer + lookAhead))
             throw std::runtime_error("스트리밍 관찰 좌표가 올바르지 않습니다.");
+        if (spatial) {
+            const auto lifetime = target.Lifetime();
+            if (lookAhead.Dot(lookAhead) == 0 &&
+                state_->observerLifetime.lock() == lifetime.lock()) {
+                const auto movement = observer - state_->lastObserver;
+                const auto length = std::hypot(movement.x, movement.y, movement.z);
+                if (length > 0 && length < 100)
+                    lookAhead = movement * std::min(2.0, 25 / length);
+            }
+            state_->observerLifetime = lifetime;
+            state_->lastObserver = observer;
+        }
+        const auto predicted = observer + lookAhead;
         std::erase_if(state_->streams, [&](const auto& job) {
             return job.lifetime.expired() ||
                    (job.owner == &target &&
@@ -1576,29 +1723,65 @@ bool SceneManager::UpdateStreaming(Scene& target, Vec2 observer, std::string& er
                     !target.HasComponent<SceneReferenceComponent>(failure.root));
         });
         std::vector<uint32> unloads;
-        std::vector<std::pair<uint32, std::shared_ptr<Scene>>> loads;
-        for (const auto root : ReferenceRoots(target)) {
+        std::vector<StreamRegion> loads;
+        size_t scheduledEntities = 0;
+        const auto now = std::chrono::steady_clock::now();
+        const auto schedule = [&](size_t entities) {
+            const auto count = unloads.size() + loads.size();
+            if (count >= MaxStreamRegionsPerUpdate ||
+                (count && scheduledEntities + entities > TargetStreamEntitiesPerUpdate))
+                return false;
+            scheduledEntities += entities;
+            return true;
+        };
+        const auto distanceSquared = [](const SceneReferenceComponent& reference, Vec3 point) {
+            const auto dx = reference.streamCenter.x - point.x;
+            const auto dy = reference.streamCenter.y - point.y;
+            const auto dz = reference.streamCenterZ ? *reference.streamCenterZ - point.z : 0;
+            return dx * dx + dy * dy + dz * dz;
+        };
+        auto roots = ReferenceRoots(target);
+        if (spatial)
+            std::stable_sort(roots.begin(), roots.end(), [&](uint32 first, uint32 second) {
+                const auto priority = [&](uint32 id) {
+                    const auto& reference = target.GetComponent<SceneReferenceComponent>(id);
+                    return distanceSquared(reference,
+                                           reference.streamCenterZ ? predicted : observer);
+                };
+                return priority(first) < priority(second);
+            });
+        for (const auto root : roots) {
             const auto& reference = target.GetComponent<SceneReferenceComponent>(root);
+            if (!spatial && reference.streamCenterZ)
+                continue;
             const auto streamMatches = [&](const auto& job) {
                 return job.owner == &target && job.root == root;
             };
-            const double dx = static_cast<double>(reference.streamCenter.x) - observer.x;
-            const double dy = static_cast<double>(reference.streamCenter.y) - observer.y;
-            const double distanceSquared = dx * dx + dy * dy;
+            const double distance = distanceSquared(reference, observer);
             const bool enabled = reference.streamLoadRadius > 0;
+            const auto loadRadiusSquared = reference.streamLoadRadius * reference.streamLoadRadius;
+            const auto unloadRadiusSquared =
+                reference.streamUnloadRadius * reference.streamUnloadRadius;
             const bool inside =
-                enabled && distanceSquared <= static_cast<double>(reference.streamLoadRadius) *
-                                                  reference.streamLoadRadius;
-            const bool outside =
-                enabled && distanceSquared > static_cast<double>(reference.streamUnloadRadius) *
-                                                 reference.streamUnloadRadius;
+                enabled && (distance <= loadRadiusSquared ||
+                            (reference.streamCenterZ && distance <= unloadRadiusSquared &&
+                             distanceSquared(reference, predicted) <= loadRadiusSquared));
+            const bool outside = enabled && distance > unloadRadiusSquared;
             if (!enabled || (!reference.loaded && !inside)) {
                 std::erase_if(state_->streams, streamMatches);
                 std::erase_if(state_->failedStreams, streamMatches);
                 continue;
             }
             if (reference.loaded) {
-                if (outside)
+                std::erase_if(state_->streams, streamMatches);
+                const auto failed = std::find_if(state_->failedStreams.begin(),
+                                                 state_->failedStreams.end(), streamMatches);
+                const bool retryLater = outside && failed != state_->failedStreams.end() &&
+                                        failed->unloading && failed->path == reference.path &&
+                                        now < failed->retry;
+                if (!retryLater)
+                    std::erase_if(state_->failedStreams, streamMatches);
+                if (outside && !retryLater && schedule(reference.entityMap.size()))
                     unloads.push_back(root);
                 continue;
             }
@@ -1621,91 +1804,110 @@ bool SceneManager::UpdateStreaming(Scene& target, Vec2 observer, std::string& er
             if (pending == state_->streams.end()) {
                 const auto failed = std::find_if(state_->failedStreams.begin(),
                                                  state_->failedStreams.end(), streamMatches);
-                if (failed != state_->failedStreams.end() && failed->path == pathText &&
-                    std::chrono::steady_clock::now() < failed->retry)
+                if (failed != state_->failedStreams.end() && !failed->unloading &&
+                    failed->path == pathText && now < failed->retry)
                     continue;
                 std::erase_if(state_->failedStreams, streamMatches);
-                if (state_->activeJobs.load() >= 8)
+                if (state_->activeJobs.load() >= 8 ||
+                    state_->streams.size() >= MaxPendingStreamRegions)
                     continue;
-                state_->streams.push_back(
-                    {&target, target.Lifetime(), root, pathText, LoadAsync(path)});
+                state_->streams.push_back({&target,
+                                           target.Lifetime(),
+                                           root,
+                                           pathText,
+                                           LoadStreamAsync(path, root, reference),
+                                           {}});
                 continue;
             }
-            if (pending->future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-                continue;
-            auto future = std::move(pending->future);
-            state_->streams.erase(pending);
             const auto defer = [&](const std::string& reason) {
                 state_->failedStreams.push_back(
-                    {&target, target.Lifetime(), root, pathText,
-                     std::chrono::steady_clock::now() + std::chrono::seconds(3)});
+                    {&target, target.Lifetime(), root, pathText, now + std::chrono::seconds(3)});
                 if (error.empty())
                     error = reason;
             };
-            try {
-                auto loaded = future.get();
-                if (!loaded) {
-                    if (!loaded.retryable)
-                        defer(loaded.error);
+            if (!pending->ready) {
+                if (pending->future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
                     continue;
-                }
-                if (!target.GetSourcePath().empty()) {
-                    const auto origin = Canonical(Path(target.GetSourcePath()));
-                    const auto dependencies = ReferenceRoots(*loaded.scene);
-                    const bool cyclic =
-                        SamePath(origin, path) ||
-                        std::any_of(dependencies.begin(), dependencies.end(), [&](uint32 id) {
-                            return SamePath(
-                                origin,
-                                Canonical(Path(
-                                    loaded.scene->GetComponent<SceneReferenceComponent>(id).path)));
-                        });
-                    if (cyclic) {
-                        defer("씬 스트리밍 참조에 순환 관계가 있습니다.");
+                try {
+                    auto loaded = pending->future.get();
+                    if (!loaded.source) {
+                        if (!loaded.source.retryable)
+                            defer(loaded.source.error);
+                        state_->streams.erase(pending);
                         continue;
                     }
+                    if (!target.GetSourcePath().empty()) {
+                        const auto origin = Canonical(Path(target.GetSourcePath()));
+                        const auto dependencies = ReferenceRoots(*loaded.source.scene);
+                        const bool cyclic =
+                            SamePath(origin, path) ||
+                            std::any_of(dependencies.begin(), dependencies.end(), [&](uint32 id) {
+                                return SamePath(
+                                    origin,
+                                    Canonical(Path(loaded.source.scene
+                                                       ->GetComponent<SceneReferenceComponent>(id)
+                                                       .path)));
+                            });
+                        if (cyclic)
+                            throw std::runtime_error("씬 스트리밍 참조에 순환 관계가 있습니다.");
+                    }
+                    pending->ready = std::move(loaded);
+                } catch (const std::exception& failure) {
+                    state_->streams.erase(pending);
+                    defer(failure.what());
+                    continue;
                 }
-                loads.emplace_back(root, std::move(loaded.scene));
-            } catch (const std::exception& failure) {
-                defer(failure.what());
             }
+            if (!schedule(pending->ready->source.scene->GetEntityCount()))
+                continue;
+            loads.push_back({root, std::move(*pending->ready)});
+            state_->streams.erase(pending);
         }
         if (loads.empty() && unloads.empty())
             return error.empty();
+        const auto startApply = std::chrono::steady_clock::now();
         try {
-            ApplyStreaming(target, unloads, loads);
+            stats = ApplyStreaming(target, unloads, loads);
             if (changed)
                 *changed = true;
         } catch (const std::exception&) {
-            const auto applyOne = [&](uint32 root, const std::shared_ptr<Scene>& source) {
+            const auto applyOne = [&](uint32 root, const StreamLoad* source) {
                 if (!target.HasComponent<SceneReferenceComponent>(root))
                     return;
                 try {
-                    if (source)
-                        ApplyStreaming(target, {}, {{root, source}});
-                    else
-                        ApplyStreaming(target, {root}, {});
+                    const auto applied = source ? ApplyStreaming(target, {}, {{root, *source}})
+                                                : ApplyStreaming(target, {root}, {});
+                    stats.loadedRegions += applied.loadedRegions;
+                    stats.unloadedRegions += applied.unloadedRegions;
                     if (changed)
                         *changed = true;
                 } catch (const std::exception& failure) {
                     if (error.empty())
                         error = failure.what();
-                    if (source)
-                        state_->failedStreams.push_back(
-                            {&target, target.Lifetime(), root, source->GetSourcePath(),
-                             std::chrono::steady_clock::now() + std::chrono::seconds(3)});
+                    const auto& reference = target.GetComponent<SceneReferenceComponent>(root);
+                    state_->failedStreams.push_back(
+                        {&target, target.Lifetime(), root,
+                         source ? source->source.scene->GetSourcePath() : reference.path,
+                         now + std::chrono::seconds(3), !source});
                 }
             };
             for (const auto root : unloads)
-                applyOne(root, {});
+                applyOne(root, nullptr);
             for (const auto& [root, source] : loads)
-                applyOne(root, source);
+                applyOne(root, &source);
         }
+        stats.applyTimeMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startApply)
+                .count();
         return error.empty();
     } catch (const std::exception& failure) {
         error = failure.what();
         return false;
     }
+}
+
+SceneStreamingStats SceneManager::GetStreamingStats() const {
+    return state_->streamingStats;
 }
 
 bool SceneManager::Save(Scene& scene, const fs::path& targetPath, const fs::path& previousPath,

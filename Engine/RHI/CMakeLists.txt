@@ -7,5 +7,6 @@ lux_engine_module(RHI
     HEADERS
         Public/LuxEngine/Renderer/RHI/Buffer.hpp
         Public/LuxEngine/Renderer/RHI/GpuDevice.hpp
+        Public/LuxEngine/Renderer/RHI/Material3D.hpp
         Public/LuxEngine/Renderer/RHI/Texture.hpp
 )

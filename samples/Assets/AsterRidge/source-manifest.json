@@ -1,0 +1,31 @@
+{
+  "name": "AsterRidge",
+  "source": "samples/AsterRidge/BakeSnow.py",
+  "method": "Deterministic procedural snow and glacier ice color, tangent-space normal and linear roughness",
+  "files": [
+    {
+      "path": "snow-albedo.png",
+      "sha256": "f67e727b43f92c4085b4c498f58fd13dd2e59c57126d784f108750f1dd8b31a5"
+    },
+    {
+      "path": "snow-normal.png",
+      "sha256": "d94a66b8354a64a12b43ef1dfbf5d6060f023af279403c395cc7ac4891eb74aa"
+    },
+    {
+      "path": "snow-roughness.png",
+      "sha256": "398ac4a66e66315e462279823665e700487cc8f4e8d747d76f118200fe98a4da"
+    },
+    {
+      "path": "ice-albedo.png",
+      "sha256": "6423df6980a19bbfc9dd249ac5317ec079ad23c6c0a71668ed6a3b008fdd4fac"
+    },
+    {
+      "path": "ice-normal.png",
+      "sha256": "09b1abf808e7a55f3a09ed4721f1361e3eed910587250066c90f2c7e83fc85df"
+    },
+    {
+      "path": "ice-roughness.png",
+      "sha256": "538edb4ba78ddbc51b31672b2a4a1f467bb8601145134cab34c5d23b45bcbf1a"
+    }
+  ]
+}

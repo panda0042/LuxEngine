@@ -81,6 +81,7 @@ LuxEngine/
 ```
 
 Ninja는 컴파일러 환경이 설정된 개발자 셸에서 `.\tools\Build.ps1 -Ninja -Config Debug`로 빌드합니다.
+이전에 MSVC 헤더 의존성이 기록되지 않은 Ninja 빌드 디렉터리는 한 번 새로 구성하고 전체 빌드합니다. 새 구성에서는 컴파일러가 실제로 출력하는 `/showIncludes` 접두사를 Ninja에 전달합니다.
 
 ### 방법 C: CMake CLI
 
@@ -91,7 +92,7 @@ ctest --test-dir build/vs2026 -C Debug -L headless --output-on-failure
 .\build\vs2026\bin\Debug\SampleBasic2D.exe
 ```
 
-Release 빌드는 `cmake --build --preset vs2026-release`를 사용합니다. `LUX_BUILD_TESTS=OFF`로 테스트 빌드를 제외할 수 있습니다. 엔진만 빌드할 때는 `LUX_BUILD_EDITOR=OFF`를 사용합니다.
+Release 빌드는 `cmake --build --preset vs2026-release`를 사용합니다. `LUX_BUILD_TESTS=OFF`로 테스트 빌드를 제외할 수 있습니다. 에디터는 `LUX_BUILD_EDITOR=OFF`, 실행 샘플은 `LUX_BUILD_SAMPLES=OFF`로 제외할 수 있습니다.
 
 Linux·macOS의 단일 구성 빌드는 다음과 같이 실행합니다. 의존성이 별도 위치라면 `CMAKE_PREFIX_PATH` 등을 추가합니다.
 
@@ -101,7 +102,7 @@ cmake --build build/desktop
 ctest --test-dir build/desktop -L headless --output-on-failure
 ```
 
-주요 실행 타깃은 `LuxEditor`, `LuxPlayer`, `SampleBasic2D`, `SamplePhysics2D`, `SampleInputBindings`, `SampleForestSurvivor`, `SamplePandaGarden`, `SampleRainyCreek`입니다. 샘플 조작과 에셋 출처는 [샘플 문서](docs/Samples.md)를 참고하세요.
+주요 실행 타깃은 `LuxEditor`, `LuxPlayer`, `SampleBasic2D`, `SamplePhysics2D`, `SampleInputBindings`, `SampleForestSurvivor`, `SamplePandaGarden`, `SampleRainyCreek`, [`SampleHaeundae`](samples/Haeundae/README.md)입니다. 샘플 조작과 에셋 출처는 [샘플 문서](docs/Samples.md)를 참고하세요.
 
 ## 5. 창 표시 및 네임스페이스·타깃 규약
 
@@ -155,6 +156,8 @@ ctest --test-dir build/desktop -L headless --output-on-failure
 ## 7. API 규약과 현재 범위
 
 `GetComponent`는 없는 엔티티·컴포넌트에 예외를 발생시키며 조회 중 데이터를 만들지 않습니다. 중복 `AddComponent`도 오류입니다. 씬 복원은 새 ID를 부여하므로 기존 Entity 핸들은 무효화됩니다. `GetEntities()`로 복원한 엔티티를 얻습니다. 사용자 정의 컴포넌트가 있으면 저장은 실패하며 데이터를 조용히 버리지 않습니다.
+
+반복 재생하는 WAV는 `AudioEngine::PrepareClip`으로 준비한 뒤 `PlayClip`으로 재생할 수 있습니다. `TryPlaySound`는 파일 로드 실패와 동시 재생 한도 초과를 구분합니다. `AssetManager::LoadMeshShared`는 읽기 전용 메시를 반환하며 명시적으로 다시 로드해도 기존 핸들은 이전 데이터를 유지합니다.
 
 엔진 객체와 에셋 캐시는 씬 소유 스레드에서 사용합니다. GPU 버퍼·텍스처는 디바이스 수명과 연결하며 사용 중인 자원의 해제는 GPU 제출 완료 뒤에 처리합니다. 초기화·프레임·그리기 호출의 반환값과 `GetLastError()`로 실패 원인을 확인합니다. 프레임 통계와 메모리 API의 현재 구현·검증 범위는 [The Forge 문서](docs/TheForge.md)와 [런타임 검증 기록](docs/RuntimeFoundationValidation.md)을 참고하세요.
 

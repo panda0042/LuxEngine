@@ -3,7 +3,9 @@
 #include <LuxEngine/Core/Math.hpp>
 #include <LuxEngine/Renderer/Renderer2D/Renderer2D.hpp>
 #include <LuxEngine/Renderer/Renderer3D/Renderer3D.hpp>
+#include <LuxUI/Framework.hpp>
 #include <LuxUI/Widgets.hpp>
+#include <chrono>
 #include <functional>
 #include <memory>
 
@@ -38,6 +40,7 @@ public:
     // automatic recovery.
     bool EnsureReady();
     bool IsReady() const;
+    bool HasPendingMaterialTextures() const;
     void Shutdown();
     void Reset();
     // worldBounds: left, top (larger y), right, bottom in world units.
@@ -63,6 +66,8 @@ public:
 
     LuxEngine::uint32 GetRecoveryCount() const noexcept;
     double LastRenderMs() const;
+    void QueueProfileWork(double updateMs, double streamingMs);
+    std::vector<LuxUI::FrameSample> TakeFrameSamples();
 
     // Disabled for offscreen/minimal Qt platforms unless SetForceAllowed(true) or
     // LUX_EDITOR_FORCE_GPU_VIEWPORT is set, and disabled when LUX_EDITOR_SOFTWARE_VIEWPORT is set.
@@ -81,6 +86,7 @@ private:
                          LuxEngine::uint32 initialHeight = 360);
     bool BeginViewportFrame(LuxEngine::uint32 width, LuxEngine::uint32 height);
     bool ReadbackToImage(LuxUI::Image& output);
+    void RecordFrame(std::chrono::steady_clock::time_point start);
 
     struct State;
     struct MeshPreview;
@@ -89,6 +95,8 @@ private:
     LuxEngine::uint64 previewRevision_ = 0;
     bool attempted_ = false;
     double lastRenderMs_ = 0;
+    double pendingUpdateMs_ = 0, pendingStreamingMs_ = 0;
+    std::deque<LuxUI::FrameSample> frameSamples_;
     bool rendering_ = false;
     bool pendingShutdown_ = false;
     LuxEngine::uint32 recoveries_ = 0;

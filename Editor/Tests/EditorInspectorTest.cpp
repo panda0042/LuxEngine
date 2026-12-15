@@ -42,7 +42,7 @@ void TestFields(LuxUI::Application& app, const LuxUI::String& directory) {
     auto& transform = entity.GetComponent<TransformComponent>();
     transform.position = {0, 200000, .1234567f};
     transform.rotation = {.1234567f, .456789f, .8765432f};
-    transform.scale = {.0001234f, 1.234567f, 7.654321f};
+    transform.scale = {.0001234f, .734567f, 7.654321f};
     const auto originalTransform = transform;
     auto& sprite = entity.AddComponent<SpriteRendererComponent>();
     sprite.color = {1.234567f, -.25f, .1234567f, .9876543f};
@@ -67,7 +67,15 @@ void TestFields(LuxUI::Application& app, const LuxUI::String& directory) {
     animation.clip.AddKeyframe({0, {}, {}, {1, 1, 1}});
     const float originalDuration = animation.clip.duration;
     const LuxUI::String path = directory + LUX_UI_TEXT("/inspector.lux");
-    Check(scene.Serialize(path.toUtf8().toStdString()), "inspector fixture saves");
+    const auto destination = path.toUtf8().toStdString();
+    Check(scene.Serialize(destination), "inspector fixture saves");
+    entity.GetComponent<TransformComponent>().scale.y = 1.234567f;
+    Check(!scene.Serialize(destination), "oversized scaled collider is rejected");
+    Scene preserved;
+    Check(preserved.Deserialize(destination), "failed save preserves inspector fixture");
+    CheckTransform(preserved.GetComponent<TransformComponent>(entity.GetId()), originalTransform);
+    entity.GetComponent<TransformComponent>() = originalTransform;
+    Check(scene.Serialize(destination), "inspector fixture can be saved again");
     LuxUI::Settings().clear();
     LuxUI::Settings().setValue(LUX_UI_TEXT("lastScene"), path);
     EditorWindow window;
@@ -117,6 +125,16 @@ void TestFields(LuxUI::Application& app, const LuxUI::String& directory) {
     auto* mipmaps = window.findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("materialMipmaps"));
     auto* address = window.findChild<LuxUI::ComboBox*>(LUX_UI_TEXT("materialAddressMode"));
     auto* anisotropic = window.findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("materialAnisotropic"));
+    auto* instancing = window.findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("materialGpuInstancing"));
+    Check(instancing && !instancing->isChecked(), "inspector exposes optional GPU instancing");
+    instancing->setChecked(true);
+    Check(selected().GetComponent<MeshRendererComponent>().material.gpuInstancing,
+          "GPU instancing reaches the selected material");
+    undo->undo();
+    Check(!instancing->isChecked() &&
+              !selected().GetComponent<MeshRendererComponent>().material.gpuInstancing,
+          "GPU instancing undo restores both material and inspector");
+    undo->redo();
     auto* specularAA =
         window.findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("materialSpecularAntialiasing"));
     Check(alphaMode && alphaCutoff && doubleSided && mipmaps && address && anisotropic &&
@@ -156,7 +174,8 @@ void TestFields(LuxUI::Application& app, const LuxUI::String& directory) {
               !editedMaterial.textureSampling.mipmaps &&
               editedMaterial.textureSampling.addressMode == TextureAddressMode::Clamp &&
               !editedMaterial.textureSampling.anisotropic && editedMaterial.normalScale == 2 &&
-              editedMaterial.occlusionStrength == .4f && editedMaterial.specularAntialiasing,
+              editedMaterial.occlusionStrength == .4f && editedMaterial.specularAntialiasing &&
+              editedMaterial.gpuInstancing,
           "material controls preserve authored settings");
     auto* tileGroup = Group(window, "TILEMAP");
     const auto dimensions = tileGroup->findChildren<LuxUI::SpinBox*>();
@@ -232,6 +251,8 @@ void TestFields(LuxUI::Application& app, const LuxUI::String& directory) {
     Check(reopened.Open(path.toUtf8().toStdString()), "edited scene reopens");
     reopened.Select(selected().GetId());
     CheckTransform(reopened.GetSelected().GetComponent<TransformComponent>(), expectedTransform);
+    Check(reopened.GetSelected().GetComponent<MeshRendererComponent>().material.gpuInstancing,
+          "save and reopen preserve GPU instancing");
     Check(reopened.GetSelected().GetComponent<AnimationComponent>().clip.duration ==
               originalDuration,
           "save and reopen preserve untouched precision");

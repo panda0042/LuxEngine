@@ -183,6 +183,8 @@ enum class TemporalDebugView : uint32 {
     Transparency
 };
 
+enum class DlssPreset : uint32 { Quality, Performance, UltraPerformance };
+
 struct Render3DSettings {
     Render3DMode mode = Render3DMode::Pbr;
     DirectionalLight sun{{.5f, -1.0f, .5f}, {1.0f, .98f, .95f}, 1.0f};
@@ -201,6 +203,7 @@ struct Render3DSettings {
     RayTracingSettings rayTracing;
     VolumetricFogSettings fog;
     bool virtualShadows = false;
+    bool gpuFrustumCulling = false;
     bool cascadedShadows =
         false; // Four stabilized directional shadow splits with view-depth blending.
     WaterReflectionSettings waterReflection;
@@ -212,7 +215,8 @@ struct Render3DSettings {
     // Bounded recovery of local luminance detail in the temporal resolve (0..1).
     float temporalSharpness = .3f;
     bool dlss = false;
-    bool dlssQuality = false;
+    bool dlssQuality = false; // Enables upscaling instead of native DLAA.
+    DlssPreset dlssPreset = DlssPreset::Quality;
     // Shutter duration as a fraction of the previous rendered frame interval (0 disables blur).
     float motionBlurShutter = 0.f;
     TemporalDebugView temporalDebugView = TemporalDebugView::Off;

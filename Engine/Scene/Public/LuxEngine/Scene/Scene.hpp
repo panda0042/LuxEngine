@@ -4,6 +4,7 @@
 #include <LuxEngine/Core/Core.hpp>
 #include <LuxEngine/ECS/ECS.hpp>
 #include <LuxEngine/Physics/PhysicsWorld.hpp>
+#include <LuxEngine/Renderer/Renderer3D/Render3DSettings.hpp>
 #include <algorithm>
 #include <iosfwd>
 #include <optional>
@@ -16,6 +17,8 @@
 #include <vector>
 
 namespace LuxEngine {
+template <class T> inline constexpr bool RuntimeOnlyComponent = false;
+
 class Entity;
 class ScenePhysicsWorld;
 class SceneManager;
@@ -31,6 +34,9 @@ struct SceneSettings {
     bool overrideGravity = false;
     float fixedStep = 1.0f / 60.0f;
     uint32 physicsSubsteps = 1;
+    uint32 physicsWorkers = 0;
+    bool physicsSleeping = false;
+    std::string renderLayer;
 };
 
 class LUX_API Scene {
@@ -43,7 +49,11 @@ public:
     Scene& operator=(Scene&&) = delete;
     std::vector<Entity> GetEntities();
     bool Raycast3D(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit3D& hit,
-                   uint32 ignoreEntity = 0, bool includeTriggers = false) const;
+                   uint32 ignoreEntity = 0, bool includeTriggers = false,
+                   PhysicsQueryTargets targets = PhysicsQueryTargets::All) const;
+    bool Overlap3D(Vec3 center, const OverlapShape3D& shape, std::vector<uint32>& results,
+                   uint32 ignoreEntity = 0, bool includeTriggers = false,
+                   PhysicsQueryTargets targets = PhysicsQueryTargets::All) const;
     bool GetVelocity3D(uint32 entity, Vec3& velocity) const;
     bool SetVelocity3D(uint32 entity, Vec3 velocity);
     bool AddImpulse3D(uint32 entity, Vec3 impulse);
@@ -57,6 +67,33 @@ public:
     std::vector<Entity> GetEntitiesIn2DLayerOrder();
     Entity CreateEntity(const std::string& name = "Entity");
     void DestroyEntity(Entity entity);
+    void DestroyEntities(const std::vector<uint32>& roots);
+    using ChildIndex = std::unordered_map<uint32, std::vector<uint32>>;
+    ChildIndex BuildChildIndex() const;
+
+    class LUX_API WorldMatrices {
+    public:
+        explicit WorldMatrices(const Scene& scene);
+        Mat4 World(uint32 id);
+        TransformComponent Transform(uint32 id, const Mat4& world) const;
+
+    private:
+        const Scene& scene_;
+        std::vector<uint32> chain_;
+        std::unordered_map<uint32, Mat4> parents_;
+    };
+
+    struct MeshPass {
+        struct Asset {
+            Ref<ModelAsset> model;
+            std::string error;
+        };
+
+        std::unordered_map<std::string, Asset> models;
+    };
+
+    Material3D ResolveMaterial(uint32 id) const;
+    void SubmitMesh(MeshPass& pass, uint32 id, const Mat4& world, const Material3D& material) const;
     bool SetParent(uint32 child, uint32 parent = 0, bool keepWorld = true);
     uint32 GetParent(uint32 child) const;
     std::vector<uint32> GetChildren(uint32 parent) const;
@@ -83,27 +120,20 @@ public:
     void SetSourcePath(std::string path);
 
     void OnUpdate(double dt);
+    bool PrepareAnimationAssets(std::string& error);
     void UpdateAnimations(double dt, bool emitEvents = true);
     void ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, double dt,
                              bool rootMotion = false);
     void OnRender();
     void OnRender3D();
+    void OnRender3D(MeshPass& pass);
     std::string ResolveAssetPath(const std::string& path) const;
 
     // BeginContact events from the most recent 2D physics step, including sensors.
     const std::vector<Collision2DEvent>& GetCollisionEvents2D() const;
     const std::vector<Collision3DEvent>& GetCollisionEvents3D() const;
-    enum class SaveFault {
-        None,
-        TempWriteFailure,
-        DiskFull,
-        ReplaceAccessDenied,
-        ReplaceFailedAfterBackup,
-        BackupRestoreFailure
-    };
-    static void InjectSaveFault(SaveFault fault, uint32 count = 1);
-    static void ClearSaveFaults();
     static std::string GetLastSaveError();
+    const std::string& GetLastSerializationError() const noexcept;
 
     bool Serialize(const std::string& filepath);
     bool Serialize(const std::string& filepath, std::string* writtenData);
@@ -132,6 +162,7 @@ public:
 
     // Query a component pool directly without allocating/sorting every entity in the scene.
     template <class T> std::vector<uint32> GetComponentEntityIds() const;
+    template <class T, class F> void ForEachComponent(F&& visit) const;
 
     template <class T> void RemoveComponent(uint32 id);
 
@@ -141,8 +172,13 @@ private:
     friend class ScriptRuntime;
     class AnimationBindings;
     using RootMotionDeltas = std::unordered_map<uint32, Vec3>;
-    void UpdateAnimations(double dt, bool emitEvents, RootMotionDeltas* physicsMotion);
-    void ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, double dt, bool rootMotion,
+    using FrameModels = std::unordered_map<std::string, Ref<ModelAsset>>;
+    void UpdateAnimations(double dt, bool emitEvents, RootMotionDeltas* physicsMotion,
+                          FrameModels& models);
+    void RetainModels(const FrameModels& models);
+    void ApplyAnimationTracks(uint32 owner, const AnimationFrame& frame, bool rootMotion,
+                              AnimationBindings& bindings);
+    bool ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, double dt, bool rootMotion,
                              AnimationBindings& bindings, RootMotionDeltas* physicsMotion);
     void ResetPhysicsTiming();
     bool SetWorldTransform(uint32 id, const TransformComponent& value, bool planar);
@@ -151,6 +187,7 @@ private:
         LUX_API virtual ~PoolBase();
         virtual void Erase(uint32 id) = 0;
         virtual bool Empty() const = 0;
+        virtual bool RuntimeOnly() const = 0;
         virtual bool Contains(uint32 id) const = 0;
     };
 
@@ -160,6 +197,7 @@ private:
         void Erase(uint32 id) override;
 
         bool Empty() const override;
+        bool RuntimeOnly() const override;
 
         bool Contains(uint32 id) const override;
     };
@@ -185,6 +223,7 @@ private:
                            const std::string& assetRoot);
     bool DeserializeJson(const std::string& data);
     bool ValidateForSerialization();
+    static const std::unordered_set<std::type_index>& SceneComponentTypes();
     void AdoptLoadedScene(Scene& parsed);
     void StageRegion(Scene& staged, const std::vector<uint32>& roots,
                      std::unordered_set<uint32>& anchors) const;
@@ -200,6 +239,7 @@ private:
     bool CommitRegion(Scene& staged, const std::unordered_set<uint32>& anchors,
                       const std::unordered_set<uint32>& affected, RegionReferences& references);
     void DestroySubtrees(const std::vector<uint32>& roots);
+    std::unique_ptr<Scene> CloneRuntimeState();
     void RepairReferenceLinks();
     friend class ScenePhysicsWorld;
     enum class PhysicsCollider {
@@ -237,7 +277,7 @@ private:
     std::unordered_map<uint32, CharacterMotion> characterMotions_;
     std::vector<Collision3DEvent> collisionEvents3D_;
     std::vector<Collision2DEvent> collisionEvents2D_;
-    std::vector<uint32> updateBuffer_;
+    std::string serializationError_;
     std::unordered_map<std::string, Ref<ModelAsset>> modelAssets_;
     SceneSettings settings_;
     std::string sourcePath_;

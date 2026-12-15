@@ -9,12 +9,14 @@ STRUCT(MeshOutput)
     DATA(float3, normal, TEXCOORD2);
     DATA(float4, options, TEXCOORD3);
     DATA(float3, objectPosition, TEXCOORD5);
+    DATA(FLAT(uint), drawIndex, TEXCOORD6);
 };
 
 #include "LuxBrdf.h"
 #include "LuxSubsurface.h"
 #include "LuxSurfaceBrdf.h"
 #include "LuxSurfaceWeather.h"
+#include "LuxCoastalBreaker.h"
 #include "LuxAirOptics.h"
 float3 AerialPerspective(float3 radiance,float3 pos) {
     const float distance=length(pos-gScene.camera.xyz);
@@ -276,6 +278,30 @@ float4 CoastalFoamLayers(float2 world, float2 footprint, float depth, float dept
                                                          0.46f * tornRibbon + 0.14f * bubblesMix) *
                                                 smoothstep(0.21f, 0.66f, ribbonDensity) +
                                                 film + 0.14f * backwash);
+    if (gScene.coastalArc.z > 0.0f) {
+        const float px = max(footprint.x, footprint.y);
+        const float2 drift = folded + float2(0.75f, -0.25f) * time;
+        const float2 curl = float2(ribbonDensity, tears) - 0.5f;
+        const float2 current = drift + curl * 0.24f;
+        const float sheet = FilteredFoamNoise(current * float2(3.0f, 5.0f), 5.0f * px);
+        const float threads = FilteredFoamNoise((current + 0.087f * curl) *
+                              float2(10.0f, 14.0f), 14.0f * px);
+        const float pearls = FilteredFoamNoise(current * 31.0f, 31.0f * px);
+        const float torn = saturate(0.49f * sheet + 0.29f * threads + 0.22f * pearls);
+        const float lace = 1.0f - smoothstep(0.025f, 0.12f, abs(torn - 0.54f));
+        const float air = smoothstep(0.32f, 0.69f, torn + 0.14f * curl.x);
+        const float shoulder = smoothstep(0.07f, 0.32f, cap + 0.70f * apron);
+        const float face = shoulder * saturate(0.14f + 0.46f * air + 0.30f * lace +
+                                                0.18f * crestCore + 0.27f * (foamPacket - 0.5f));
+        const float thin = visibleBottom * (1.0f - smoothstep(0.026f, 0.30f, depth));
+        const float surf = thin * smoothstep(0.001f, 0.027f + 0.08f * depthFootprint, depth);
+        const float strand = 0.13f + 0.56f * lace + 0.31f * air;
+        const float wash = surf * strand * saturate(0.19f + 0.55f * ribbonDensity +
+                                                   0.35f * backwash + 0.41f * apronBand);
+        const float layer = saturate(face + (1.0f - face) * (wash + swash * 0.47f));
+        return float4(whitewater + layer * (1.0f - whitewater), crestDensity,
+                      max(wash, swash), 0.35f * foamPacket + 0.65f * torn);
+    }
     return float4(whitewater + swash * (1.0f - whitewater), crestDensity, swash,
                   0.49f * foamPacket + 0.51f * tears);
 }
@@ -313,23 +339,6 @@ float3 WaterRayCorrection(float3 position, float3 normal, float3 direction,
 }
 
 #ifdef LUX_WATER_TEMPORAL
-float2 EncodeWaterNormal(float3 normal)
-{
-    normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
-    const float2 signXY = float2(normal.x >= 0.0f ? 1.0f : -1.0f,
-                                 normal.y >= 0.0f ? 1.0f : -1.0f);
-    return normal.z >= 0.0f ? normal.xy : (1.0f - abs(normal.yx)) * signXY;
-}
-
-float3 DecodeWaterNormal(float2 encoded)
-{
-    float3 normal = float3(encoded, 1.0f - abs(encoded.x) - abs(encoded.y));
-    const float fold = saturate(-normal.z);
-    normal.xy += float2(encoded.x >= 0.0f ? -fold : fold,
-                        encoded.y >= 0.0f ? -fold : fold);
-    return normalize(normal);
-}
-
 float3 WaterReflectionHistory(float3 position, float3 normal, float3 viewRay, float eyeDepth,
                               float2 screenPosition, float hitDistance, float3 current,
                               out(float4) guide)
@@ -337,7 +346,7 @@ float3 WaterReflectionHistory(float3 position, float3 normal, float3 viewRay, fl
     const bool hit = hitDistance >= 0.0f;
     const float3 virtualPoint = position + viewRay * max(hitDistance, 0.0f);
     const float virtualDepth = eyeDepth + max(hitDistance, 0.0f) * dot(viewRay, gScene.forward.xyz);
-    guide = float4(EncodeWaterNormal(normal), min(eyeDepth, 65504.0f),
+    guide = float4(EncodeRayNormal(normal), min(eyeDepth, 65504.0f),
                    hit ? min(virtualDepth, 65504.0f) : -min(eyeDepth, 65504.0f));
     if (gScene.waterTemporal.x <= 0.5f)
         return current;
@@ -375,17 +384,17 @@ float3 WaterReflectionHistory(float3 position, float3 normal, float3 viewRay, fl
         UNROLL for (int x = 0; x < 2; ++x)
         {
             const int2 pixel = min(first + int2(x, y), last);
-            const float4 previousGuide = LoadTex2D(gWaterPreviousGuide, NO_SAMPLER, pixel, 0);
+            const float4 previousGuide = LoadTex2D(gPreviousRayGuide, NO_SAMPLER, pixel, 0);
             if (previousGuide.z <= 0.0f || (previousGuide.w > 0.0f) != hit)
                 continue;
             const float surfaceDifference = abs(previousGuide.z - receiverDepth);
             const float hitDifference = abs(abs(previousGuide.w) - previousClip.w);
             if (surfaceDifference >= receiverTolerance || hitDifference >= virtualTolerance)
                 continue;
-            const float normalAgreement = dot(normal, DecodeWaterNormal(previousGuide.xy));
+            const float normalAgreement = dot(normal, DecodeRayNormal(previousGuide.xy));
             if (normalAgreement <= 0.985f)
                 continue;
-            const float4 previous = LoadTex2D(gWaterPreviousReflection, NO_SAMPLER, pixel, 0);
+            const float4 previous = LoadTex2D(gPreviousRayLighting, NO_SAMPLER, pixel, 0);
             if (previous.a <= 0.0f)
                 continue;
             const float bilinear = (x == 0 ? 1.0f - fraction.x : fraction.x) *
@@ -439,7 +448,8 @@ float ReprojectWaterHit(float3 position, float3 normal, out(float3) color)
         return 0.0f;
     const float3 centerRay = (position - gLights.camera.xyz) / clip.w;
     const float planeCosine = dot(centerRay, normal);
-    if (abs(planeCosine) < 0.12f)
+    const float slopeConfidence = smoothstep(0.045f, 0.205f, abs(planeCosine));
+    if (slopeConfidence <= 0.0f)
         return 0.0f;
 
     const float2 projectedPixel = uv * gScene.frameSize.xy - 0.5f;
@@ -456,7 +466,7 @@ float ReprojectWaterHit(float3 position, float3 normal, out(float3) color)
             if (pixel.x < 0 || pixel.y < 0 || pixel.x >= limit.x || pixel.y >= limit.y)
                 continue;
             const float denominator = planeCosine + dot(float2(pixel) - projectedPixel, depthSlope);
-            if (denominator * planeCosine <= 0.0f || abs(denominator) < 0.12f)
+            if (denominator * planeCosine <= 0.0f || abs(denominator) < 0.022f)
                 continue;
             const float expectedDepth = clip.w * planeCosine / denominator;
             const float depth = LoadTex2D(gOpaqueDepth, NO_SAMPLER, pixel, 0).r;
@@ -472,7 +482,7 @@ float ReprojectWaterHit(float3 position, float3 normal, out(float3) color)
     }
     color /= max(accepted, 1e-5f);
     const float edge = min(min(uv.x, 1.0f - uv.x), min(uv.y, 1.0f - uv.y));
-    return smoothstep(0.0f, 0.065f, edge) * accepted;
+    return smoothstep(0.0f, 0.065f, edge) * accepted * slopeConfidence;
 }
 #endif
 
@@ -806,7 +816,13 @@ float3 WaterSurface(MeshOutput In, float3 normal, float3 waveNormal, float3 tint
         : 1.0f;
     float sunRoughness = glintRoughness;
     float3 sunNormal = n;
-    if (coastalWater && gScene.coastalShore.x > 0.0f && filterReflection) {
+    if (!coastalWater && filterReflection) {
+        const float3 halfVector = SafeDirection(v - gLights.direction.xyz, n);
+        const float3 slopeDx = ddx(n - halfVector), slopeDy = ddy(n - halfVector);
+        const float variance = min(.0025f, .16f * (dot(slopeDx, slopeDx) + dot(slopeDy, slopeDy)));
+        const float alpha = glintRoughness * glintRoughness;
+        sunRoughness = sqrt(sqrt(saturate(max(alpha * alpha, variance) + .0000054f)));
+    } else if (coastalWater && gScene.coastalShore.x > 0.0f && filterReflection) {
         sunNormal = SafeDirection(lerp(n, faceWave, 0.30f), n);
         const float3 halfVector = SafeDirection(v - gLights.direction.xyz, sunNormal);
         const float3 slopeDx = ddx(sunNormal - halfVector), slopeDy = ddy(sunNormal - halfVector);
@@ -872,16 +888,20 @@ float3 WaterSurface(MeshOutput In, float3 normal, float3 waveNormal, float3 tint
 // Port of Shaders/Modern.frag.hlsl (Basic.frag.hlsl with lit = true and MODERN_3D): writes linear
 // HDR colour; LuxTone.frag.fsl applies exposure, tone mapping and sRGB encoding.
 float4 ShadeScene(MeshOutput In, bool frontFacing
-#ifdef LUX_WATER_TEMPORAL
-                  , out(float4) reflectionHistory, out(float4) reflectionGuide
+#if defined(LUX_WATER_TEMPORAL) || defined(LUX_DIFFUSE_TEMPORAL)
+                  , out(float4) rayHistory, out(float4) rayGuide
 #endif
                   )
 {
-#ifdef LUX_WATER_TEMPORAL
-    reflectionHistory = float4(0, 0, 0, 0);
-    reflectionGuide = float4(0, 0, 0, 0);
+#if defined(LUX_WATER_TEMPORAL) || defined(LUX_DIFFUSE_TEMPORAL)
+    rayHistory = float4(0, 0, 0, 0);
+    rayGuide = float4(0, 0, 0, 0);
 #endif
-    if (BelowLodCoverage(In.position.xy)) discard;
+    if (BelowLodCoverage(In.position.xy, In.drawIndex)) discard;
+#ifdef LUX_SCREEN_DEPTH_ONLY
+    if (gDraw.options.y <= 0.5f)
+        return float4(0, 0, 0, 1);
+#endif
     const uint maps = uint(round(gDraw.options.w));
     float weight = (maps & 16u) != 0u ? saturate(In.color.a) : 0.0f;
     float2 materialUV = In.uv;
@@ -920,8 +940,11 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
         texel.rgb = lerp(texel.rgb, SampleMaterial(gTerrainColor, materialUV).rgb, weight);
     float4 color = In.color * texel;
     if (gDraw.options.y > 0.5f && gDraw.options.y < 1.5f &&
-        BelowAlphaCutoff(texel.a, In.color.a, In.uv, In.position.xy))
+        BelowAlphaCutoff(texel.a, In.color.a, In.uv, In.position.xy, In.drawIndex))
         discard;
+#ifdef LUX_SCREEN_DEPTH_ONLY
+    return float4(0, 0, 0, 1);
+#endif
     if (gDraw.options.y < 1.5f)
         color.a = 1.0f;
     if (gDraw.previousCoast.w>1.5f) {
@@ -945,6 +968,9 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
         color.rgb = pow(max(color.rgb, 0.0f), float3(2.2f, 2.2f, 2.2f));
         return (color);
     }
+    const uint debug = uint(gScene.shadowMetrics.w);
+    if (debug == 0u && gDraw.options.y > 1.5f && gDraw.water.w <= 1.0f && color.a == 0.0f)
+        discard;
     const bool authoredNormal = dot(In.normal, In.normal) > 1e-10f;
     const float3 faceNormal = authoredNormal ? In.normal : cross(ddy(In.world), ddx(In.world));
     const float lenSq = dot(faceNormal, faceNormal);
@@ -1000,7 +1026,10 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
                 mapped.xy *= gDraw.materialOptions.x;
                 surfaceTangent = tangent;
                 if ((extraMaps & 8u) != 0u) {
-                    const float3 detail = SampleMaterial(gDetailNormal, detailUV).xyz * 2.0f - 1.0f;
+                    const float4 detailSample = SampleMaterial(gDetailNormal, detailUV);
+                    if ((extraMaps & 64u) != 0u)
+                        normalLength *= detailSample.a;
+                    const float3 detail = detailSample.xyz * 2.0f - 1.0f;
                     const float3 a = mapped + float3(0,0,1), b = detail * float3(-1,-1,1);
                     mapped = a * (dot(a,b)/max(.001f,a.z)) - b;
                 }
@@ -1018,7 +1047,6 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
         normal = -normal;
         coatNormal = -coatNormal;
     }
-    const uint debug = uint(gScene.shadowMetrics.w);
     const float3 geometricFace = SafeDirection(cross(ddy(In.world),ddx(In.world)),waveNormal);
     const float3 shadowNormal = geometricFace * (dot(geometricFace,waveNormal)<0.0f ? -1.0f : 1.0f);
     if (debug >= LUX_DEBUG_BASE_COLOR) {
@@ -1046,7 +1074,7 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
         const float3 surface = WaterSurface(In, normal, waveNormal, color.rgb, filteredRoughness,
                                              foamDetail, frontFacing, gDraw.projectionOptions.y > 0.5f
 #ifdef LUX_WATER_TEMPORAL
-                                             , reflectionHistory, reflectionGuide
+                                             , rayHistory, rayGuide
 #endif
                                              );
         return (float4(clamp(AerialPerspective(surface,In.world), 0.0f, 65504.0f), 1.0f));
@@ -1075,7 +1103,19 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
     }
     const float3 geometric = authoredNormal && !frontFacing && gDraw.materialOptions.w > .5f ? -waveNormal : waveNormal;
     float3 wetAlbedo = color.rgb;
+    const float snow = ApplyFoliageSnow(In.objectPosition, waveNormal, geometric, wetAlbedo, normal, rough);
     ApplySurfaceWetness(In.world, geometric, metal, wetAlbedo, normal, rough);
+    if (gScene.coastalArc.z > 0.0f && gDraw.surfaceWeather.y > 0.0f && gDraw.water.w <= 1.0f) {
+        const float2 xz = In.world.xz + gScene.coastalLocal.xy;
+        const float d = xz.x - CoastalArcOffset(xz.y, gScene.coastalArc.z, gScene.coastalArc.w);
+        const float moisture = CoastalFilm(d, xz.y, gScene.coastalLocal.w,
+            gScene.coastalLocal.z, gScene.coastalArc.z) * gDraw.surfaceWeather.y * gScene.coastalShore.x;
+        const float film = smoothstep(0.18f, 0.89f, moisture);
+        wetAlbedo *= lerp(float3(1,1,1), float3(0.46f,0.41f,0.37f), saturate(moisture * 1.34f));
+        rough = lerp(rough, 0.115f, film);
+        normalLength = lerp(normalLength, 1.0f, film);
+        normal = SafeDirection(lerp(normal, geometric, 0.84f * film), geometric);
+    }
     color.rgb = wetAlbedo;
     // The unnormalized mip footprint's first normal moment measures subpixel spread.
     // Add it to GGX alpha² (perceptual roughness to the fourth), then recover roughness.
@@ -1085,7 +1125,7 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
         const float alpha=rough*rough;
         rough=sqrt(sqrt(saturate(alpha*alpha+variance)));
     }
-    float3 result = PrincipledLighting(color.rgb, metal, rough, normal, v, -gLights.direction.xyz, surfaceTangent, coatNormal, thickness, geometric, skinFraction) *
+    float3 result = PrincipledLighting(color.rgb, metal, rough, normal, v, -gLights.direction.xyz, surfaceTangent, coatNormal, thickness, geometric, skinFraction, snow) *
                     gLights.colorIntensity.rgb * max(gLights.colorIntensity.w, 0.0f);
     const bool scattering = int(gDraw.lobes.x) != 2 && max(gDraw.foliage.y, max(gDraw.foliage.z, gDraw.foliage.w)) > 0.0f;
     float curvature = 0.0f;
@@ -1152,7 +1192,7 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
                 const float4 direct = gRestirLighting[receiver + 2u];
                 useRestirDI = direct.z > 0.0f;
                 if (useRestirDI)
-                    result += RestirDirectLighting(direct, In.world, color.rgb, metal, rough, normal, v, surfaceTangent, coatNormal, thickness, geometric, skinFraction);
+                    result += RestirDirectLighting(direct, In.world, color.rgb, metal, rough, normal, v, surfaceTangent, coatNormal, thickness, geometric, skinFraction, snow);
             }
             if (RayEffect(LUX_RAY_DENOISE))
                 denoisedSpec = gRestirLighting[receiver + 4u];
@@ -1182,7 +1222,7 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
                 continue;
 #endif
             const float3 l = SafeDirection(delta, normal);
-            float3 response = PrincipledLighting(color.rgb, metal, rough, normal, v, l, surfaceTangent, coatNormal, thickness, geometric, skinFraction);
+            float3 response = PrincipledLighting(color.rgb, metal, rough, normal, v, l, surfaceTangent, coatNormal, thickness, geometric, skinFraction, snow);
             if (scattering)
                 response += SubsurfaceDiffuse(color.rgb, metal, normal, l, curvature, thickness) * skinFraction;
             result += response * sourceColor.rgb * max(sourceColor.w, 0.0f) * falloff * falloff;
@@ -1220,7 +1260,11 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
         screenHit = HierarchicalReflection(In.world, normal, reflect(-v, normal), rough);
 #ifdef LUX_RAY_QUERY
     if (RayEffect(2u | 8u | LUX_RESTIR_GI | 64u))
-        result += RayEnvironmentLighting(color.rgb, metal, rough, normal, v, In.world, In.position.xy, restirGI, denoisedSpec, screenHit, bent, diffuseVisibility, specularVisibility) * materialAO;
+        result += RayEnvironmentLighting(color.rgb, metal, rough, normal, v, In.world, In.position.xy, restirGI, denoisedSpec, screenHit, bent, diffuseVisibility, specularVisibility
+#ifdef LUX_DIFFUSE_TEMPORAL
+            , In.objectPosition, In.drawIndex, rayHistory, rayGuide
+#endif
+            ) * materialAO;
     else
 #endif
         result += EnvironmentLighting(color.rgb, metal, rough, normal, v, screenHit, bent, diffuseVisibility, specularVisibility) * materialAO;
@@ -1241,20 +1285,20 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
 #endif
 }
 
-#ifdef LUX_WATER_TEMPORAL
-STRUCT(WaterTemporalOutput)
+#if defined(LUX_WATER_TEMPORAL) || defined(LUX_DIFFUSE_TEMPORAL)
+STRUCT(RayTemporalOutput)
 {
     DATA(float4, color, SV_Target0);
-    DATA(float4, reflectionHistory, SV_Target1);
-    DATA(float4, reflectionGuide, SV_Target2);
+    DATA(float4, rayHistory, SV_Target1);
+    DATA(float4, rayGuide, SV_Target2);
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
-WaterTemporalOutput PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
+RayTemporalOutput PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
 {
     INIT_MAIN;
-    WaterTemporalOutput Out;
-    Out.color = ShadeScene(In, frontFacing, Out.reflectionHistory, Out.reflectionGuide);
+    RayTemporalOutput Out;
+    Out.color = ShadeScene(In, frontFacing, Out.rayHistory, Out.rayGuide);
     RETURN(Out);
 }
 #else
