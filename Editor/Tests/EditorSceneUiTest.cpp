@@ -1062,7 +1062,8 @@ void SettingsPrecisionAndHistoryBound() {
             fieldsFound = fields.size() >= 11;
             if (changeExposure && fieldsFound) {
                 fields[4]->setValue(.7);
-                if (auto* field = dialog->findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("gpuFrustumCulling")))
+                if (auto* field =
+                        dialog->findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("gpuFrustumCulling")))
                     field->setChecked(true);
                 else
                     fieldsFound = false;

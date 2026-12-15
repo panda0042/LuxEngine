@@ -1031,9 +1031,9 @@ public:
                   {1, water.rotation * std::numbers::pi_v<float> / 180, water.intensity, 0});
         }
         if (coastalWater)
-            scene.waterReflection[3] = 1.f + (coastalWater->arc
-                ? coastalWater->arc->WaveTime(coastalWater->timeSeconds)
-                : coastalWater->timeSeconds);
+            scene.waterReflection[3] =
+                1.f + (coastalWater->arc ? coastalWater->arc->WaveTime(coastalWater->timeSeconds)
+                                         : coastalWater->timeSeconds);
         const auto& rays = settings.rayTracing;
         const bool waterReflections =
             rays.waterReflections || (rays.reflections && rays.inheritWaterReflections);
@@ -1272,9 +1272,11 @@ private:
     const uint64 temporalView_ = nextTemporalView.fetch_add(1, std::memory_order_relaxed);
     std::vector<LuxForgeSceneDraw> draws_;
     std::vector<Mat4> models_;
+
     struct Bounds {
         Vec3 minimum, maximum;
     };
+
     std::vector<Bounds> bounds_;
     uint32_t neutral_ = 0;
     std::vector<GradingEntry> gradingCache_;

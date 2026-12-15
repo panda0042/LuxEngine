@@ -5,8 +5,8 @@
 #include <LuxEngine/Renderer/Water/WaterSurface.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
 #include <array>
-#include <memory>
 #include <filesystem>
+#include <memory>
 
 namespace AsterRidge {
 
@@ -60,10 +60,12 @@ public:
 private:
     void LoadShoreTrees(LuxEngine::GpuDevice& device, const std::filesystem::path& modelRoot);
     LuxEngine::Mesh3D ground_, forest_, structure_, glazing_, lights_, deck_, ice_, snow_, moraine_;
+
     struct Tile {
         TileRange range;
         LuxEngine::Mesh3D fine, coarse;
     };
+
     std::vector<Tile> tiles_;
     LuxEngine::WaterSurface water_;
     LuxEngine::Mesh3D floe_, frost_;
@@ -81,7 +83,8 @@ private:
     LuxEngine::Mesh3D farNeedles_, detailNeedles_;
     std::array<LuxEngine::Mesh3D, 3> nearTrees_;
     std::array<LuxEngine::Material3D, 3> nearTreeMaterials_;
-    LuxEngine::Material3D rock_, trees_, metal_, glass_, lamps_, paving_, waterMaterial_, iceMaterial_, snowMaterial_, moraineMaterial_;
+    LuxEngine::Material3D rock_, trees_, metal_, glass_, lamps_, paving_, waterMaterial_,
+        iceMaterial_, snowMaterial_, moraineMaterial_;
     LuxEngine::GpuTexture wood_, grainNormal_, glow_;
     bool tarn_ = false, winter_ = false;
 };

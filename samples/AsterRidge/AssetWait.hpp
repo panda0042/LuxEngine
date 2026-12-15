@@ -21,4 +21,4 @@ private:
     std::optional<Clock::time_point> start_;
 };
 
-}
+} // namespace AsterRidge

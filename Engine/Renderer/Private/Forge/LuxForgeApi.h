@@ -225,7 +225,7 @@ typedef struct LuxForgeScene {
     uint32_t virtualShadows;
     uint64_t waterReflectionTemporal;
     float shoreRunup;
-    float coastalArc[4]; // origin XZ, half length and signed sagitta in metres
+    float coastalArc[4];   // origin XZ, half length and signed sagitta in metres
     uint64_t temporalView; // zero disables history; independent contexts have distinct IDs
     double temporalOrigin[3];
     uint32_t temporalAntialiasing, temporalRestir, rayDenoiser;

@@ -89,8 +89,8 @@ int main(int argc, char** argv) {
         if (index + 1 >= args.size())
             return 2;
         std::error_code error;
-        scene = std::filesystem::absolute(LuxEditor::PathFromUtf8(
-            args.at(index + 1).toUtf8().toStdString()), error);
+        scene = std::filesystem::absolute(
+            LuxEditor::PathFromUtf8(args.at(index + 1).toUtf8().toStdString()), error);
         if (error || !std::filesystem::is_regular_file(scene, error))
             return 2;
     }

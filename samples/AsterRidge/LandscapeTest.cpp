@@ -9,7 +9,8 @@
 int main() {
     using namespace AsterRidge;
     constexpr std::array edges{LuxEngine::Vec2{-310.5564, -900}, LuxEngine::Vec2{185.0445, -800},
-                               LuxEngine::Vec2{-209.95185, -400}, LuxEngine::Vec2{-228.72776, -350}};
+                               LuxEngine::Vec2{-209.95185, -400},
+                               LuxEngine::Vec2{-228.72776, -350}};
     std::vector<LuxEngine::Vertex3D> grid;
     for (int z = 0; z <= 12; ++z)
         for (int x = 0; x <= 12; ++x)
@@ -86,7 +87,8 @@ int main() {
     const auto timber = ChaletMaterials(64);
     if (timber.wood.size() != 4096 || timber.grainNormal.size() != 4096 ||
         timber.glow.size() != 4096 || timber.wood == timber.grainNormal ||
-        timber.wood != ChaletMaterials(64).wood || timber.glow[0][0] >= timber.glow[32 * 64 + 32][0])
+        timber.wood != ChaletMaterials(64).wood ||
+        timber.glow[0][0] >= timber.glow[32 * 64 + 32][0])
         return 1;
     for (const auto& pixel : timber.grainNormal)
         if (pixel[2] < 220 || pixel[3] != 255)

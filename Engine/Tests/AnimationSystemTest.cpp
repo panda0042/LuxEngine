@@ -1149,8 +1149,8 @@ void PoseRecoveryAndIsolation() {
     scene.UpdateAnimations(.1);
     Check(player.pendingEvents.size() == 1 && player.pendingEvents.front().name == "footstep",
           "retry delivers the deferred event once");
-    Check(first.GetComponent<TransformComponent>().position.x == 9 &&
-              body.mixedPose && body.mixedPose != good && body.poseRevision == revision + 1,
+    Check(first.GetComponent<TransformComponent>().position.x == 9 && body.mixedPose &&
+              body.mixedPose != good && body.poseRevision == revision + 1,
           "corrected clip publishes one new pose");
     Check(scene.SetParent(part.GetId(), second.GetId(), false), "reparent mesh during playback");
     scene.UpdateAnimations(.1);

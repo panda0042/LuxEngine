@@ -151,8 +151,7 @@ void TestCurvedSurf() {
     CoastalArc arc{{13., -8.}, 740.f, 100.f, 5.33f};
     Check(arc.IsValid() && arc.ShoreX(-8) == 13 && arc.ShoreX(732) == 113,
           "arc offsets are in metres");
-    Check(arc.ShoreX(-378) == 38 && arc.ShoreX(362) == 38,
-          "shore follows a symmetric quadratic");
+    Check(arc.ShoreX(-378) == 38 && arc.ShoreX(362) == 38, "shore follows a symmetric quadratic");
     const auto period = arc.periodSeconds * 64.;
     double peak = 0, foam = 0, wet = 0, dry = 1, tail = 0;
     for (int i = 0; i < 740; ++i) {
@@ -185,8 +184,8 @@ void TestCurvedSurf() {
             ++breaking;
         }
     }
-    Check(breaking > 18 && breaking < 110 && !arc.CrestX(733, 2, 1) &&
-              !arc.CrestX(0, 0, 0) && !arc.CrestX(0, 2, -1),
+    Check(breaking > 18 && breaking < 110 && !arc.CrestX(733, 2, 1) && !arc.CrestX(0, 0, 0) &&
+              !arc.CrestX(0, 2, -1),
           "spray starts and ends with each breaking wave");
     Check(wet > .65 && dry < wet - .13 && tail > .46, "sand holds moisture as the wave recedes");
     for (int i = 0; i < 100; ++i) {

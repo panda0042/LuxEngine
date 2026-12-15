@@ -157,7 +157,8 @@ bool Scene::SetSettings(const SceneSettings& value) {
         value.physicsSubsteps < 1 || value.physicsSubsteps > 16 || value.physicsWorkers > 8)
         return false;
     if (value.renderLayer.size() > 96 ||
-        value.renderLayer.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") !=
+        value.renderLayer.find_first_not_of(
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") !=
             std::string::npos)
         return false;
     if (!ValidateRender3DSettings(value.render3D))

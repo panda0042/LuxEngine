@@ -997,7 +997,8 @@ void CapacityAndReplacement() {
     Check(world.MoveCharacter(123456, {}, {0, 5, 0}, {}, 0, .016, {}, character) &&
               world.BodyCount() == bodies.size() &&
               world.Raycast({0, 5, 2}, {0, 0, -1}, 4, hit, 0, false,
-                            PhysicsQueryTargets::Characters) && hit.entityId == 123456,
+                            PhysicsQueryTargets::Characters) &&
+              hit.entityId == 123456,
           "character queries do not consume the documented rigid body capacity");
     world.RemoveCharacter(123456);
     for (auto& body : bodies)

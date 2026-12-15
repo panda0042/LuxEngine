@@ -8,8 +8,8 @@
 #include <LuxEngine/Renderer/RHI/GpuDevice.hpp>
 #include <LuxEngine/Renderer/Renderer2D/Renderer2D.hpp>
 #include <LuxEngine/Renderer/Renderer3D/Renderer3D.hpp>
-#include <LuxEngine/Runtime/ScenePlayer.hpp>
 #include <LuxEngine/Runtime/SceneLayer.hpp>
+#include <LuxEngine/Runtime/ScenePlayer.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
 #include <LuxUI/Widgets.hpp>
@@ -505,8 +505,8 @@ bool EngineSceneRenderer::Render3D(LuxEngine::Scene& scene, int pixelWidth, int 
     if (skyboxBackground) {
         *skyboxBackground = {};
         if (!scene.GetSettings().renderLayer.empty())
-            return Render3DPass(scene, pixelWidth, pixelHeight, focus, yaw, pitch, distance,
-                                output, false, true, cameraOverride);
+            return Render3DPass(scene, pixelWidth, pixelHeight, focus, yaw, pitch, distance, output,
+                                false, true, cameraOverride);
         if (scene.GetSettings().render3D.showSkybox ||
             scene.GetSettings().render3D.dynamicAtmosphere)
             if (!Render3DPass(scene, pixelWidth, pixelHeight, focus, yaw, pitch, distance,

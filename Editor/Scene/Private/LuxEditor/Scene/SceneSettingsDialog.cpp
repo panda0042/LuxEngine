@@ -52,7 +52,7 @@ ShowSceneSettingsDialog(LuxUI::Widget* parent, const LuxEngine::SceneSettings& s
     culling->setObjectName(LUX_UI_TEXT("gpuFrustumCulling"));
     culling->setChecked(r.gpuFrustumCulling);
     culling->setToolTip(LUX_UI_TEXT("Direct3D 12에서 GPU 인스턴싱을 켠 메시의 가시성을 판정합니다. "
-                                   "화면 밖 물체가 많으면 CPU 선별이 더 빠를 수 있습니다."));
+                                    "화면 밖 물체가 많으면 CPU 선별이 더 빠를 수 있습니다."));
     rendering->addRow(culling);
     auto* sunGroup = group(LUX_UI_TEXT("방향광"));
     std::array<LuxUI::DoubleSpinBox*, 3> sunDirection, sunColor, ambientColor;

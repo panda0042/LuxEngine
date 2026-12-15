@@ -4,8 +4,8 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -108,7 +108,8 @@ void PhysicsSaveValidation() {
     auto& transform = box.GetComponent<TransformComponent>();
 
     struct File {
-        std::filesystem::path path = "lux-physics-save-" +
+        std::filesystem::path path =
+            "lux-physics-save-" +
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".lux";
 
         ~File() {
@@ -116,6 +117,7 @@ void PhysicsSaveValidation() {
             std::filesystem::remove(path, error);
         }
     } file;
+
     const auto bytes = [&] {
         std::ifstream stream(file.path, std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(stream), {});
@@ -210,7 +212,8 @@ void RenderOptionsRoundTrip() {
         render.erase("gpu_frustum_culling");
         Check(loaded.DeserializeFromString(bad.dump()) &&
                   !loaded.GetSettings().render3D.gpuFrustumCulling &&
-                  loaded.DeserializeFromString(data) && loaded.GetSettings().render3D.gpuFrustumCulling,
+                  loaded.DeserializeFromString(data) &&
+                  loaded.GetSettings().render3D.gpuFrustumCulling,
               "legacy scene uses CPU visibility and valid retry restores the option");
         auto& mesh = bad["entities"][0]["components"]["mesh"];
         mesh["gpu_instancing"] = 1;
@@ -229,10 +232,11 @@ void RenderOptionsRoundTrip() {
               "other surface models reject foliage snow without replacing the scene");
         layer["model"] = static_cast<uint32>(SurfaceModel::Foliage);
         layer.erase("foliage_snow");
-        Check(loaded.DeserializeFromString(bad.dump()) && coverage() == 0 &&
-                  !loaded.GetComponent<MeshRendererComponent>(tree.GetId()).material.gpuInstancing &&
-                  loaded.DeserializeFromString(data) && coverage() == .75f,
-              "legacy foliage is bare and valid snow can be reloaded");
+        Check(
+            loaded.DeserializeFromString(bad.dump()) && coverage() == 0 &&
+                !loaded.GetComponent<MeshRendererComponent>(tree.GetId()).material.gpuInstancing &&
+                loaded.DeserializeFromString(data) && coverage() == .75f,
+            "legacy foliage is bare and valid snow can be reloaded");
         leaf.foliageSnow = std::numeric_limits<float>::quiet_NaN();
         auto output = data;
         Check(!scene.SerializeToString(output) && output == data, "invalid snow preserves output");
@@ -243,12 +247,14 @@ void RenderOptionsRoundTrip() {
     {
         Scene layers;
         std::string original, saved;
-        Check(layers.SerializeToString(original) && original.find("render_layer") == std::string::npos,
+        Check(layers.SerializeToString(original) &&
+                  original.find("render_layer") == std::string::npos,
               "ordinary scenes do not depend on a registered layer");
         auto config = layers.GetSettings();
         config.renderLayer = "test.ocean";
         Check(layers.SetSettings(config) && layers.SerializeToString(saved) &&
-                  layers.DeserializeFromString(saved) && layers.GetSettings().renderLayer == "test.ocean",
+                  layers.DeserializeFromString(saved) &&
+                  layers.GetSettings().renderLayer == "test.ocean",
               "render layer survives a round trip");
         config.renderLayer = "../invalid";
         Check(!layers.SetSettings(config) && layers.GetSettings().renderLayer == "test.ocean",
@@ -257,7 +263,8 @@ void RenderOptionsRoundTrip() {
         invalid["settings"]["render_layer"] = 42;
         Check(!layers.DeserializeFromString(invalid.dump()) &&
                   layers.GetSettings().renderLayer == "test.ocean" &&
-                  layers.DeserializeFromString(original) && layers.GetSettings().renderLayer.empty(),
+                  layers.DeserializeFromString(original) &&
+                  layers.GetSettings().renderLayer.empty(),
               "invalid layer leaves document intact, retry clears the previous layer");
     }
     auto surface = scene.CreateEntity("Projected");
@@ -273,20 +280,23 @@ void RenderOptionsRoundTrip() {
           "Render options scene round trip failed");
     const auto& restored = loaded.GetSettings().render3D;
     Check(restored.dlss && restored.dlssQuality, "DLSS options must survive a scene round trip");
-    Check(loaded.GetComponent<MeshRendererComponent>(surface.GetId()).material.triplanarScale == 2.5f,
+    Check(loaded.GetComponent<MeshRendererComponent>(surface.GetId()).material.triplanarScale ==
+              2.5f,
           "Triplanar scale must survive a scene round trip");
 
     Check(restored.dlssPreset == DlssPreset::Quality, "legacy DLSS Quality keeps the same scale");
     for (auto mode : {DlssPreset::Performance, DlssPreset::UltraPerformance}) {
         settings.render3D.dlssPreset = mode;
         Check(scene.SetSettings(settings) && scene.SerializeToString(encoded) &&
-                  loaded.DeserializeFromString(encoded) && loaded.GetSettings().render3D.dlssPreset == mode,
+                  loaded.DeserializeFromString(encoded) &&
+                  loaded.GetSettings().render3D.dlssPreset == mode,
               "DLSS speed preset round trip");
         auto bad = Json::parse(encoded);
         bad["settings"]["render3d"]["dlss_preset"] = 99;
         Check(!loaded.DeserializeFromString(bad.dump()) &&
                   loaded.GetSettings().render3D.dlssPreset == mode &&
-                  loaded.DeserializeFromString(encoded), "invalid DLSS mode preserves scene and recovers");
+                  loaded.DeserializeFromString(encoded),
+              "invalid DLSS mode preserves scene and recovers");
     }
     Render3DSettings changed;
     Check(IsDefaultRender3DSettings(changed), "Default render settings must compare equal");
@@ -294,13 +304,16 @@ void RenderOptionsRoundTrip() {
     Check(!IsDefaultRender3DSettings(changed), "DLSS must participate in default comparison");
     changed = {};
     changed.dlssQuality = true;
-    Check(!IsDefaultRender3DSettings(changed), "DLSS Quality must participate in default comparison");
+    Check(!IsDefaultRender3DSettings(changed),
+          "DLSS Quality must participate in default comparison");
     changed = {};
     changed.waterReflection.temporalAntialiasing = true;
-    Check(!IsDefaultRender3DSettings(changed), "Water history must participate in default comparison");
+    Check(!IsDefaultRender3DSettings(changed),
+          "Water history must participate in default comparison");
     changed = {};
     changed.rayTracing.inheritWaterReflections = false;
-    Check(!IsDefaultRender3DSettings(changed), "Water reflection inheritance must compare correctly");
+    Check(!IsDefaultRender3DSettings(changed),
+          "Water reflection inheritance must compare correctly");
 }
 
 void Test() {

@@ -89,8 +89,7 @@ void ScenePhysicsWorld::RememberKinematicLocalPoses(const Scene& scene) {
 const char* ScenePhysicsWorld::DescribeBody(const Scene& scene, Scene::WorldMatrices& transforms,
                                             uint32 id, bool planar, PhysicsBodyDescription& body,
                                             TransformComponent& transform) {
-    const auto* capsule =
-        planar ? nullptr : scene.TryGetComponent<CapsuleCollider3DComponent>(id);
+    const auto* capsule = planar ? nullptr : scene.TryGetComponent<CapsuleCollider3DComponent>(id);
     const auto* box = planar ? nullptr : scene.TryGetComponent<BoxCollider3DComponent>(id);
     const auto* mesh =
         planar ? nullptr : scene.TryGetComponent<TriangleMeshCollider3DComponent>(id);
@@ -122,8 +121,8 @@ const char* ScenePhysicsWorld::DescribeBody(const Scene& scene, Scene::WorldMatr
         const auto& collider = scene.GetComponent<BoxCollider2DComponent>(id);
         body.size = {collider.size.x * std::abs(transform.scale.x),
                      collider.size.y * std::abs(transform.scale.y), .2f};
-        body.offset = {collider.offset.x * transform.scale.x,
-                       collider.offset.y * transform.scale.y, 0};
+        body.offset = {collider.offset.x * transform.scale.x, collider.offset.y * transform.scale.y,
+                       0};
         body.trigger = collider.isTrigger;
         if (rigid2D) {
             body.type = rigid2D->type;
@@ -146,8 +145,7 @@ const char* ScenePhysicsWorld::DescribeBody(const Scene& scene, Scene::WorldMatr
                 body.radius = capsule->radius * scale.y;
                 body.halfHeight = capsule->halfHeight * scale.y;
             } else
-                body.size = {box->size.x * scale.x, box->size.y * scale.y,
-                             box->size.z * scale.z};
+                body.size = {box->size.x * scale.x, box->size.y * scale.y, box->size.z * scale.z};
             const auto& offset = capsule ? capsule->offset : box->offset;
             body.offset = {offset.x * transform.scale.x, offset.y * transform.scale.y,
                            offset.z * transform.scale.z};
@@ -546,8 +544,10 @@ bool ScenePhysicsWorld::Overlap3D(Vec3 center, const OverlapShape3D& shape,
 }
 
 bool ScenePhysicsWorld::Raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit3D& hit,
-                                uint32 ignoreEntity, bool includeTriggers, PhysicsQueryTargets targets) const {
-    return world_.Raycast(origin, direction, maxDistance, hit, ignoreEntity, includeTriggers, targets);
+                                uint32 ignoreEntity, bool includeTriggers,
+                                PhysicsQueryTargets targets) const {
+    return world_.Raycast(origin, direction, maxDistance, hit, ignoreEntity, includeTriggers,
+                          targets);
 }
 
 } // namespace LuxEngine

@@ -158,19 +158,20 @@ void AddIceberg(Geometry& ice, Geometry& snow, const Iceberg& berg) {
         const double seam = 1 - Smooth(.002, .086, fissure);
         const double edge = std::pow(std::max(std::abs(x), std::abs(z)), 8);
         const double heave = std::sin(phase * 3) * x * .24 - .19 * z;
-        const double crest = .93 + heave + .24 * (drift - .5) - .085 * edge -
-                             .041 * seam + .049 * Noise(x * 9 + phase, z * 7);
+        const double crest = .93 + heave + .24 * (drift - .5) - .085 * edge - .041 * seam +
+                             .049 * Noise(x * 9 + phase, z * 7);
         const double r = std::max({std::abs(x), std::abs(z), .00001});
         const double bx = x / r, bz = z / r;
         const double fluting = Noise(bx * 13 + phase + t * 2.8, bz * 13 - t * 2.5);
         const double grain = Noise(bx * 23 + t * 5.1, bz * 28 + phase + t * 3.3);
-        const double overhang = .018 * std::sin(t * 14 + drift * 3.4) -
-                                .13 * (1 - Smooth(.02, .21, t));
+        const double overhang =
+            .018 * std::sin(t * 14 + drift * 3.4) - .13 * (1 - Smooth(.02, .21, t));
         const double corner = berg.height < 1. ? .30 : .17;
-        const double width = 1 + r * (-corner * bx * bx * bz * bz +
-                                      .21 * (Noise(bx * 2.1 + phase, bz * 1.9) - .5) +
-                                      .075 * (fluting - .5) + .049 * (grain - .5)) +
-                             overhang - .10 * t;
+        const double width =
+            1 +
+            r * (-corner * bx * bx * bz * bz + .21 * (Noise(bx * 2.1 + phase, bz * 1.9) - .5) +
+                 .075 * (fluting - .5) + .049 * (grain - .5)) +
+            overhang - .10 * t;
         const double u = berg.radii.x * (x * width + .14 * t * std::cos(phase));
         const double v = berg.radii.y * (z * width - .14 * t);
         const double height = std::lerp(-std::min(1.6, berg.height), crest * berg.height, t);
@@ -194,8 +195,8 @@ void AddIceberg(Geometry& ice, Geometry& snow, const Iceberg& berg) {
                 mesh.vertices.push_back({p, {}, {p.x, p.z}, Tint(color)});
                 if (row && column) {
                     const auto i = static_cast<uint32>(mesh.vertices.size() - 1);
-                    mesh.indices.insert(mesh.indices.end(), {i - stride - 1, i - 1, i - stride,
-                                                             i - stride, i - 1, i});
+                    mesh.indices.insert(mesh.indices.end(),
+                                        {i - stride - 1, i - 1, i - stride, i - stride, i - 1, i});
                 }
             }
         }
@@ -218,8 +219,7 @@ void AddIceberg(Geometry& ice, Geometry& snow, const Iceberg& berg) {
 }
 
 Vec2 RoadCenter(double t) {
-    return {115 - 165 * std::pow(std::max(0., 1 - t), 2.1) + 9 * std::sin(t * Tau),
-            185 - t * 274};
+    return {115 - 165 * std::pow(std::max(0., 1 - t), 2.1) + 9 * std::sin(t * Tau), 185 - t * 274};
 }
 
 double RoadDistance(double x, double z) {
@@ -259,14 +259,15 @@ void AddBoulder(Geometry& result, Vec3 center, double radius, uint32 seed) {
             if (row) {
                 const auto i = first + row * sides + column;
                 const auto j = first + row * sides + (column + 1) % sides;
-                result.indices.insert(result.indices.end(), {i - sides, i, j - sides, j - sides, i, j});
+                result.indices.insert(result.indices.end(),
+                                      {i - sides, i, j - sides, j - sides, i, j});
             }
         }
     }
     for (uint32 i = 1; i + 1 < sides; ++i) {
         const auto cap = first + rings * sides;
-        result.indices.insert(result.indices.end(), {cap, cap + i + 1, cap + i,
-                                                     first, first + i, first + i + 1});
+        result.indices.insert(result.indices.end(),
+                              {cap, cap + i + 1, cap + i, first, first + i, first + i + 1});
     }
 }
 
@@ -304,6 +305,7 @@ Vec3 GroundNormal(double x, double z, bool tarn) {
 }
 
 constexpr int TerrainSide = 615;
+
 double TerrainCoordinate(int i, int side, double negative, double positive) {
     const double t = 2.0 * i / (side - 1) - 1.0;
     return t * (.23 + .77 * std::pow(std::abs(t), 1.35)) * (t < 0 ? negative : positive);
@@ -364,9 +366,9 @@ Geometry Terrain(bool tarn) {
             const auto strata = .5 + .5 * std::sin(height * .095 + variation * 4.5 + x * .008);
             auto surface = Blend({.086, .135, .124}, {.39, .36, .32},
                                  Smooth(.12, .49, 1 - normal.y) * .8 + strata * .14);
-            const auto snow = Smooth(tarn ? 93 : 410, tarn ? 257 : 655,
-                                     height + (variation - .51) * 250) *
-                              Smooth(tarn ? .10 : .27, tarn ? .50 : .78, normal.y);
+            const auto snow =
+                Smooth(tarn ? 93 : 410, tarn ? 257 : 655, height + (variation - .51) * 250) *
+                Smooth(tarn ? .10 : .27, tarn ? .50 : .78, normal.y);
             surface = Blend(surface, {.88, .94, 1.0}, snow);
             const auto nearStation = std::hypot(x - Observatory.x, z - Observatory.z);
             surface = Blend(surface, {.37, .40, .41}, (1 - Smooth(25, 51, nearStation)) * .9);
@@ -377,8 +379,8 @@ Geometry Terrain(bool tarn) {
                                    Smooth(TarnCenter.y - 5, TarnCenter.y + 3, height);
                 const auto granite = Blend({.14, .23, .32}, {.51, .61, .72}, strata);
                 const auto tundra = Blend({.33, .44, .32}, {.56, .58, .38}, variation);
-                const auto grass = Smooth(.57, .91, normal.y) *
-                                   (1 - Smooth(180, 360, height)) * (1 - shore);
+                const auto grass =
+                    Smooth(.57, .91, normal.y) * (1 - Smooth(180, 360, height)) * (1 - shore);
                 surface = Blend(granite, tundra, grass * .70);
                 surface = Blend(surface, {.85, .92, 1.}, Smooth(.25, .70, normal.y));
                 const auto strataNoise = Noise(x / 27 + .13, z / 41);
@@ -388,16 +390,17 @@ Geometry Terrain(bool tarn) {
                 const auto shoulder = 1 - Smooth(4, 9, RoadDistance(x, z));
                 const auto exposure = .66 + .55 * strataNoise + .31 * drift;
                 const auto patina = Blend({.68, .77, .78}, {1.04, .98, .88}, drift);
-                const auto stone = Blend({surface.x * patina.x, surface.y * patina.y,
-                                          surface.z * patina.z}, {.38, .37, .35}, shoulder);
+                const auto stone =
+                    Blend({surface.x * patina.x, surface.y * patina.y, surface.z * patina.z},
+                          {.38, .37, .35}, shoulder);
                 color = Tint(stone, exposure);
-                const auto driftSnow = Smooth(.15, .48, .7 * variation + .3 * drift) *
-                                       Smooth(.42, .84, normal.y);
+                const auto driftSnow =
+                    Smooth(.15, .48, .7 * variation + .3 * drift) * Smooth(.42, .84, normal.y);
                 const auto powder = Smooth(.21, .65, normal.y + .29 * (drift - .5));
                 const auto frost = std::max({snow * Smooth(.23, .67, normal.y), driftSnow, powder});
                 const auto windScour = Smooth(.24, .58, normal.y + .25 * (strataNoise - .5));
-                color.w = static_cast<float>(frost * (.72 + .28 * windScour) *
-                                             (1 - .24 * shore) * (1 - .58 * shoulder));
+                color.w = static_cast<float>(frost * (.72 + .28 * windScour) * (1 - .24 * shore) *
+                                             (1 - .58 * shoulder));
             }
             result.vertices.push_back({{x, height, z}, normal, uv, color});
             if (!tarn && row && column) {
@@ -452,8 +455,7 @@ Geometry Forest(bool tarn) {
             const auto elevation = GroundHeight(x, z, tarn);
             const auto patch = Noise(x / 99, z / 99);
             if ((tarn && RoadDistance(x, z) < 10) || elevation < 48 || elevation > 340 ||
-                GroundNormal(x, z, tarn).y < .73 ||
-                Random(seed, 21) > patch * (tarn ? .82 : .62) ||
+                GroundNormal(x, z, tarn).y < .73 || Random(seed, 21) > patch * (tarn ? .82 : .62) ||
                 std::hypot(x - Observatory.x, z - Observatory.z) < 43)
                 continue;
             Spruce(result, x, z, 4.5 + Random(seed, 23) * 12.5, Random(seed, 25) * Tau,
@@ -467,8 +469,8 @@ Geometry Forest(bool tarn) {
         if ((tarn && RoadDistance(x, z) < 10) || GroundNormal(x, z, tarn).y < .71 ||
             (z > Observatory.z && x > 20 && x < Observatory.x + 6))
             continue;
-        Spruce(result, x, z, 5.3 + 9.8 * Random(seed, 68), Random(seed, 69) * Tau,
-               Random(seed, 73), tarn);
+        Spruce(result, x, z, 5.3 + 9.8 * Random(seed, 68), Random(seed, 69) * Tau, Random(seed, 73),
+               tarn);
     }
     return result;
 }
@@ -612,8 +614,8 @@ void SnowDrift(Geometry& mesh, Vec3 center, Vec3 radii, unsigned seed) {
             if (row > 0) {
                 const auto v = start + row * sides + i;
                 const auto next = start + row * sides + (i + 1) % sides;
-                mesh.indices.insert(mesh.indices.end(), {v - sides, v, next - sides,
-                                                         next - sides, v, next});
+                mesh.indices.insert(mesh.indices.end(),
+                                    {v - sides, v, next - sides, next - sides, v, next});
             }
         }
     }
@@ -646,11 +648,12 @@ void SnowField(Geometry& mesh) {
     for (int j = 0; j < rows; ++j)
         for (int i = 0; i < columns; ++i) {
             const double x = -168 + i * .25, z = 196 + j * .25;
-            mesh.vertices.push_back({{x, SnowFieldHeight(x, z), z}, {}, {x, z}, Tint({.94, .97, 1})});
+            mesh.vertices.push_back(
+                {{x, SnowFieldHeight(x, z), z}, {}, {x, z}, Tint({.94, .97, 1})});
             if (i && j) {
                 const auto k = start + j * columns + i;
-                mesh.indices.insert(mesh.indices.end(), {k - columns - 1, k - 1, k - columns,
-                                                         k - columns, k - 1, k});
+                mesh.indices.insert(mesh.indices.end(),
+                                    {k - columns - 1, k - 1, k - columns, k - columns, k - 1, k});
             }
         }
     for (int j = 0; j < rows; ++j)
@@ -658,8 +661,8 @@ void SnowField(Geometry& mesh) {
             const auto k = start + j * columns + i;
             const auto& p = mesh.vertices;
             const auto dx = p[k + (i + 1 < columns)].position - p[k - (i > 0)].position;
-            const auto dz = p[k + (j + 1 < rows ? columns : 0)].position -
-                            p[k - (j ? columns : 0)].position;
+            const auto dz =
+                p[k + (j + 1 < rows ? columns : 0)].position - p[k - (j ? columns : 0)].position;
             mesh.vertices[k].normal = dz.Cross(dx).Normalized();
         }
 }
@@ -696,15 +699,15 @@ void Chalet(Geometry& timber, Geometry& iron, Geometry& glow, Geometry& snow) {
             for (int i = 0; i <= across; ++i) {
                 const double u = double(i) / across, v = double(j) / along;
                 const double z = side * (5.42 - v * 10.84);
-                const double drift = Noise(side * u * 4 + 7, z * .61) +
-                                     .32 * Noise(u * 11, z * 1.4);
-                const double lift = .4 + .22 * (drift - .52) *
-                                              std::sin(u * Tau * .5) * std::sin(v * Tau * .5);
+                const double drift =
+                    Noise(side * u * 4 + 7, z * .61) + .32 * Noise(u * 11, z * 1.4);
+                const double lift =
+                    .4 + .22 * (drift - .52) * std::sin(u * Tau * .5) * std::sin(v * Tau * .5);
                 snow.vertices.push_back({roof(5.45 * u, z, lift), {}, {u, v}, powder});
                 if (i && j) {
                     const auto k = static_cast<uint32>(snow.vertices.size() - 1);
                     snow.indices.insert(snow.indices.end(), {k - across - 2, k - across - 1, k,
-                                                              k - across - 2, k, k - 1});
+                                                             k - across - 2, k, k - 1});
                 }
             }
         for (int j = 0; j <= along; ++j)
@@ -832,10 +835,10 @@ std::string Utf8(const std::filesystem::path& path) {
 } // namespace
 
 namespace {
-constexpr std::array<Vec3, DriftIce::Count> FloeCenters{{
-    {-153, 42.86, 177}, {-142, 42.86, 167}, {-150, 42.86, 172}, {-137, 42.86, 173}}};
+constexpr std::array<Vec3, DriftIce::Count> FloeCenters{
+    {{-153, 42.86, 177}, {-142, 42.86, 167}, {-150, 42.86, 172}, {-137, 42.86, 173}}};
 constexpr float FloeMass = 140.f;
-}
+} // namespace
 
 DriftIce::DriftIce() {
     auto settings = scene_.GetSettings();
@@ -901,10 +904,9 @@ double GroundHeight(double x, double z, bool tarn) {
     for (const auto& peak : Peaks) {
         const auto distance =
             std::hypot((x + offsetX - peak.x) / peak.xWidth, (z + offsetZ - peak.z) / peak.zWidth);
-        const auto ridge = tarn
-            ? peak.height * (.52 + .19 * Random(uint32(peak.x + 2000), 47)) *
-                  std::pow(std::max(0., 1. - distance * .82), 1.26)
-            : peak.height * std::pow(std::max(0., 1. - distance), 1.13);
+        const auto ridge = tarn ? peak.height * (.52 + .19 * Random(uint32(peak.x + 2000), 47)) *
+                                      std::pow(std::max(0., 1. - distance * .82), 1.26)
+                                : peak.height * std::pow(std::max(0., 1. - distance), 1.13);
         if (tarn && mass > 0 && ridge > 0) {
             const auto width = std::min({136., mass, ridge});
             const auto blend = std::max(0., width - std::abs(mass - ridge)) / width;
@@ -919,12 +921,12 @@ double GroundHeight(double x, double z, bool tarn) {
     if (tarn) {
         const auto warped = x + (Noise(x / 170, z / 217) - .5) * 96;
         const auto chutes = std::abs(2 * Noise(warped / 58, (z + x * .55) / 153) - 1);
-        const auto bedding = std::sin(.087 * (z + x * .43 + mass * .24) +
-                                      Noise(x / 129, z / 137) * 4.8);
+        const auto bedding =
+            std::sin(.087 * (z + x * .43 + mass * .24) + Noise(x / 129, z / 137) * 4.8);
         const auto ridgeLine = Noise(warped / 143, (z - .61 * x) / 285);
         const auto erosion = 1 - std::abs(2 * ridgeLine - 1);
-        detailHeight = (detail - .5) * (19 + mass * .093) + 8 * bedding *
-                       Smooth(80, 400, mass) - (1 - chutes) * (1 - chutes) * mass * .065 +
+        detailHeight = (detail - .5) * (19 + mass * .093) + 8 * bedding * Smooth(80, 400, mass) -
+                       (1 - chutes) * (1 - chutes) * mass * .065 +
                        (erosion * erosion - .33) * .14 * mass;
     }
     const auto rough = 36 + std::max(mass, plateau) + detailHeight;
@@ -938,7 +940,8 @@ double GroundHeight(double x, double z, bool tarn) {
     if (z < -120 || z > 224 || x < -100 || x > 160)
         return land;
     const auto roadway = RoadDistance(x, z);
-    const auto grade = std::lerp(TarnCenter.y + 7., Observatory.y, Smooth(-.09, .96, (185 - z) / 274));
+    const auto grade =
+        std::lerp(TarnCenter.y + 7., Observatory.y, Smooth(-.09, .96, (185 - z) / 274));
     return std::lerp(grade, land, Smooth(8, 21, roadway));
 }
 
@@ -961,24 +964,26 @@ ChaletMaps ChaletMaterials(unsigned side) {
             const double a = Tau * u, b = Tau * v;
             const double dx = std::sin(a - .71), dy = std::sin(b - .98);
             const double knot = std::exp(-21 * dx * dx - 5 * dy * dy);
-            const double phase = b * 35 + 2.4 * std::sin(a + b * 3) +
-                                 .8 * std::sin(3 * a - b * 8) + 13 * dy * knot;
+            const double phase =
+                b * 35 + 2.4 * std::sin(a + b * 3) + .8 * std::sin(3 * a - b * 8) + 13 * dy * knot;
             const double fibre = .5 + .5 * std::cos(phase);
             const double groove = std::pow(fibre, 5);
-            const double shade = .98 - .17 * groove - .14 * knot -
-                                 .05 * Random(x, y) + .04 * std::sin(phase * 3);
+            const double shade =
+                .98 - .17 * groove - .14 * knot - .05 * Random(x, y) + .04 * std::sin(phase * 3);
             maps.wood[k] = {byte(shade), byte(shade * .97), byte(shade * .92), 255};
             relief[k] = .0006 * (fibre + groove) + .00015 * Random(y, x);
             const double edge = std::min({u, 1 - u, v, 1 - v});
-            const double curtain = (.5 + .5 * std::cos(11 * a + std::sin(b))) *
-                                   Smooth(.25, .45, std::abs(u - .5));
-            const double light = (.54 + .40 * Smooth(0., .14, edge)) *
-                                 (1 - .32 * curtain) * (.89 + .11 * std::sin(b * .5));
+            const double curtain =
+                (.5 + .5 * std::cos(11 * a + std::sin(b))) * Smooth(.25, .45, std::abs(u - .5));
+            const double light = (.54 + .40 * Smooth(0., .14, edge)) * (1 - .32 * curtain) *
+                                 (.89 + .11 * std::sin(b * .5));
             maps.glow[k] = {byte(light), byte(light * (.85 + .15 * v)), byte(light * .84), 255};
         }
     for (unsigned y = 0; y < side; ++y)
         for (unsigned x = 0; x < side; ++x) {
-            const auto height = [&](unsigned i, unsigned j) { return relief[(j % side) * side + i % side]; };
+            const auto height = [&](unsigned i, unsigned j) {
+                return relief[(j % side) * side + i % side];
+            };
             const auto dx = height(x + side - 1, y) - height(x + 1, y);
             const auto dy = height(x, y + side - 1) - height(x, y + 1);
             const Vec3 normal = Vec3{dx * side / 7., dy * side / 2.6, 1}.Normalized();
@@ -1019,9 +1024,9 @@ void Landscape::Initialize(GpuDevice& device, const std::filesystem::path& asset
         std::vector<Tile> tiles;
         for (int z = 0; z < TerrainSide - 1; z += span)
             for (int x = 0; x < TerrainSide - 1; x += span) {
-                const auto data = BuildTile(grid.vertices, TerrainSide, x, z,
-                                            std::min(span, TerrainSide - 1 - x),
-                                            std::min(span, TerrainSide - 1 - z));
+                const auto data =
+                    BuildTile(grid.vertices, TerrainSide, x, z, std::min(span, TerrainSide - 1 - x),
+                              std::min(span, TerrainSide - 1 - z));
                 auto& tile = tiles.emplace_back();
                 tile.range = data.range;
                 if (!tile.fine.UploadTerrain(&device, data.vertices, data.fine, data.offsets,
@@ -1063,15 +1068,16 @@ void Landscape::Initialize(GpuDevice& device, const std::filesystem::path& asset
     if (tarn) {
         rock_.baseColorTexture = Utf8(stone / "albedo.jpg");
         const auto snowTiles = assets / "AsterRidge";
-        rock_.terrainLayer = TerrainLayer3D{
-            Utf8(snowTiles / "snow-albedo.png"), Utf8(snowTiles / "snow-normal.png"),
-            Utf8(snowTiles / "snow-roughness.png"), {}, 0};
+        rock_.terrainLayer = TerrainLayer3D{Utf8(snowTiles / "snow-albedo.png"),
+                                            Utf8(snowTiles / "snow-normal.png"),
+                                            Utf8(snowTiles / "snow-roughness.png"),
+                                            {},
+                                            0};
         rock_.specularAntialiasing = true;
         glass_.specularAntialiasing = true;
-        const std::array waves{
-            WaterWave{{.66, -.75}, .061, 12.4, 1.4, .3, .26},
-            WaterWave{{-.43, .90}, .037, 7.3, 1.1, 1.7, .21},
-            WaterWave{{.90, .44}, .023, 4.6, .84, 2.3, .17}};
+        const std::array waves{WaterWave{{.66, -.75}, .061, 12.4, 1.4, .3, .26},
+                               WaterWave{{-.43, .90}, .037, 7.3, 1.1, 1.7, .21},
+                               WaterWave{{.90, .44}, .023, 4.6, .84, 2.3, .17}};
         if (!water_.Configure({{TarnRadius.x * 2.25, TarnRadius.y * 2.25}, 133, 102, 0}, waves) ||
             !water_.SyncGpu(device))
             throw std::runtime_error("빙하호의 수면 메시를 만들지 못했습니다.");
@@ -1117,14 +1123,20 @@ void Landscape::Initialize(GpuDevice& device, const std::filesystem::path& asset
             const Vec2 position{TarnCenter.x + TarnRadius.x * distance * std::cos(angle),
                                 TarnCenter.z + TarnRadius.y * distance * std::sin(angle)};
             if (TarnDistance(position.x, position.y) < .84 && Random(i, 853) > .35)
-                AddIceberg(ice, snow, {position, {radius, radius * .62}, .36 * radius, angle, 1231 + i});
+                AddIceberg(ice, snow,
+                           {position, {radius, radius * .62}, .36 * radius, angle, 1231 + i});
         }
         for (uint32 i = 0; i < 84; ++i) {
             const auto radius = .14 + 1.13 * Random(i, 701);
             const auto angle = Random(i, 702) * Tau;
             const auto x = -160 + 42 * std::sin(angle) + 11 * Random(i, 703);
             const auto z = 127 + 37 * std::cos(angle) + 17 * Random(i, 704);
-            AddIceberg(ice, snow, {{x, z}, {radius, radius * (.31 + .58 * Random(i, 705))}, radius * .29, angle, 2100 + i});
+            AddIceberg(ice, snow,
+                       {{x, z},
+                        {radius, radius * (.31 + .58 * Random(i, 705))},
+                        radius * .29,
+                        angle,
+                        2100 + i});
         }
         Geometry floe, frost;
         AddIceberg(floe, frost, {{0, 0}, {.80, .54}, .48, .4, 197});
@@ -1196,13 +1208,13 @@ void Landscape::LoadShoreTrees(GpuDevice& device, const std::filesystem::path& r
     }
     if (winter_) {
         std::erase_if(plants, [](const Plant& plant) {
-            return plant.position.z > 188 && plant.position.z < 251 &&
-                   plant.position.x > -170 && plant.position.x < -94;
+            return plant.position.z > 188 && plant.position.z < 251 && plant.position.x > -170 &&
+                   plant.position.x < -94;
         });
-        for (const auto& p : std::array{Vec3{-154, 19, 222}, Vec3{-150, 14, 216},
-                                       Vec3{-147, 11, 209}, Vec3{-111, 16, 209},
-                                       Vec3{-114, 12, 220}, Vec3{-105, 23, 221},
-                                       Vec3{-130, 11, 206}, Vec3{-118, 16, 201}}) {
+        for (const auto& p :
+             std::array{Vec3{-154, 19, 222}, Vec3{-150, 14, 216}, Vec3{-147, 11, 209},
+                        Vec3{-111, 16, 209}, Vec3{-114, 12, 220}, Vec3{-105, 23, 221},
+                        Vec3{-130, 11, 206}, Vec3{-118, 16, 201}}) {
             const auto pad = 1 - Smooth(8, 22, std::hypot(p.x + 123, p.z - 212));
             const auto y = std::lerp(GroundHeight(p.x, p.z, true), 50., pad);
             plants.push_back({{p.x, y - .33, p.z}, p.y, p.x});
@@ -1308,8 +1320,8 @@ void Landscape::LoadShoreTrees(GpuDevice& device, const std::filesystem::path& r
 }
 
 void Landscape::UpdateWater(GpuDevice& device, double time) {
-    if (tarn_ && (!water_.SetTime(time) || !water_.SyncGpu(device) ||
-                  !drift_->Advance(water_, time)))
+    if (tarn_ &&
+        (!water_.SetTime(time) || !water_.SyncGpu(device) || !drift_->Advance(water_, time)))
         throw std::runtime_error("빙하호의 수면 갱신에 실패했습니다.");
 }
 

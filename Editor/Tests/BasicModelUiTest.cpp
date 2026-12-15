@@ -237,8 +237,8 @@ void TestSceneLayer(const fs::path& file) {
     for (int i = 0; i < 5; ++i) {
         const bool game = i % 2 == 0;
         const bool ok = game ? viewport.RenderGame(scene, 960, 540, frame)
-                             : viewport.Render3D(scene, 960, 540, {}, 0, 0, 25, frame,
-                                                 &background, &view.camera3D);
+                             : viewport.Render3D(scene, 960, 540, {}, 0, 0, 25, frame, &background,
+                                                 &view.camera3D);
         Check(ok && !frame.isNull() && background.isNull(), "both views render the full layer");
         const auto& gpu = *viewport.GetGpuDevice();
         const auto stats = gpu.GetFrameStats();
@@ -314,8 +314,8 @@ void SandEditorAndPlayer(const fs::path& root) {
         };
         const double plain = contrast(95), sand = contrast(225);
         const auto s = device.GetFrameStats();
-        std::cout << "Reference/sand contrast " << plain << "/" << sand
-                  << " water motion " << s.waterMotionDraws << " ray " << s.rayTracedPasses << '\n';
+        std::cout << "Reference/sand contrast " << plain << "/" << sand << " water motion "
+                  << s.waterMotionDraws << " ray " << s.rayTracedPasses << '\n';
         Check(sand > plain + 1.5 && s.waterMotionDraws > 0 &&
                   (!device.GetInfo().rayTracing || s.rayTracedPasses > 0) &&
                   device.GetCounters().validationErrors == 0,
@@ -345,7 +345,8 @@ void SandEditorAndPlayer(const fs::path& root) {
     for (int i = 0; i < 12; ++i)
         Check(player.RunFrame() == Application::FrameResult::Continue, "render sand in player");
     Check(player.GetGpuDevice().RequestFrameCapture() &&
-              player.RunFrame() == Application::FrameResult::Continue, "capture sand");
+              player.RunFrame() == Application::FrameResult::Continue,
+          "capture sand");
     GpuFrameCapture pixels;
     Check(player.GetGpuDevice().ReadFrameCapture(pixels), "read back sand");
     LuxUI::Image result(pixels.rgba.data(), int(pixels.width), int(pixels.height),
@@ -357,9 +358,8 @@ void SandEditorAndPlayer(const fs::path& root) {
     LuxUI::Process process;
     process.setProgram(LuxUI::String::fromUtf8(LUX_GLTF_TEST_PLAYER));
     process.setWorkingDirectory(LuxUI::CoreApplication::applicationDirPath());
-    process.setArguments({LuxUI::String::fromUtf8(path), LUX_UI_TEXT("--frames"),
-                          LUX_UI_TEXT("12"), LUX_UI_TEXT("--size"), LUX_UI_TEXT("320"),
-                          LUX_UI_TEXT("240")});
+    process.setArguments({LuxUI::String::fromUtf8(path), LUX_UI_TEXT("--frames"), LUX_UI_TEXT("12"),
+                          LUX_UI_TEXT("--size"), LUX_UI_TEXT("320"), LUX_UI_TEXT("240")});
     process.start();
     Check(process.waitForStarted(10000) && process.waitForFinished(90000) &&
               process.exitStatus() == LuxUI::Process::NormalExit && process.exitCode() == 0,
@@ -506,9 +506,11 @@ void GltfEditorAndPlayer(const fs::path& root, bool gpu) {
                       "diffuse history starts clean and follows environment changes");
             }
             std::cout << "Water motion draws " << stats.waterMotionDraws << '\n';
-            Check(stats.waterMotionDraws > 0, "editor and player submit the animated water surface");
+            Check(stats.waterMotionDraws > 0,
+                  "editor and player submit the animated water surface");
             Check(gpu.GetCounters().validationErrors == 0, "glTF lighting validates");
-            return !gpu.GetInfo().rayTracing || gpu.GetInfo().deviceType != "The Forge / Direct3D 12" ||
+            return !gpu.GetInfo().rayTracing ||
+                   gpu.GetInfo().deviceType != "The Forge / Direct3D 12" ||
                    stats.rayDiffuseHistoryPasses == 1;
         };
         EngineSceneRenderer::SetForceAllowed(true);

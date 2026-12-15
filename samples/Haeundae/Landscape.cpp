@@ -31,11 +31,10 @@ void ConfigureBeach(Render3DSettings& s, bool rayTracing, bool dlss, bool qualit
 
 void SetSky(Render3DSettings& s, const std::filesystem::path& assets, bool dusk, bool cloudy) {
     s.showSkybox = true;
-    s.environmentPath =
-        Utf8(dusk ? assets / "LakesideOcean" / "wasteland_clouds_puresky_4k.hdr"
-                  : assets / "HaeundaeSky" /
-                        (cloudy ? "kloppenheim_03_puresky_4k.hdr"
-                                : "kloofendal_48d_partly_cloudy_puresky_4k.hdr"));
+    s.environmentPath = Utf8(dusk ? assets / "LakesideOcean" / "wasteland_clouds_puresky_4k.hdr"
+                                  : assets / "HaeundaeSky" /
+                                        (cloudy ? "kloppenheim_03_puresky_4k.hdr"
+                                                : "kloofendal_48d_partly_cloudy_puresky_4k.hdr"));
     s.environmentIntensity = dusk ? .37f : cloudy ? .86f : 1.19f;
     s.environmentRotation = dusk ? 23.f : cloudy ? -79.f : -12.f;
     s.environmentColor = dusk ? Vec3{.44, .37, .32} : Vec3{.23, .34, .48};
@@ -44,13 +43,9 @@ void SetSky(Render3DSettings& s, const std::filesystem::path& assets, bool dusk,
                          : cloudy ? .82f
                                   : 1.14f,
                          512, true};
-    const double az = ToRadians((dusk     ? 35.903
-                                 : cloudy ? 36.079
-                                          : 34.233) +
-                                s.environmentRotation);
+    const double az = ToRadians((dusk ? 35.903 : cloudy ? 36.079 : 34.233) + s.environmentRotation);
     const double el = ToRadians(dusk ? 7.69 : cloudy ? 58.667 : 47.856);
-    s.sun.direction = {-std::cos(el) * std::cos(az), -std::sin(el),
-                       -std::cos(el) * std::sin(az)};
+    s.sun.direction = {-std::cos(el) * std::cos(az), -std::sin(el), -std::cos(el) * std::sin(az)};
     s.sun.color = dusk ? Vec3{1, .66, .37} : Vec3{1, .962, .873};
     s.sun.intensity = dusk ? 3.15f : cloudy ? 3.35f : 3.74f;
     s.fog.color = dusk ? Vec3{.73, .58, .52} : Vec3{.61, .76, .88};

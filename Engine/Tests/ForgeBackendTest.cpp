@@ -4502,8 +4502,10 @@ void NvidiaDlss() {
               "DLSS speed presets retain output size and reset temporal history");
     }
     settings.dlssPreset = DlssPreset::Quality;
-    Check(capture(frame) && validPixels(frame) && stats().dlssRenderWidth == quality.dlssRenderWidth &&
-              stats().temporalHistoryPasses == 0, "DLSS Quality restored after speed presets");
+    Check(capture(frame) && validPixels(frame) &&
+              stats().dlssRenderWidth == quality.dlssRenderWidth &&
+              stats().temporalHistoryPasses == 0,
+          "DLSS Quality restored after speed presets");
     const auto previousWidth = frame.width;
     Check(session.window.SetSize(320, 240) && capture(frame) && validPixels(frame) &&
               frame.width > previousWidth && stats().dlssPasses == 1 &&
@@ -4727,8 +4729,7 @@ void RayEmissive() {
         if (!capture(budget, rough, {80, 0, 0}) || !capture(shiny, mirror, brightRed))
             return Check(false, "balanced reflection captures");
         const auto a = At(unfiltered, .5f, .5f), b = At(budget, .5f, .5f);
-        std::printf("  rough reflection %d -> %d, mirror %d\n", a[0], b[0],
-                    At(shiny, .5f, .5f)[0]);
+        std::printf("  rough reflection %d -> %d, mirror %d\n", a[0], b[0], At(shiny, .5f, .5f)[0]);
         Check(a[0] > b[0] + 30 && At(shiny, .5f, .5f)[0] > 220,
               "balanced reflections use sky for rough dielectric and preserve sharp metal");
         settings.dynamicAtmosphere = settings.dynamicSkyLighting = false;
@@ -4759,8 +4760,7 @@ void RayEmissive() {
     std::printf("  reflected point light %d blocked %d open %d retry %d\n", hitRed(litHit),
                 hitRed(shadowHit), hitRed(openHit), hitRed(retryHit));
     Check(hitRed(litHit) > hitRed(shadowHit) + 40 &&
-              std::abs(hitRed(litHit) - hitRed(openHit)) <= 3 &&
-              hitRed(retryHit) == hitRed(litHit),
+              std::abs(hitRed(litHit) - hitRed(openHit)) <= 3 && hitRed(retryHit) == hitRed(litHit),
           "reflected hits honor point shadows, removal and disabling");
 
     GpuTexture splitMap;
@@ -5020,8 +5020,8 @@ void OceanFft() {
     Check(!coarse.ShareOceanGrid(&session.gpu, gpuMesh, 3) &&
               !coarse.ShareOceanGrid(nullptr, gpuMesh, 2) &&
               !coarse.ShareOceanGrid(&session.gpu, cpuMesh, 2) &&
-              !coarse.ShareOceanGrid(&session.gpu, gpuMesh, 32) &&
-              coarse.IsValid() && coarse.GetIndexCount() == countBeforeFailure &&
+              !coarse.ShareOceanGrid(&session.gpu, gpuMesh, 32) && coarse.IsValid() &&
+              coarse.GetIndexCount() == countBeforeFailure &&
               coarse.ShareOceanGrid(&session.gpu, gpuMesh, 2) &&
               coarse.GetIndexCount() > countBeforeFailure,
           "invalid ocean detail requests preserve the last good grid and allow retry");
@@ -5144,8 +5144,7 @@ void OceanFft() {
     for (const auto invalid :
          {CoastalWaterFrame{-1, 0}, CoastalWaterFrame{257, 0}, CoastalWaterFrame{2, -1},
           CoastalWaterFrame{2, 5}, CoastalWaterFrame{nan, 0}, CoastalWaterFrame{2, nan},
-          CoastalWaterFrame{2, 1, 0, CoastalArc{}},
-          CoastalWaterFrame{2, 1, 1, CoastalArc{{}, 0}},
+          CoastalWaterFrame{2, 1, 0, CoastalArc{}}, CoastalWaterFrame{2, 1, 1, CoastalArc{{}, 0}},
           CoastalWaterFrame{2, 1, 1, CoastalArc{{}, 12, nan}},
           CoastalWaterFrame{301, 1, 1, CoastalArc{{}, 70, 4, 4}}}) {
         bool rejected = false;
@@ -5349,9 +5348,9 @@ void RayTracedLighting() {
             GpuFrameCapture frame;
             if (!capture(frame, [&] {
                     context.DrawMesh(screenPlane, Mat4::Scale({3, 3, 1}), matte);
-                    context.DrawMesh(screenPlane, Mat4::Translate({2, 0, 1}) *
-                                                      Mat4::Scale({.55, .55, 1}),
-                                     mask, &texture);
+                    context.DrawMesh(screenPlane,
+                                     Mat4::Translate({2, 0, 1}) * Mat4::Scale({.55, .55, 1}), mask,
+                                     &texture);
                 }))
                 return -1;
             return int(At(frame, .5f, .5f)[0]);
@@ -5779,8 +5778,9 @@ void TemporalSilhouette() {
         total += changed;
         prior = std::move(next);
     }
-    std::printf("  diagonal silhouette, mean changes over 30: %.1f, worst: %zu, mean partial pixels %.1f\n",
-                total / 8.0, worst, gray / 8.0);
+    std::printf(
+        "  diagonal silhouette, mean changes over 30: %.1f, worst: %zu, mean partial pixels %.1f\n",
+        total / 8.0, worst, gray / 8.0);
     Check(gray > 400 && total <= 1024,
           "TAA resolves partial coverage and limits high-contrast silhouette changes");
 
@@ -6185,8 +6185,8 @@ void RestirLighting() {
         };
         const auto [rawMean, rawVariance] = moments(retry);
         const auto [mean, variance] = moments(filtered);
-        std::printf("  DXR GI green mean %.5f -> %.5f variance %.6f -> %.6f\n",
-                    rawMean, mean, rawVariance, variance);
+        std::printf("  DXR GI green mean %.5f -> %.5f variance %.6f -> %.6f\n", rawMean, mean,
+                    rawVariance, variance);
         Check(rawVariance > .001 && variance < rawVariance * .8 && std::abs(rawMean - mean) < .015,
               "DXR quad reuse lowers variance while preserving indirect energy");
         settings.rayTracing.denoiser = true;
@@ -6240,10 +6240,8 @@ void RestirLighting() {
         {
             const auto ambient = settings.environmentColor;
             settings.environmentColor = {};
-            std::array lamps{PointLight{.position = {0, 0, 3.75},
-                                        .color = {1, 0, 0},
-                                        .intensity = 24.f,
-                                        .radius = 3.5f}};
+            std::array lamps{PointLight{
+                .position = {0, 0, 3.75}, .color = {1, 0, 0}, .intensity = 24.f, .radius = 3.5f}};
             for (int i = 0; i < 8; ++i)
                 if (!capture(retry, lamps, wall))
                     return Check(false, "DXR indirect lamp warms up");
@@ -6286,8 +6284,8 @@ void RestirLighting() {
                       capture(retry, lamps, wall) && diffusePasses(1, 1),
                   "a relocated lamp rejects stale lighting for one frame");
             lamps[0].castsShadow = true;
-            Check(capture(retry, lamps, wall) && diffusePasses(1, 0) &&
-                      capture(retry, {}, wall) && diffusePasses(1, 0),
+            Check(capture(retry, lamps, wall) && diffusePasses(1, 0) && capture(retry, {}, wall) &&
+                      diffusePasses(1, 0),
                   "shadow changes and lamp removal invalidate diffuse history");
             camera.SetPosition({0, 0, 3});
             camera.SetTarget({0, 0, 0});

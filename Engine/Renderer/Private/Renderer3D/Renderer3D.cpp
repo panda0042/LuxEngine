@@ -86,8 +86,7 @@ float AlphaMaskCutoff(const Material3D& material) {
 constexpr size_t MaxSceneSubmissions = 65536;
 constexpr size_t MaxShadowOnlySubmissions = 16384;
 constexpr size_t MaxPointLights = 16;
-constexpr std::array<Vec2, 6> CubeFaceUv{
-    {{0, 1}, {1, 1}, {1, 0}, {0, 1}, {1, 0}, {0, 0}}};
+constexpr std::array<Vec2, 6> CubeFaceUv{{{0, 1}, {1, 1}, {1, 0}, {0, 1}, {1, 0}, {0, 0}}};
 
 void ExtendBounds(Vec3& minimum, Vec3& maximum, const Vec3& position) {
     minimum = {std::min(minimum.x, position.x), std::min(minimum.y, position.y),
@@ -935,12 +934,13 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
     if (!ValidateRender3DSettings(settings) || !std::isfinite(exposure) || exposure < 0 ||
         exposure > 16)
         throw std::invalid_argument("Invalid 3D rendering settings");
-    if (coastalWater && !(coastalWater->timeSeconds >= 0 && coastalWater->timeSeconds <=
-                              (coastalWater->arc ? 64 * coastalWater->arc->periodSeconds : 256) &&
-                          (!coastalWater->arc ||
-                           (coastalWater->arc->IsValid() && coastalWater->shoreRunup > 0)) &&
-                          coastalWater->breakerHeight >= 0 && coastalWater->breakerHeight <= 4 &&
-                          coastalWater->shoreRunup >= 0 && coastalWater->shoreRunup <= 1))
+    if (coastalWater &&
+        !(coastalWater->timeSeconds >= 0 &&
+          coastalWater->timeSeconds <=
+              (coastalWater->arc ? 64 * coastalWater->arc->periodSeconds : 256) &&
+          (!coastalWater->arc || (coastalWater->arc->IsValid() && coastalWater->shoreRunup > 0)) &&
+          coastalWater->breakerHeight >= 0 && coastalWater->breakerHeight <= 4 &&
+          coastalWater->shoreRunup >= 0 && coastalWater->shoreRunup <= 1))
         throw std::invalid_argument("Invalid coastal water frame");
     impl_->settings = settings;
     ApplyPostProcessVolumes(impl_->settings, camera.GetPosition());
@@ -1112,8 +1112,8 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
         (textures.detailColor && !textures.detailColor->BelongsTo(*impl_->device)) ||
         (textures.detailNormal && !textures.detailNormal->BelongsTo(*impl_->device)) ||
         (textures.detailRoughness && !textures.detailRoughness->BelongsTo(*impl_->device)) ||
-        (!material.surface && (textures.detailColor || textures.detailNormal ||
-                               textures.detailRoughness)))
+        (!material.surface &&
+         (textures.detailColor || textures.detailNormal || textures.detailRoughness)))
         return;
     const auto model = transform * Mat4::Translate(mesh.origin_);
     const auto relativeModel = Mat4::Translate(impl_->camera * -1) * model;
@@ -1317,15 +1317,15 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
         if (!textures.detailColor)
             maps[10] = ResolveTexture(surface->detailColorTexture, material.textureSampling,
                                       TextureColorSpace::Srgb);
-        surfaceMaps = {map(8, surface->thicknessTexture, material.textureSampling),
-                       map(9, surface->coatNormalTexture, normalSampling),
-                       textures.detailColor ? textures.detailColor->handle_
-                                            : (maps[10] ? maps[10]->handle_ : 0),
-                       textures.detailNormal ? textures.detailNormal->handle_
-                                             : map(11, surface->detailNormalTexture, normalSampling),
-                       textures.detailRoughness
-                           ? textures.detailRoughness->handle_
-                           : map(12, surface->detailRoughnessTexture, roughnessSampling)};
+        surfaceMaps = {
+            map(8, surface->thicknessTexture, material.textureSampling),
+            map(9, surface->coatNormalTexture, normalSampling),
+            textures.detailColor ? textures.detailColor->handle_
+                                 : (maps[10] ? maps[10]->handle_ : 0),
+            textures.detailNormal ? textures.detailNormal->handle_
+                                  : map(11, surface->detailNormalTexture, normalSampling),
+            textures.detailRoughness ? textures.detailRoughness->handle_
+                                     : map(12, surface->detailRoughnessTexture, roughnessSampling)};
         uint32 flags = surface->impostorDepth ? 32u : 0u;
         const auto* detail = textures.detailNormal ? textures.detailNormal : maps[11].get();
         if (detail && detail->normalVariance_)
@@ -1354,8 +1354,8 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
     const bool needsVertices =
         !shadowOnly && !mesh.ocean_ && !mesh.skinBones_ && instance &&
         (settings.temporalAntialiasing || settings.dlss ||
-         settings.temporalDebugView != TemporalDebugView::Off ||
-         settings.motionBlurShutter > 0.f || settings.physicalCamera.motionBlur);
+         settings.temporalDebugView != TemporalDebugView::Off || settings.motionBlurShutter > 0.f ||
+         settings.physicalCamera.motionBlur);
     if (needsVertices) {
         const auto found = impl_->previousVertices.find(mesh.indices_->handle_);
         if (found != impl_->previousVertices.end() &&
@@ -1396,12 +1396,11 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
              instance,
              mesh.geometryRevision_,
              {material.wettingResponse * settings.surfaceWetness,
-              material.water ? material.water->rippleStrength
-                             : (impl_->coastalWater && impl_->coastalWater->arc
-                                    ? material.wettingResponse
-                                    : 0.f),
-              impl_->settings.rainfall,
-              material.surface ? material.surface->foliageSnow : 0.f},
+              material.water
+                  ? material.water->rippleStrength
+                  : (impl_->coastalWater && impl_->coastalWater->arc ? material.wettingResponse
+                                                                     : 0.f),
+              impl_->settings.rainfall, material.surface ? material.surface->foliageSnow : 0.f},
              {material.windAmplitude, float(scatter.x), float(scatter.y), float(scatter.z)},
              material.subsurfaceThickness,
              material.emissive,
@@ -1689,8 +1688,8 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
             const bool skinOnGpu =
                 material.gpuSkinning && instance && part.skinned && !part.morphTargets &&
                 !part.bones.empty() && part.bones.size() <= 1024 &&
-                !(renderSettings.rayTracing.Enabled() ||
-                  impl_->shadowPointCount != 0 || renderSettings.radianceCascades.strength > 0.f ||
+                !(renderSettings.rayTracing.Enabled() || impl_->shadowPointCount != 0 ||
+                  renderSettings.radianceCascades.strength > 0.f ||
                   (renderSettings.fog.density > 0.f && renderSettings.fog.rayTracedShadows));
             const bool ownsPose = overridePose && poseOwner.get() == overridePose;
             const bool poseMatches = overridePose ? ownsPose && cached.usesOverride &&
@@ -1825,8 +1824,8 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
                                             .Normalized();
                     for (size_t corner = 0; corner < 6; ++corner) {
                         indices.push_back(static_cast<uint32>(vertices.size()));
-                        vertices.push_back(
-                            {CubePositions[CubeIndices[face * 6 + corner]], normal, CubeFaceUv[corner]});
+                        vertices.push_back({CubePositions[CubeIndices[face * 6 + corner]], normal,
+                                            CubeFaceUv[corner]});
                     }
                 }
             } else if ((raw = AssetManager::LoadMeshShared(path))) {
@@ -1936,7 +1935,8 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
         const auto base =
             drawable.baseColorTexture.empty()
                 ? ResolveTexture(path, BaseColorSampling(drawable), TextureColorSpace::Srgb,
-                                 AlphaMaskCutoff(drawable), cached.model, imported->baseColorTexture)
+                                 AlphaMaskCutoff(drawable), cached.model,
+                                 imported->baseColorTexture)
                 : ResolveTexture(drawable.baseColorTexture, BaseColorSampling(drawable),
                                  TextureColorSpace::Srgb, AlphaMaskCutoff(drawable));
         auto normalSample = sample;

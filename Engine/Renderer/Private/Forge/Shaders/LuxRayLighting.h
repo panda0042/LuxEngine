@@ -419,20 +419,16 @@ float3 FilterDiffuseQuad(float3 sampleValue, float3 position, float3 normal) {
 #endif
 
 #if defined(LUX_WATER_TEMPORAL) || defined(LUX_DIFFUSE_TEMPORAL)
-float2 EncodeRayNormal(float3 normal)
-{
+float2 EncodeRayNormal(float3 normal) {
     normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
-    const float2 signXY = float2(normal.x >= 0.0f ? 1.0f : -1.0f,
-                                 normal.y >= 0.0f ? 1.0f : -1.0f);
+    const float2 signXY = float2(normal.x >= 0.0f ? 1.0f : -1.0f, normal.y >= 0.0f ? 1.0f : -1.0f);
     return normal.z >= 0.0f ? normal.xy : (1.0f - abs(normal.yx)) * signXY;
 }
 
-float3 DecodeRayNormal(float2 encoded)
-{
+float3 DecodeRayNormal(float2 encoded) {
     float3 normal = float3(encoded, 1.0f - abs(encoded.x) - abs(encoded.y));
     const float fold = saturate(-normal.z);
-    normal.xy += float2(encoded.x >= 0.0f ? -fold : fold,
-                        encoded.y >= 0.0f ? -fold : fold);
+    normal.xy += float2(encoded.x >= 0.0f ? -fold : fold, encoded.y >= 0.0f ? -fold : fold);
     return normalize(normal);
 }
 
@@ -443,8 +439,9 @@ float4 PreviousDiffuse(float3 position, float3 objectPosition, float3 normal, ui
     if (gScene.diffuseTemporal.x < 0.5f)
         return float4(0, 0, 0, 0);
     const float tag = InstanceField(drawIndex, previousWind.y);
-    const float4 clip = tag > 0.0f ? mul(InstanceField(drawIndex, previousMvp), float4(objectPosition, 1))
-                                  : mul(gScene.previousDiffuseViewProjection, float4(position, 1));
+    const float4 clip = tag > 0.0f
+                            ? mul(InstanceField(drawIndex, previousMvp), float4(objectPosition, 1))
+                            : mul(gScene.previousDiffuseViewProjection, float4(position, 1));
     if (clip.w <= 0.0f || clip.w > 65504.0f)
         return float4(0, 0, 0, 0);
     const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
@@ -462,11 +459,11 @@ float3 TemporalDiffuse(float3 position, float3 objectPosition, float3 normal, ui
                        uint seed, uint drawIndex, out(float4) history, out(float4) guide) {
     const float4 previous = PreviousDiffuse(position, objectPosition, normal, drawIndex);
     const float depth = dot(position - gScene.camera.xyz, gScene.forward.xyz);
-    guide = float4(EncodeRayNormal(normal), min(depth, 65504.0f), InstanceField(drawIndex, previousWind.y));
+    guide = float4(EncodeRayNormal(normal), min(depth, 65504.0f),
+                   InstanceField(drawIndex, previousWind.y));
     const uint phase = uint(gScene.rayOptions.x) >> 11u;
     // A negative weight forces a fresh sample even if reprojection follows the same parity.
-    [branch]
-    if (previous.w > 0.0f && (((pixel.x >> 1u) ^ (pixel.y >> 1u) ^ phase) & 1u) != 0u) {
+    [branch] if (previous.w > 0.0f && (((pixel.x >> 1u) ^ (pixel.y >> 1u) ^ phase) & 1u) != 0u) {
         history = float4(previous.rgb, -previous.w);
         return previous.rgb;
     }
@@ -486,9 +483,11 @@ float3 RayEnvironmentLighting(float3 base, float metal, float roughness, float3 
                               float4 screenHit, float3 bent, float3 diffuseVisibility,
                               float specularVisibility
 #ifdef LUX_DIFFUSE_TEMPORAL
-                              , float3 objectPosition, uint drawIndex, out(float4) history, out(float4) guide
+                              ,
+                              float3 objectPosition, uint drawIndex, out(float4) history,
+                              out(float4) guide
 #endif
-                              ) {
+) {
 #ifdef LUX_DIFFUSE_TEMPORAL
     history = float4(0, 0, 0, 0);
     guide = float4(0, 0, 0, 0);
@@ -512,8 +511,8 @@ float3 RayEnvironmentLighting(float3 base, float metal, float roughness, float3 
     } else if (!useCascades && traceDiffuse && metal < 1.0f && gScene.rayOptions.w > 0.0f) {
         const uint seed = PixelRayHash(uint(pixel.x) + uint(pixel.y) * uint(gScene.frameSize.x));
 #ifdef LUX_DIFFUSE_TEMPORAL
-        const float3 bounce = TemporalDiffuse(position, objectPosition, normal, uint2(pixel),
-                                              seed, drawIndex, history, guide);
+        const float3 bounce = TemporalDiffuse(position, objectPosition, normal, uint2(pixel), seed,
+                                              drawIndex, history, guide);
 #else
         const float3 first = DiffuseRay(normal, seed);
         const float3 origin = BiasRayOrigin(position, normal, first);

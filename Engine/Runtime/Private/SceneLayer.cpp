@@ -14,7 +14,7 @@ LayerFactories& Factories() {
     static LayerFactories value;
     return value;
 }
-}
+} // namespace
 
 bool SceneLayer::Register(std::string id, Factory factory) {
     if (id.empty() || !factory)

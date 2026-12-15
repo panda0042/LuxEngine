@@ -30,8 +30,7 @@ struct TileData {
 inline TileData BuildTile(std::span<const LuxEngine::Vertex3D> grid, int stride, int x, int z,
                           int width, int depth) {
     if (stride <= 0 || x < 0 || z < 0 || width < 2 || depth < 2 || width % 2 || depth % 2 ||
-        x >= stride || width >= stride - x ||
-        size_t(z) + size_t(depth) >= grid.size() / stride)
+        x >= stride || width >= stride - x || size_t(z) + size_t(depth) >= grid.size() / stride)
         throw std::invalid_argument("Invalid terrain tile bounds");
 
     TileData tile;
@@ -48,7 +47,8 @@ inline TileData BuildTile(std::span<const LuxEngine::Vertex3D> grid, int stride,
     for (int j = 0; j < depth; ++j)
         for (int i = 0; i < width; ++i) {
             const auto a = j * pitch + i;
-            tile.fine.insert(tile.fine.end(), {a, a + pitch, a + 1, a + 1, a + pitch, a + pitch + 1});
+            tile.fine.insert(tile.fine.end(),
+                             {a, a + pitch, a + 1, a + 1, a + pitch, a + pitch + 1});
         }
     const auto offset = [&](unsigned index, double height) {
         const auto delta = float(height - tile.vertices[index].position.y);
@@ -92,4 +92,4 @@ inline TileData BuildTile(std::span<const LuxEngine::Vertex3D> grid, int stride,
         }
     return tile;
 }
-}
+} // namespace AsterRidge

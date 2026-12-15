@@ -47,8 +47,8 @@ float GroundTruthVisibility(float3 world, float3 normal, float2 pixel, out(float
                 if (direction * sinN > 0.0f)
                     openCos = -1.0f;
                 else if (sinN == 0.0f)
-                    openCos = cos(clamp(atan2(projected.y, projected.x) + direction * pi * .5f,
-                                        -pi, pi));
+                    openCos =
+                        cos(clamp(atan2(projected.y, projected.x) + direction * pi * .5f, -pi, pi));
             }
             float horizonCos = openCos;
             int2 previousTap = int2(-1, -1);
@@ -83,10 +83,9 @@ float GroundTruthVisibility(float3 world, float3 normal, float2 pixel, out(float
             const float limit = clamp(horizonCos, -1.0f, 1.0f);
             const float angle = direction * acos(limit);
             const float limitSine = direction * sqrt(max(0.0f, 1.0f - limit * limit));
-            const float arc = (2.0f * limit * limit - 1.0f) * cosN +
-                              2.0f * limit * limitSine * sinN;
-            visibility +=
-                lengthN * 0.25f * (cosN - arc + 2.0f * angle * sinN);
+            const float arc =
+                (2.0f * limit * limit - 1.0f) * cosN + 2.0f * limit * limitSine * sinN;
+            visibility += lengthN * 0.25f * (cosN - arc + 2.0f * angle * sinN);
         }
     }
     bent = normalize(normal - occludedAxis * 0.25f);
@@ -123,8 +122,7 @@ float ScreenContactShadow(float3 world, float3 normal) {
             continue;
         const float sampleDepth = ScreenEyeDepth(z);
         const float delta = clip.w - sampleDepth;
-        if (delta > max(0.006f, clip.w * 0.00012f) &&
-            delta < range * 0.16f + clip.w * 0.001f) {
+        if (delta > max(0.006f, clip.w * 0.00012f) && delta < range * 0.16f + clip.w * 0.001f) {
             // A neighboring texel on the receiver itself is often closer to the eye,
             // especially along a grazing slope. Reject it against the receiver plane.
             const float2 sampleOffset = (float2(pixel) + 0.5f) * gScene.frameSize.zw - uv;

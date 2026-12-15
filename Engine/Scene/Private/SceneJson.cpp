@@ -1359,7 +1359,8 @@ bool Scene::DeserializeJson(const std::string& data) {
                     if (value.contains("height_texture"))
                         ReadJsonValue(value.at("height_texture"), component.material.heightTexture);
                     if (value.contains("triplanar_scale"))
-                        ReadJsonValue(value.at("triplanar_scale"), component.material.triplanarScale);
+                        ReadJsonValue(value.at("triplanar_scale"),
+                                      component.material.triplanarScale);
                     if (value.contains("parallax_depth"))
                         ReadJsonValue(value.at("parallax_depth"), component.material.parallaxDepth);
                     if (value.contains("terrain_layer")) {

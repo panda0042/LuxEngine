@@ -10,7 +10,8 @@ using namespace Haeundae;
 int Export(int argc, char** argv) {
     if (argc != 2)
         return 2;
-    const auto path = std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(argv[1])));
+    const auto path =
+        std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(argv[1])));
     if (std::filesystem::exists(path) || std::filesystem::is_symlink(path))
         return 2;
     Scene scene;
@@ -21,8 +22,8 @@ int Export(int argc, char** argv) {
     SetSky(options.render3D, "../Assets", false, false);
     if (!scene.SetSettings(options))
         return 1;
-    constexpr std::array names{"미포와 엘시티", "해운대 상공", "동백섬", "파도", "모래와 조개",
-                               "마린시티", "파라솔", "외해", "젖은 모래"};
+    constexpr std::array names{"미포와 엘시티", "해운대 상공", "동백섬", "파도",     "모래와 조개",
+                               "마린시티",      "파라솔",      "외해",   "젖은 모래"};
     for (int i = 0; i < int(Shot::Count); ++i) {
         const auto v = CameraAt(Shot(i));
         auto node = scene.CreateEntity(std::to_string(i + 1) + " · " + names[i]);
@@ -34,7 +35,8 @@ int Export(int argc, char** argv) {
         camera.isPrimary = i == 0;
         camera.isPerspective = true;
         camera.fov = v.fov;
-        camera.nearClip = std::clamp((v.eye.y - std::max(0., Bed(v.eye.x, v.eye.z))) * .18, .002, .55);
+        camera.nearClip =
+            std::clamp((v.eye.y - std::max(0., Bed(v.eye.x, v.eye.z))) * .18, .002, .55);
         camera.farClip = 11000.;
     }
     if (!scene.Serialize(Utf8(path))) {
@@ -48,9 +50,12 @@ int Export(int argc, char** argv) {
     const auto view = ResolveScenePlayerCamera(reopened, {});
     const auto target = CameraAt(Shot::East);
     return Distance(view.position, target.eye) < .0001 &&
-                   (view.target - view.position).Normalized().Dot((target.target - target.eye).Normalized()) > .99999
-               ? 0 : 1;
+                   (view.target - view.position)
+                           .Normalized()
+                           .Dot((target.target - target.eye).Normalized()) > .99999
+               ? 0
+               : 1;
 }
-}
+} // namespace
 
 LUX_ENGINE_MAIN(Export)

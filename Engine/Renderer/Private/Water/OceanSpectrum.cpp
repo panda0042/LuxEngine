@@ -385,19 +385,20 @@ std::optional<OceanSample> CoastalArc::Sample(Vec2 xz, double seconds, float hei
     if (std::abs(xz.y - center.y) >= halfLength || std::abs(xz.x - ShoreX(xz.y)) >= 21.)
         return OceanSample{};
     return BreakerDifferentials(xz, seconds, [&](double x, double z, double time) {
-        return CoastalBreakerDetail::EvaluateArcBreaker(
-            float(x - ShoreX(z)), float(z - center.y), WaveTime(time), height, halfLength);
+        return CoastalBreakerDetail::EvaluateArcBreaker(float(x - ShoreX(z)), float(z - center.y),
+                                                        WaveTime(time), height, halfLength);
     });
 }
 
 std::optional<double> CoastalArc::CrestX(double z, double seconds, float height) const {
-    if (!IsValid() || !ValidCoastalBreakerInput({0, z}, seconds, height) ||
-        height == 0 || std::abs(z - center.y) >= halfLength)
+    if (!IsValid() || !ValidCoastalBreakerInput({0, z}, seconds, height) || height == 0 ||
+        std::abs(z - center.y) >= halfLength)
         return std::nullopt;
     const auto local = float(z - center.y);
     auto p = CoastalBreakerDetail::SpillingProfileAt(local, WaveTime(seconds));
     p.alongShore = CoastalBreakerDetail::ArcAttenuation(local, halfLength);
-    const auto crest = CoastalBreakerDetail::EvaluateCoastalSpillingProfile(p.crestX, height, p, false);
+    const auto crest =
+        CoastalBreakerDetail::EvaluateCoastalSpillingProfile(p.crestX, height, p, false);
     if (crest.foam <= .08f || crest.height <= .09f)
         return std::nullopt;
     return ShoreX(z) + 4. + p.crestX;
@@ -408,9 +409,9 @@ std::optional<float> CoastalArc::Wetness(Vec2 xz, double seconds, float height) 
         return std::nullopt;
     if (std::abs(xz.y - center.y) >= halfLength)
         return 0.f;
-    return CoastalBreakerDetail::CoastalFilm(
-        float(std::clamp(xz.x - ShoreX(xz.y), -10., 1.)), float(xz.y - center.y),
-        WaveTime(seconds), height, halfLength);
+    return CoastalBreakerDetail::CoastalFilm(float(std::clamp(xz.x - ShoreX(xz.y), -10., 1.)),
+                                             float(xz.y - center.y), WaveTime(seconds), height,
+                                             halfLength);
 }
 
 OceanSpectrum::~OceanSpectrum() = default;

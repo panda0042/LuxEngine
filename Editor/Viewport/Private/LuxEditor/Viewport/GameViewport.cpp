@@ -192,8 +192,9 @@ void GameViewport::paintEvent(LuxUI::PaintEvent*) {
     // A host can replace its document while initializing a native GPU surface.
     if (lifetime.expired() || GetScene() != scene)
         scene = nullptr;
-    if (scene && rendered && (renderer_->HasPendingMaterialTextures() ||
-                              (!paused_ && !scene->GetSettings().renderLayer.empty()))) {
+    if (scene && rendered &&
+        (renderer_->HasPendingMaterialTextures() ||
+         (!paused_ && !scene->GetSettings().renderLayer.empty()))) {
         if (!materialRefreshTimer_.isActive())
             materialRefreshTimer_.start();
     } else {

@@ -273,14 +273,18 @@ void EnvironmentQuality() {
     for (bool vertical : {false, true}) {
         const auto [peak, rms] = spectrum(lake, vertical);
         std::printf("  Lake %s peak %.4f slope RMS %.4f\n", vertical ? "Z" : "X", peak, rms);
-        Check(rms > 1.0 && peak < .22, "lake slopes retain detail without a dominant grid frequency");
+        Check(rms > 1.0 && peak < .22,
+              "lake slopes retain detail without a dominant grid frequency");
     }
     settings.weatherTime += 4096;
-    Check(capture(wrapped, drawLake) && wrapped.rgba == lake.rgba, "lake phase survives clock wrap");
+    Check(capture(wrapped, drawLake) && wrapped.rgba == lake.rgba,
+          "lake phase survives clock wrap");
     water.water->rippleStrength = 0;
-    Check(capture(calm, drawLake) && calm.rgba != lake.rgba, "zero ripple strength restores calm water");
+    Check(capture(calm, drawLake) && calm.rgba != lake.rgba,
+          "zero ripple strength restores calm water");
     water.water->rippleStrength = 1;
-    Check(capture(resumed, drawLake) && resumed.rgba == lake.rgba, "ripple detail recovers exactly");
+    Check(capture(resumed, drawLake) && resumed.rgba == lake.rgba,
+          "ripple detail recovers exactly");
     settings.weatherTime = .37;
     settings.windVelocity = {-2.7601, 4.86};
     GpuFrameCapture windA, windB;

@@ -39,9 +39,7 @@ bool CompatibleDiffuseLights(const LuxForgeDevice& device, const LuxForgeScene& 
     const auto& current = device.pointLighting;
     if (previous.count != current.count)
         return false;
-    const auto changed = [](float a, float b) {
-        return std::abs(a - b) > .125f * std::max(a, b);
-    };
+    const auto changed = [](float a, float b) { return std::abs(a - b) > .125f * std::max(a, b); };
     for (uint32_t i = 0; i < current.count; ++i) {
         const auto& a = previous.lights[i];
         const auto& b = current.lights[i];

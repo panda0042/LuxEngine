@@ -434,8 +434,7 @@ bool WriteTemporalConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
                 return false;
         return true;
     };
-    values[39] = taaHistory && distanceSquared < 1e-12 &&
-                         sameBasis(scene.right, temporal.right) &&
+    values[39] = taaHistory && distanceSquared < 1e-12 && sameBasis(scene.right, temporal.right) &&
                          sameBasis(scene.up, temporal.up)
                      ? 1.f
                      : 0.f;

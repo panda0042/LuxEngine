@@ -15,10 +15,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <unordered_map>
 #include <mutex>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -178,6 +178,7 @@ struct LuxForgeDevice {
         DescriptorSet* set = nullptr;
         uint32_t groups = 0, candidates = 0;
     };
+
     Shader* visibilityShader = nullptr;
     Pipeline* visibilityPipeline = nullptr;
 
@@ -263,10 +264,12 @@ struct LuxForgeDevice {
     uint32_t currentLight = 0;
     uint32_t pointShadowMask = 0;
     std::array<float, 7> sun{};
+
     struct PointLighting {
         std::array<LuxForgePointLight, 16> lights{};
         uint32_t count = 0;
     } pointLighting;
+
     Shader* oceanFftShader = nullptr;
     Shader* oceanAssembleShader = nullptr;
     Pipeline* oceanFftPipeline = nullptr;
@@ -710,10 +713,12 @@ void OpenRendererLog() {
             fsWriteToStream(output, message, std::strlen(message));
             fsFlushStream(output);
         };
-        addLogCallback(name, LogLevel::eALL, &stream, write,
-                       [](void* file) { fsCloseStream(static_cast<FileStream*>(file)); },
-                       [](void* file) { fsFlushStream(static_cast<FileStream*>(file)); });
-        write(&stream, "date       time     [thread name/id ]                   file:line    v |\n");
+        addLogCallback(
+            name, LogLevel::eALL, &stream, write,
+            [](void* file) { fsCloseStream(static_cast<FileStream*>(file)); },
+            [](void* file) { fsFlushStream(static_cast<FileStream*>(file)); });
+        write(&stream,
+              "date       time     [thread name/id ]                   file:line    v |\n");
         return;
     }
     LOGF(eWARNING, "LuxForge could not open a log file; using the console");
@@ -1757,8 +1762,8 @@ int BeginFrame(LuxForgeDevice* device) {
     device->frameStats.completedCullingCandidates = visibility.candidates;
     device->frameStats.completedVisibleInstances = 0;
     if (visibility.groups) {
-        const auto* commands = static_cast<const IndirectDrawIndexArguments*>(
-            visibility.readback->pCpuMappedAddress);
+        const auto* commands =
+            static_cast<const IndirectDrawIndexArguments*>(visibility.readback->pCpuMappedAddress);
         for (uint32_t i = 0; i < visibility.groups; ++i)
             device->frameStats.completedVisibleInstances += commands[i].mInstanceCount;
         visibility.groups = visibility.candidates = 0;
@@ -2617,7 +2622,12 @@ int SetLighting(LuxForgeDevice* device, const LuxForgeLighting* lighting) {
     const float length = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (length > 0)
         dx /= length, dy /= length, dz /= length;
-    device->sun = {dx, dy, dz, lighting->color[0], lighting->color[1], lighting->color[2],
+    device->sun = {dx,
+                   dy,
+                   dz,
+                   lighting->color[0],
+                   lighting->color[1],
+                   lighting->color[2],
                    lighting->intensity};
     out[0] = dx, out[1] = dy, out[2] = dz;
     out[4] = lighting->color[0], out[5] = lighting->color[1], out[6] = lighting->color[2],
@@ -3574,11 +3584,11 @@ bool SceneDrawUsable(const LuxForgeDevice* device, const LuxForgeSceneDraw& draw
     if (!std::isfinite(draw.parallaxDepth) || draw.parallaxDepth < 0 || draw.parallaxDepth > 1 ||
         !std::isfinite(draw.heightBlend) || draw.heightBlend < 0 || draw.heightBlend > 1)
         return false;
-    constexpr uint32_t samplingMask =
-        7u | LUX_FORGE_SAMPLING_UNLIT | LUX_FORGE_SAMPLING_TERRAIN_PALETTE |
-        LUX_FORGE_NORMAL_VARIANCE | LUX_FORGE_LAYER_NORMAL_VARIANCE |
-        LUX_FORGE_SAMPLING_WATER_SPECULAR_AA | LUX_FORGE_SAMPLING_SPECULAR_AA |
-        LUX_FORGE_GPU_INSTANCING;
+    constexpr uint32_t samplingMask = 7u | LUX_FORGE_SAMPLING_UNLIT |
+                                      LUX_FORGE_SAMPLING_TERRAIN_PALETTE |
+                                      LUX_FORGE_NORMAL_VARIANCE | LUX_FORGE_LAYER_NORMAL_VARIANCE |
+                                      LUX_FORGE_SAMPLING_WATER_SPECULAR_AA |
+                                      LUX_FORGE_SAMPLING_SPECULAR_AA | LUX_FORGE_GPU_INSTANCING;
     if ((draw.sampling & ~samplingMask) != 0 || !std::isfinite(draw.normalScale) ||
         draw.normalScale < 0 || draw.normalScale > 16 || !std::isfinite(draw.occlusionStrength) ||
         draw.occlusionStrength < 0 || draw.occlusionStrength > 1)
@@ -3835,8 +3845,7 @@ uint8_t* WriteSceneConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
                              const VirtualShadowPlan& shadowPlan) {
     LuxSceneData constants{};
     std::memcpy(constants.coastalArc, scene.coastalArc, sizeof scene.coastalArc);
-    std::memcpy(constants.previousCoastalArc, device->temporal.coastalArc,
-                sizeof scene.coastalArc);
+    std::memcpy(constants.previousCoastalArc, device->temporal.coastalArc, sizeof scene.coastalArc);
     std::memcpy(constants.camera, scene.camera, sizeof constants.camera);
     std::memcpy(constants.environment, scene.environment, sizeof constants.environment);
     std::memcpy(constants.options, scene.options, sizeof constants.options);
@@ -3875,8 +3884,10 @@ uint8_t* WriteSceneConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
     if (scene.waterReflection[3] >= 1.f && scene.shoreRunup > 0.f &&
         std::isfinite(scene.shoreRunup) && std::isfinite(scene.temporalOrigin[0]) &&
         std::isfinite(scene.temporalOrigin[2])) {
-        constants.coastalLocal[0] = static_cast<float>(scene.temporalOrigin[0] - scene.coastalArc[0]);
-        constants.coastalLocal[1] = static_cast<float>(scene.temporalOrigin[2] - scene.coastalArc[1]);
+        constants.coastalLocal[0] =
+            static_cast<float>(scene.temporalOrigin[0] - scene.coastalArc[0]);
+        constants.coastalLocal[1] =
+            static_cast<float>(scene.temporalOrigin[2] - scene.coastalArc[1]);
         constants.coastalLocal[2] = scene.forward[3];
         constants.coastalLocal[3] = scene.waterReflection[3] - 1.f;
         constants.coastalShore[0] = std::clamp(scene.shoreRunup, 0.f, 1.f);

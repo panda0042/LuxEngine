@@ -102,10 +102,9 @@ bool BelowAlphaCutoff(float alpha, float tintAlpha, float2 uv, float2 position, 
         const float lod = log2(max(footprint * gScene.skyLighting.z, 1.0f));
         const float coverageWeight = saturate(lod);
         const uint seed = uint(InstanceField(drawIndex, lod.w));
-        const float threshold =
-            gDraw.textureOptions.z > 1.5f && lod > 0.0f
-                ? FilteredMaskThreshold(uv * gDraw.textureOptions.xy, lod, seed)
-                : SpatialMaskThreshold(int2(position), seed);
+        const float threshold = gDraw.textureOptions.z > 1.5f && lod > 0.0f
+                                    ? FilteredMaskThreshold(uv * gDraw.textureOptions.xy, lod, seed)
+                                    : SpatialMaskThreshold(int2(position), seed);
         cutoff = lerp(cutoff, tintAlpha * threshold, coverageWeight);
     }
     // At a fully minified footprint the threshold is scaled by tintAlpha.
