@@ -233,16 +233,26 @@ struct Files {
     }
 };
 
-// Compatibility checks call the deprecated BeginScene overloads on purpose.
-#if defined(_MSC_VER)
-#define LUX_IGNORE_DEPRECATED(statement) __pragma(warning(suppress : 4996)) statement
-#else
-#define LUX_IGNORE_DEPRECATED(statement)                                                           \
-    _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wdeprecated-declarations\"") \
-        statement _Pragma("GCC diagnostic pop")
-#endif
-
 using namespace LuxEngine;
+
+// Compatibility checks call the deprecated BeginScene overload on purpose.
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+static void BeginSceneWithLegacyLight(const PerspectiveCamera& camera,
+                                      const DirectionalLight& light,
+                                      std::span<const PointLight> points) {
+    Renderer3D::BeginScene(camera, light, points);
+}
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#else
+#pragma GCC diagnostic pop
+#endif
 
 void Core() {
     {
@@ -2954,7 +2964,7 @@ void RenderOutput(Graphics& graphics) {
         camera.SetPosition({0, 0, 5});
         DirectionalLight dark;
         dark.intensity = 0.0f;
-        LUX_IGNORE_DEPRECATED(Renderer3D::BeginScene(camera, dark, std::span(&probe, 1)));
+        BeginSceneWithLegacyLight(camera, dark, std::span(&probe, 1));
         Renderer3D::DrawCube({0, 0, 0}, {1, 1, 1}, {});
         Renderer3D::EndScene();
     });
