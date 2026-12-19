@@ -54,4 +54,6 @@ if(LUX_BUILD_TESTS)
     set_tests_properties(SampleTidalCove_contacts SampleTidalCove_invalid SampleTidalCove_invalid_benchmark
         SampleTidalCove_invalid_grain_view PROPERTIES
         LABELS "headless;sample;water" TIMEOUT 25)
+    # 2,328 single-threaded simulation steps take about 10 seconds in an unoptimized CI build.
+    set_tests_properties(SampleTidalCove_contacts PROPERTIES TIMEOUT 120)
 endif()
