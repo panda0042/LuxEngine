@@ -13,7 +13,7 @@ void EnvironmentQuality() {
     auto capture = [&](GpuFrameCapture& out, const auto& submit) {
         return CaptureFrame(session, out, [&] {
             session.gpu.Clear(0, 0, 0, 1);
-            renderer.BeginScene(camera, settings, 1);
+            renderer.BeginScene(camera, LuxEngine::SceneRenderView(settings, 1));
             submit();
             renderer.EndScene();
             return renderer.GetLastAssetError().empty();

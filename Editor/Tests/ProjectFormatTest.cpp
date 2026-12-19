@@ -54,9 +54,9 @@ void Test() {
         const auto begin = source.find("le::Renderer3D::BeginScene(");
         const auto end = source.find(';', begin);
         Check(begin != std::string::npos && end != std::string::npos &&
-                  source.substr(begin, end - begin).find("scene_->ResolvePointLights(") !=
+                  source.substr(begin, end - begin).find("scene_->MakeRenderView(") !=
                       std::string::npos,
-              "generated game submits scene point lights");
+              "generated game renders the scene view with its point lights");
     }
     auto settings = project->GetSettings();
     settings.version = "1.2.3";

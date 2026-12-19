@@ -23,6 +23,8 @@ class Entity;
 class ScenePhysicsWorld;
 class SceneManager;
 class ModelAsset;
+class PerspectiveCamera;
+struct SceneRenderView;
 
 struct SceneSettings {
     Vec4 clearColor{.12f, .14f, .16f, 1};
@@ -94,6 +96,8 @@ public:
 
     Material3D ResolveMaterial(uint32 id) const;
     std::vector<PointLight> ResolvePointLights(Vec3 observer) const;
+    // 3D settings with asset paths resolved, exposure and the point lights chosen for the camera.
+    SceneRenderView MakeRenderView(const PerspectiveCamera& camera) const;
     void SubmitMesh(MeshPass& pass, uint32 id, const Mat4& world, const Material3D& material) const;
     bool SetParent(uint32 child, uint32 parent = 0, bool keepWorld = true);
     uint32 GetParent(uint32 child) const;

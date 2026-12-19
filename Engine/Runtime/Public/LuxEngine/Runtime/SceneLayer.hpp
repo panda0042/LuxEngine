@@ -19,6 +19,10 @@ public:
 
 class SceneLayerPass {
 public:
+    // view usually comes from Scene::MakeRenderView; an active render layer adds coastal water.
+    void Begin(Scene& scene, GpuDevice& gpu, Renderer3D::Context& renderer,
+               const PerspectiveCamera& camera, SceneRenderView view);
+    [[deprecated("Pass Scene::MakeRenderView(camera) instead of render settings")]]
     void Begin(Scene& scene, GpuDevice& gpu, Renderer3D::Context& renderer,
                const PerspectiveCamera& camera, Render3DSettings settings);
     void Reset();

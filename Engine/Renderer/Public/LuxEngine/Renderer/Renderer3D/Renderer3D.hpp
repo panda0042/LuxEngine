@@ -10,7 +10,9 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace LuxEngine {
@@ -167,6 +169,28 @@ struct CoastalWaterFrame {
     CoastalOptics optics{};
 };
 
+// Everything BeginScene needs besides the camera. Scene::MakeRenderView fills it from a scene.
+struct LUX_API SceneRenderView {
+    // Explicit constructors keep BeginScene(camera, {}) on the directional-light overload and
+    // stop a bare Render3DSettings from converting into a view without its exposure and lights.
+    explicit SceneRenderView() = default;
+
+    explicit SceneRenderView(Render3DSettings renderSettings, float viewExposure = 1.0f,
+                             std::span<const PointLight> lights = {},
+                             std::optional<CoastalWaterFrame> coast = std::nullopt)
+        : settings(std::move(renderSettings)), exposure(viewExposure),
+          pointLights(lights.begin(), lights.end()), coastalWater(std::move(coast)) {}
+
+    Render3DSettings settings{};
+    float exposure = 1.0f;
+    std::vector<PointLight> pointLights;
+    std::optional<CoastalWaterFrame> coastalWater;
+
+    // Matches the former BeginScene(camera, light) overload: no shadows, IBL or tone mapping.
+    static SceneRenderView Unlit(const DirectionalLight& sun,
+                                 std::span<const PointLight> lights = {});
+};
+
 class LUX_API Renderer3D {
 public:
     static constexpr size_t MaxPointLights = 16;
@@ -197,11 +221,16 @@ public:
         void DetachDevice(const GpuDevice* device);
         bool IsDeviceValid() const;
 
+        void BeginScene(const PerspectiveCamera& camera, const SceneRenderView& view);
+        [[deprecated("Use BeginScene(camera, SceneRenderView::Unlit(light))")]]
         void BeginScene(const PerspectiveCamera& camera, const DirectionalLight& light);
+        [[deprecated("Use BeginScene(camera, SceneRenderView::Unlit(light, pointLights))")]]
         void BeginScene(const PerspectiveCamera& camera, const DirectionalLight& light,
                         std::span<const PointLight> pointLights);
+        [[deprecated("Use BeginScene(camera, SceneRenderView) or Scene::MakeRenderView")]]
         void BeginScene(const PerspectiveCamera& camera, const Render3DSettings& settings,
                         float exposure, std::span<const PointLight> pointLights = {});
+        [[deprecated("Use BeginScene(camera, SceneRenderView) or Scene::MakeRenderView")]]
         void BeginScene(const PerspectiveCamera& camera, const Render3DSettings& settings,
                         float exposure, std::span<const PointLight> pointLights,
                         std::optional<CoastalWaterFrame> coastalWater);
@@ -266,11 +295,16 @@ public:
     static void Shutdown();
     static void DetachDevice(const GpuDevice* device);
 
+    static void BeginScene(const PerspectiveCamera& camera, const SceneRenderView& view);
+    [[deprecated("Use BeginScene(camera, SceneRenderView::Unlit(light))")]]
     static void BeginScene(const PerspectiveCamera& camera, const DirectionalLight& light);
+    [[deprecated("Use BeginScene(camera, SceneRenderView::Unlit(light, pointLights))")]]
     static void BeginScene(const PerspectiveCamera& camera, const DirectionalLight& light,
                            std::span<const PointLight> pointLights);
+    [[deprecated("Use BeginScene(camera, SceneRenderView) or Scene::MakeRenderView")]]
     static void BeginScene(const PerspectiveCamera& camera, const Render3DSettings& settings,
                            float exposure, std::span<const PointLight> pointLights = {});
+    [[deprecated("Use BeginScene(camera, SceneRenderView) or Scene::MakeRenderView")]]
     static void BeginScene(const PerspectiveCamera& camera, const Render3DSettings& settings,
                            float exposure, std::span<const PointLight> pointLights,
                            std::optional<CoastalWaterFrame> coastalWater);

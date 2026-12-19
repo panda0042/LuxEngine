@@ -667,7 +667,8 @@ private:
         world_.UpdateWater(gpu, settings_.weatherTime);
         renderer_.ResetStats();
         settings_.gpuFrustumCulling = options_.gpuCulling;
-        renderer_.BeginScene(camera, settings_, options_.sunrise ? 1.13f : .82f, lights_);
+        renderer_.BeginScene(camera,
+                             SceneRenderView(settings_, options_.sunrise ? 1.13f : .82f, lights_));
         uint32 width = 0, height = 0;
         GetWindow().GetFramebufferSize(width, height);
         terrainTriangles_ = world_.Draw(renderer_, camera, height);

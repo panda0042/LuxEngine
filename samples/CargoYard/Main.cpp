@@ -243,10 +243,9 @@ private:
         camera_.SetPerspective(le::ToRadians(48), aspect, .1, 100);
         camera_.SetPosition({position.x + cameraLead_ * 1.35, 14, 13});
         camera_.SetTarget({position.x + cameraLead_, .6, -.8});
-        const auto& settings = scene_->GetSettings();
         le::Renderer3D::ScopedContext context(renderer_);
         renderer_.ResetStats();
-        renderer_.BeginScene(camera_, settings.render3D, settings.exposure);
+        renderer_.BeginScene(camera_, scene_->MakeRenderView(camera_));
         scene_->OnRender3D();
         renderer_.EndScene();
         if (!renderer_.GetStats().meshCount)

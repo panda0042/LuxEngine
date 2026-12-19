@@ -83,7 +83,7 @@ double Capture(Window& window, GpuDevice& gpu, Renderer3D::Context& renderer, co
     settings.shadows = false;
     settings.showSkybox = false;
     settings.toneMapping = false;
-    renderer.BeginScene(camera, settings, 1);
+    renderer.BeginScene(camera, SceneRenderView(settings, 1));
     Material3D material;
     material.albedoColor = {.8f, .6f, .4f, 1};
     material.alphaMode = MaterialAlphaMode::Opaque;

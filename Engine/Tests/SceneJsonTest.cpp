@@ -1,3 +1,4 @@
+#include <LuxEngine/Renderer/Renderer3D/Renderer3D.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
 #include <chrono>
@@ -154,6 +155,49 @@ void PointLightHierarchy() {
     lights = scene.ResolvePointLights({16, 0, 0});
     Check(lights.size() == 16 && lights.front().position.x == 16 && lights.back().position.x == 1,
           "prioritize nearby lights when there are more than 16");
+}
+
+void SceneRenderViewMatchesScene() {
+    namespace fs = std::filesystem;
+    const auto root = fs::absolute(fs::temp_directory_path() / "lux-render-view");
+    Scene scene;
+    scene.SetSourcePath((root / "Level.lux").string());
+    auto settings = scene.GetSettings();
+    settings.exposure = 1.5f;
+    settings.render3D.environmentPath = "Sky/day.hdr";
+    Check(scene.SetSettings(settings), "apply render settings");
+    auto lamp = scene.CreateEntity("Lamp");
+    lamp.GetComponent<TransformComponent>().position = {2, 1, 0};
+    lamp.AddComponent<PointLightComponent>().radius = 4;
+    scene.CreateEntity("Off").AddComponent<PointLightComponent>().enabled = false;
+    scene.CreateEntity("Dark").AddComponent<PointLightComponent>().intensity = 0;
+
+    PerspectiveCamera camera;
+    camera.SetPosition({0, 1, 5});
+    auto view = scene.MakeRenderView(camera);
+    Check(view.exposure == 1.5f, "the view carries the scene exposure");
+    Check(fs::path(view.settings.environmentPath) == (root / "Sky/day.hdr").lexically_normal(),
+          "relative environment paths resolve against the scene file");
+    Check(view.settings.colorGradingLut.empty() &&
+              view.settings.waterReflection.environmentPath.empty(),
+          "unset asset paths stay empty");
+    Check(view.pointLights.size() == 1 && view.pointLights.front().position.x == 2 &&
+              view.pointLights.front().radius == 4,
+          "the view includes enabled scene point lights only");
+    Check(!view.coastalWater, "scene views add no coastal water");
+    Check(scene.GetSettings().render3D.environmentPath == "Sky/day.hdr",
+          "building a view leaves the stored scene settings unchanged");
+
+    for (int i = 0; i < 17; ++i) {
+        auto entity = scene.CreateEntity();
+        entity.GetComponent<TransformComponent>().position.x = 20 + i;
+        entity.AddComponent<PointLightComponent>();
+    }
+    camera.SetPosition({36, 0, 0});
+    view = scene.MakeRenderView(camera);
+    Check(view.pointLights.size() == Renderer3D::MaxPointLights &&
+              view.pointLights.front().position.x == 36,
+          "point lights are chosen around the camera when the scene has too many");
 }
 
 void CharacterCollisionValidation() {
@@ -912,6 +956,7 @@ int main() {
         RenderOptionsRoundTrip();
         PointLightRoundTrip();
         PointLightHierarchy();
+        SceneRenderViewMatchesScene();
         Test();
         CharacterCollisionValidation();
         CapsuleValidation();

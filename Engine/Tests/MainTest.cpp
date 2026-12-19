@@ -233,6 +233,15 @@ struct Files {
     }
 };
 
+// Compatibility checks call the deprecated BeginScene overloads on purpose.
+#if defined(_MSC_VER)
+#define LUX_IGNORE_DEPRECATED(statement) __pragma(warning(suppress : 4996)) statement
+#else
+#define LUX_IGNORE_DEPRECATED(statement)                                                           \
+    _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wdeprecated-declarations\"") \
+        statement _Pragma("GCC diagnostic pop")
+#endif
+
 using namespace LuxEngine;
 
 void Core() {
@@ -2561,7 +2570,7 @@ void MaterialAssetReloading(Graphics& graphics) {
         const auto drawAssets = [&] {
             graphics.Capture([&] {
                 graphics.gpu.Clear(0, 0, 0, 1);
-                resident.BeginScene(camera, settings, 1);
+                resident.BeginScene(camera, SceneRenderView(settings, 1));
                 for (const auto& [mesh, texture] : assets) {
                     Material3D material;
                     material.baseColorTexture = texture;
@@ -2594,7 +2603,7 @@ void MaterialAssetReloading(Graphics& graphics) {
             DirectionalLight sun;
             sun.direction = {0, 0, -1};
             sun.intensity = 0;
-            Renderer3D::BeginScene(camera, sun);
+            Renderer3D::BeginScene(camera, SceneRenderView::Unlit(sun));
             scene.OnRender3D();
             Renderer3D::EndScene();
         });
@@ -2633,7 +2642,7 @@ void MaterialAssetReloading(Graphics& graphics) {
         DirectionalLight sun;
         sun.direction = {0, 0, -1};
         sun.intensity = 0;
-        Renderer3D::BeginScene(camera, sun);
+        Renderer3D::BeginScene(camera, SceneRenderView::Unlit(sun));
         Material3D material;
         material.baseColorTexture = imagePath;
         Renderer3D::DrawMeshAsset(
@@ -2766,7 +2775,7 @@ void MaterialAssetReloading(Graphics& graphics) {
         DirectionalLight sun;
         sun.direction = {0, 0, -1};
         sun.intensity = 0;
-        Renderer3D::BeginScene(camera, sun);
+        Renderer3D::BeginScene(camera, SceneRenderView::Unlit(sun));
         Renderer3D::DrawMeshAsset(modelPath, Mat4::Identity(), cutout);
         Material3D blue;
         blue.albedoColor = {0, 0, 1, 1};
@@ -2887,7 +2896,7 @@ void RenderOutput(Graphics& graphics) {
         camera.SetPosition({0, 0, 5});
         DirectionalLight light;
         light.direction = {0, 0, -1};
-        Renderer3D::BeginScene(camera, light);
+        Renderer3D::BeginScene(camera, SceneRenderView::Unlit(light));
         Renderer3D::DrawCube({0, 0, 0}, {1, 1, 1}, {});
         Renderer3D::EndScene();
     });
@@ -2903,7 +2912,7 @@ void RenderOutput(Graphics& graphics) {
             camera.SetPosition({0, 0, 5});
             DirectionalLight dark;
             dark.intensity = 0.0f;
-            Renderer3D::BeginScene(camera, dark, points);
+            Renderer3D::BeginScene(camera, SceneRenderView::Unlit(dark, points));
             Renderer3D::DrawCube({0, 0, 0}, {1, 1, 1}, {});
             Renderer3D::EndScene();
         });
@@ -2935,6 +2944,45 @@ void RenderOutput(Graphics& graphics) {
     Check(IsColor(behind, ambient[0], ambient[1], ambient[2], 2) &&
               IsColor(outOfRange, ambient[0], ambient[1], ambient[2], 2),
           "point light behind a face or beyond its radius adds nothing");
+
+    // SDK users may still call the deprecated overloads; they must render the same frame.
+    PointLight probe = red;
+    probe.radius = lightRadius;
+    const auto legacyFront = graphics.Capture([&] {
+        graphics.gpu.Clear(0, 0, 0, 1);
+        PerspectiveCamera camera(ToRadians(60), 4.0f / 3, 0.1f, 100);
+        camera.SetPosition({0, 0, 5});
+        DirectionalLight dark;
+        dark.intensity = 0.0f;
+        LUX_IGNORE_DEPRECATED(Renderer3D::BeginScene(camera, dark, std::span(&probe, 1)));
+        Renderer3D::DrawCube({0, 0, 0}, {1, 1, 1}, {});
+        Renderer3D::EndScene();
+    });
+    Check(Pixel(legacyFront, 0.5f, 0.5f) == front,
+          "the deprecated light overload matches SceneRenderView::Unlit");
+
+    bool rejectedExposure = false;
+    bool rejectedNested = false;
+    graphics.Capture([&] {
+        PerspectiveCamera camera(ToRadians(60), 4.0f / 3, 0.1f, 100);
+        auto view = SceneRenderView::Unlit({});
+        view.exposure = 17;
+        try {
+            Renderer3D::BeginScene(camera, view);
+        } catch (const std::invalid_argument&) {
+            rejectedExposure = true;
+        }
+        view.exposure = 1;
+        Renderer3D::BeginScene(camera, view);
+        try {
+            Renderer3D::BeginScene(camera, view);
+        } catch (const std::logic_error&) {
+            rejectedNested = true;
+        }
+        Renderer3D::EndScene();
+    });
+    Check(rejectedExposure && rejectedNested,
+          "SceneRenderView rejects invalid exposure and nested scenes, then renders normally");
 
     // Point lights boundary: 17 lights clamped to 16 safely, invalid/negative/NaN sanitized
     std::vector<PointLight> seventeenLights(17);
@@ -2991,7 +3039,7 @@ void RenderOutput(Graphics& graphics) {
             graphics.gpu.Clear(0, 0, 0, 1);
             PerspectiveCamera camera(ToRadians(60), 4.0f / 3, 0.1f, 100);
             camera.SetPosition({0, 0, 5});
-            Renderer3D::BeginScene(camera, sun, points);
+            Renderer3D::BeginScene(camera, SceneRenderView::Unlit(sun, points));
             if (resident)
                 Renderer3D::DrawMesh(mesh, transform, {});
             else
@@ -3034,7 +3082,7 @@ void RenderOutput(Graphics& graphics) {
         graphics.gpu.Clear(0, 0, 0, 1);
         PerspectiveCamera camera(ToRadians(60), 4.0f / 3, 0.1f, 100);
         camera.SetPosition({0, 0, 5});
-        Renderer3D::BeginScene(camera, {});
+        Renderer3D::BeginScene(camera, SceneRenderView::Unlit({}));
         Renderer3D::DrawMesh(mesh, Mat4{}, {});
         mesh.Release();
         Renderer3D::DrawMesh(mesh, Mat4{}, {});
@@ -3062,7 +3110,7 @@ void RenderOutput(Graphics& graphics) {
             graphics.gpu.Clear(0, 0, 0, 1);
             PerspectiveCamera camera(ToRadians(60), 4.0f / 3, .1f, 100);
             camera.SetPosition({0, 0, 5});
-            Renderer3D::BeginScene(camera, light);
+            Renderer3D::BeginScene(camera, SceneRenderView::Unlit(light));
             Renderer3D::DrawMesh(attributedMesh, model, {}, image);
             Renderer3D::EndScene();
         });
@@ -3102,7 +3150,7 @@ void RenderOutput(Graphics& graphics) {
         PerspectiveCamera camera(ToRadians(60), 4.0f / 3, .1f, 100);
         camera.SetPosition({0, 0, 5});
         facing.direction = {0, 0, -1};
-        Renderer3D::BeginScene(camera, facing);
+        Renderer3D::BeginScene(camera, SceneRenderView::Unlit(facing));
         meshScene.OnRender3D();
         Renderer3D::EndScene();
         Check(Renderer3D::GetStats().drawCalls == 1, "scene mesh paths submit resident geometry");
@@ -3237,7 +3285,7 @@ void Gpu() {
         Check(stats2D.drawCalls == 2 && stats2D.quadCount == 2 && !stats2D.skippedBatches &&
                   !stats2D.failedBatches,
               "real 2D draw calls");
-        Renderer3D::BeginScene(perspective, {});
+        Renderer3D::BeginScene(perspective, SceneRenderView::Unlit({}));
         Renderer3D::DrawCube({1, 0, 0}, {1, 1, 1}, {});
         Renderer3D::EndScene();
         Check(Renderer3D::GetStats().drawCalls == 1 && Renderer3D::GetStats().meshCount == 1,
@@ -3414,7 +3462,8 @@ void VulkanSystems() {
         Check(Renderer2D::GetStats().drawCalls == 0,
               "detached global Renderer2D safely skips draw calls after device shutdown");
 
-        Renderer3D::BeginScene(PerspectiveCamera(1.0f, 1.0f, 0.1f, 10.0f), {});
+        Renderer3D::BeginScene(PerspectiveCamera(1.0f, 1.0f, 0.1f, 10.0f),
+                               SceneRenderView::Unlit({}));
         Renderer3D::DrawCube({0, 0, 0}, {1, 1, 1}, {});
         Renderer3D::EndScene();
         Check(Renderer3D::GetStats().drawCalls == 0,
@@ -3431,7 +3480,8 @@ void VulkanSystems() {
         }
         {
             Renderer3D::ScopedContext scope3D(ctx3DA);
-            Renderer3D::BeginScene(PerspectiveCamera(1.0f, 1.0f, 0.1f, 10.0f), {});
+            Renderer3D::BeginScene(PerspectiveCamera(1.0f, 1.0f, 0.1f, 10.0f),
+                                   SceneRenderView::Unlit({}));
             Renderer3D::DrawCube({0, 0, 0}, {1, 1, 1}, {});
             Renderer3D::EndScene();
             Check(Renderer3D::GetStats().drawCalls == 1, "surviving 3D context submits draw");
@@ -3670,7 +3720,7 @@ void Failures() {
         Renderer3D::Init(&gpu);
         PerspectiveCamera camera(ToRadians(60), 4.0f / 3, 0.1f, 100);
         Check(graphics.Begin(), "over-budget 3D frame");
-        Renderer3D::BeginScene(camera, {});
+        Renderer3D::BeginScene(camera, SceneRenderView::Unlit({}));
         for (int cube = 0; cube < 3300; ++cube)
             Renderer3D::DrawCube({0, 0, 0}, {1, 1, 1}, {});
         Renderer3D::EndScene();
@@ -3685,7 +3735,7 @@ void Failures() {
         const std::array<uint32, 3> order{{0, 1, 2}};
         Check(triangle.Upload(&gpu, corners, order), "mesh for the uniform budget");
         Check(graphics.Begin(), "uniform budget frame");
-        Renderer3D::BeginScene(camera, {});
+        Renderer3D::BeginScene(camera, SceneRenderView::Unlit({}));
         for (int draw = 0; draw < 30000; ++draw)
             Renderer3D::DrawMesh(triangle, Mat4{}, {});
         Renderer3D::EndScene();
@@ -3888,7 +3938,7 @@ void Stress() {
     PerspectiveCamera perspective(ToRadians(60), 16.0f / 9, 0.1f, 100);
     perspective.SetPosition({0, 4, 14});
     times = TimedFrames(graphics, 30, [&](int) {
-        Renderer3D::BeginScene(perspective, {});
+        Renderer3D::BeginScene(perspective, SceneRenderView::Unlit({}));
         for (int index = 0; index < 1000; ++index)
             Renderer3D::DrawCube(
                 {float(index % 25) - 12, float(index / 25) * 0.5f - 4, -float(index % 7)},
@@ -3915,7 +3965,7 @@ void Stress() {
     Check(grid.Upload(&gpu, gridPositions, gridIndices), "grid mesh uploaded");
     for (bool resident : {false, true}) {
         times = TimedFrames(graphics, 30, [&](int) {
-            Renderer3D::BeginScene(perspective, {});
+            Renderer3D::BeginScene(perspective, SceneRenderView::Unlit({}));
             for (int copy = 0; copy < 8; ++copy) {
                 const Mat4 transform =
                     Mat4::Translate({float(copy % 4) * 3 - 4.5f, float(copy / 4) * 3 - 1.5f, 0}) *
@@ -4012,7 +4062,7 @@ void LongRun() {
                 frame * 0.02f + index, {0.3f, 0.6f, 0.9f, 1});
         Renderer2D::DrawSprite({0, 0}, {2, 2}, &rotating);
         Renderer2D::EndScene();
-        Renderer3D::BeginScene(perspective, {});
+        Renderer3D::BeginScene(perspective, SceneRenderView::Unlit({}));
         for (int index = 0; index < 100; ++index)
             Renderer3D::DrawCube({float(index % 10) - 5, float(index / 10) * 0.5f - 2, 0},
                                  {0.3f, 0.3f, 0.3f}, {});
@@ -4351,7 +4401,7 @@ void Pbr() {
             r.sun.direction = {0, 0, -1};
             r.shadows = false;
             r.imageBasedLighting = false;
-            Renderer3D::BeginScene(camera, r, 1);
+            Renderer3D::BeginScene(camera, SceneRenderView(r, 1));
             Material3D material;
             material.albedoColor = {.3f, .1f, .03f, 1};
             material.metallic = metallic;
@@ -4381,7 +4431,7 @@ void Pbr() {
         r.mode = Render3DMode::Pbr;
         r.imageBasedLighting = false;
         r.shadows = false;
-        Renderer3D::BeginScene(camera, r, 1);
+        Renderer3D::BeginScene(camera, SceneRenderView(r, 1));
         Renderer3D::DrawCube({0, 0, 0}, {1, 1, 1}, {});
         Renderer3D::EndScene();
         const std::array<RenderVertex, 3> overlay{{{{-1, -1, 0}, {0, 1, 0, 1}, {0, 0}},
@@ -4428,7 +4478,7 @@ void HdrEnvironment() {
         graphics.Capture([&] {
             for (auto& view : views) {
                 view.Init(&graphics.gpu);
-                view.BeginScene(camera, settings, 1);
+                view.BeginScene(camera, SceneRenderView(settings, 1));
                 view.DrawCube({0, 0, 0}, {2, 2, .1f}, material);
                 view.EndScene();
             }
@@ -4440,7 +4490,7 @@ void HdrEnvironment() {
     auto frame = [&] {
         return graphics.Capture([&] {
             graphics.gpu.Clear(0, 0, 0, 0);
-            Renderer3D::BeginScene(camera, settings, 1);
+            Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
             Renderer3D::DrawCube({0, 0, 0}, {2, 2, .1f}, material);
             Renderer3D::EndScene();
         });
@@ -4524,7 +4574,7 @@ void HdrEnvironment() {
     settings.toneMapping = true;
     const auto backdrop = graphics.Capture([&] {
         graphics.gpu.Clear(.2f, .3f, .5f, 1);
-        Renderer3D::BeginScene(camera, settings, 1);
+        Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
         Renderer3D::EndScene();
     });
     Check(IsColor(Pixel(backdrop, 0, 0), 51, 76, 127, 2),
@@ -4532,10 +4582,10 @@ void HdrEnvironment() {
     material.albedoColor = {1, 1, 1, 1};
     const auto twoScenes = graphics.Capture([&] {
         graphics.gpu.Clear(0, 0, 0, 1);
-        Renderer3D::BeginScene(camera, settings, 1);
+        Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
         Renderer3D::DrawCube({-.8f, 0, 0}, {.6f, .6f, .1f}, material);
         Renderer3D::EndScene();
-        Renderer3D::BeginScene(camera, settings, 1);
+        Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
         Renderer3D::DrawCube({.8f, 0, 0}, {.6f, .6f, .1f}, material);
         Renderer3D::EndScene();
     });
@@ -4573,7 +4623,7 @@ void Shadows() {
     auto frame = [&](float shift = 0) {
         return graphics.Capture([&] {
             graphics.gpu.Clear(.03f, .04f, .05f, 1);
-            Renderer3D::BeginScene(camera, settings, 1);
+            Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
             Renderer3D::DrawCube({0, -.1f, 0}, {10, .2f, 10}, ground);
             Renderer3D::DrawCube({shift, 1, 0}, {1, 2, 1}, object);
             Renderer3D::EndScene();
@@ -4639,7 +4689,7 @@ void ModernFailures() {
         Renderer3D::ScopedContext scoped(context);
         const auto capture = graphics.Capture([&] {
             graphics.gpu.Clear(0, 0, 0, 1);
-            Renderer3D::BeginScene(camera, settings, 1);
+            Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
             Renderer3D::DrawCube({0, 0, 0}, {1, 1, 1}, {});
             Vk::InjectFault(fault);
             Renderer3D::EndScene();
@@ -4673,7 +4723,7 @@ void ModernLifetimes() {
     const std::array<Vec3, 3> positions{{{-1, -1, 0}, {1, -1, 0}, {0, 1, 0}}};
     const std::array<uint32, 3> indices{0, 1, 2};
     Renderer3D::Context survivingContext;
-    survivingContext.BeginScene(camera, settings, 1);
+    survivingContext.BeginScene(camera, SceneRenderView(settings, 1));
     survivingContext.DrawMesh(positions, indices, Mat4{}, {});
     survivingContext.EndScene();
     Check(survivingContext.GetStats().drawCalls == 0, "raw mesh draw needs a device");
@@ -4681,7 +4731,7 @@ void ModernLifetimes() {
         auto previous = std::make_unique<Graphics>(config, 128, 96);
         survivingContext.Init(&previous->gpu);
         Check(previous->Begin(), "frame begins on the original device");
-        survivingContext.BeginScene(camera, settings, 1);
+        survivingContext.BeginScene(camera, SceneRenderView(settings, 1));
         previous.reset();
         Check(!survivingContext.IsDeviceValid(), "standalone context sees device destruction");
         survivingContext.DrawMesh(positions, indices, Mat4{}, {});
@@ -4692,7 +4742,7 @@ void ModernLifetimes() {
     survivingContext.Init(&graphics.gpu);
     const auto recovered = graphics.Capture([&] {
         graphics.gpu.Clear(0, 0, 0, 1);
-        survivingContext.BeginScene(camera, settings, 1);
+        survivingContext.BeginScene(camera, SceneRenderView(settings, 1));
         survivingContext.DrawMesh(positions, indices, Mat4{}, {});
         survivingContext.EndScene();
     });
@@ -4706,7 +4756,7 @@ void ModernLifetimes() {
         Renderer3D::Context local(&graphics.gpu);
         Renderer3D::ScopedContext scoped(local);
         graphics.gpu.Clear(0, 0, 0, 1);
-        Renderer3D::BeginScene(camera, settings, 1);
+        Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
         Renderer3D::DrawCube({0, 0, 0}, {1, 1, 1}, {});
         Renderer3D::EndScene();
     });
@@ -4721,7 +4771,7 @@ void ModernLifetimes() {
         {
             Renderer3D::Context local(&graphics.gpu);
             Renderer3D::ScopedContext scoped(local);
-            Renderer3D::BeginScene(camera, settings, 1);
+            Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
             Renderer3D::DrawCube({0, 0, 0}, {1, 1, 1}, {});
             Renderer3D::EndScene();
             local.Shutdown();
@@ -4746,7 +4796,7 @@ void ModernLifetimes() {
         const auto before = graphics.gpu.GetMemoryStats();
         graphics.Capture([&] {
             graphics.gpu.Clear(0, 0, 0, 1);
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             for (unsigned i = 1; i <= 64; ++i) {
                 Mesh3D mesh;
                 Check(mesh.Upload(&graphics.gpu, positions, indices), "upload temporal mesh");
@@ -4763,7 +4813,7 @@ void ModernLifetimes() {
         if (!abort) {
             graphics.Capture([&] {
                 graphics.gpu.Clear(0, 0, 0, 1);
-                context.BeginScene(camera, settings, 1);
+                context.BeginScene(camera, SceneRenderView(settings, 1));
                 context.EndScene();
             });
         }
@@ -4804,7 +4854,7 @@ void RenderingBenchmark() {
     auto frame = [&] {
         Check(graphics.Begin(), "benchmark frame begins");
         graphics.gpu.Clear(.04f, .05f, .07f, 1);
-        Renderer3D::BeginScene(camera, settings, 1);
+        Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
         for (int i = 0; i < 100; ++i) {
             Material3D material;
             material.albedoColor = {.7f, .35f, .12f, 1};

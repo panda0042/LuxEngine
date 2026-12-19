@@ -69,4 +69,5 @@ Engine/Scene/
 - `FixedStepAccumulator::DroppedSeconds()`는 마지막 초기화 이후 프레임 시간 제한과 따라잡기 제한으로 버린 초를 합산한다. 실행 중인 앱에서는 `GetDroppedUpdateSeconds()`, 미리보기에서는 `DroppedSeconds()`를 사용한다.
 - 저장 실패를 주입하는 테스트는 `<LuxEngine/Testing/SceneSaveFault.hpp>`를 포함하고 `LuxEngine::Testing::InjectSaveFault`, `SaveFault`, `ClearSaveFaults`를 사용한다. 기존 Scene 정적 테스트 호출은 이 이름으로 이전한다.
 - 런타임 플레이어는 glTF 모델의 외부 파일 재확인을 최대 100ms 간격으로 묶는다. 씬 교체, 스트리밍 구성 변경, 텍스처 리비전 변경 시에는 즉시 무효화한다. 에디터는 뷰별로 새 제출 목록을 만든다.
-- `Renderer3D::SelectPointLights(candidates, observer)`는 유효한 후보를 강도·색상·반경·관찰 지점까지의 거리 기준으로 최대 16개 선별한다. 동점이면 입력 순서를 유지한다. 기존 BeginScene에 직접 전달한 목록의 우선순위는 바뀌지 않는다.
+- `Renderer3D::SelectPointLights(candidates, observer)`는 유효한 후보를 강도·색상·반경·관찰 지점까지의 거리 기준으로 최대 16개 선별한다. 동점이면 입력 순서를 유지한다. `SceneRenderView`에 직접 넣은 목록의 우선순위는 바뀌지 않는다.
+- `Scene::MakeRenderView(camera)`는 3D 설정, 씬 파일 기준으로 해석한 에셋 경로, 노출, 카메라 위치로 고른 점광원을 `SceneRenderView`로 만든다. 플레이어, 에디터 뷰포트, 렌더 레이어, 프로젝트 템플릿은 이 함수 하나로 같은 3D 패스 입력을 구성한다. 렌더 레이어는 `SceneLayerPass::Begin`에서 해안 물 정보만 덧붙인다.

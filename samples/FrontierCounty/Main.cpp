@@ -551,7 +551,7 @@ void FrontierApp::OnRender(float) {
                          game_.SurfaceWetness(), WorldSeed);
     auto renderSettings = settings_;
     renderPanel_.Apply(renderSettings);
-    renderer_.BeginScene(camera, renderSettings, 1.f, lights);
+    renderer_.BeginScene(camera, SceneRenderView(renderSettings, 1.f, lights));
     nearTrees_.clear();
     world_.Draw(renderer_, ground_, scenery_, foliage_, road_, camera.GetPosition(), nearTrees_);
     DrawVegetation(camera.GetPosition(), !terrainUploaded_);

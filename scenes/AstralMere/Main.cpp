@@ -369,7 +369,8 @@ class MereApp final : public Application {
         settings.weatherTime = t;
         land.UpdateWater(gpu, t);
         renderer.ResetStats();
-        renderer.BeginScene(camera, settings, config.twilight ? 1.22f : 1.05f, lights);
+        renderer.BeginScene(camera,
+                            SceneRenderView(settings, config.twilight ? 1.22f : 1.05f, lights));
         land.Draw(renderer, camera, h);
         temple.draw(renderer, t, power, phase);
         renderer.EndScene();

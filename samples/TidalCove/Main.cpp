@@ -436,7 +436,7 @@ class Beach final : public Application {
         camera.SetPosition(view.eye);
         camera.SetTarget(view.aim);
         camera.SetHistoryId(cut);
-        renderer.BeginScene(camera, settings, 1.05f, {}, sea);
+        renderer.BeginScene(camera, LuxEngine::SceneRenderView(settings, 1.05f, {}, sea));
         world.Draw(renderer, camera);
         renderer.EndScene();
         if (cfg.benchmark && warm >= 30) {

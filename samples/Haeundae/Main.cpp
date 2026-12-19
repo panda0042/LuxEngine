@@ -370,7 +370,8 @@ private:
         const auto t = float(std::fmod(world_->Sea().Time(), 64. * Beach.periodSeconds));
         const CoastalWaterFrame coast{t, SurfHeight, 1, Beach};
         renderer_.ResetStats();
-        renderer_.BeginScene(camera, settings_, options_.sunset ? 1.02f : 1.04f, {}, coast);
+        renderer_.BeginScene(camera, LuxEngine::SceneRenderView(
+                                         settings_, options_.sunset ? 1.02f : 1.04f, {}, coast));
         world_->Draw(renderer_, view.eye, options_.fullGrid);
         renderer_.EndScene();
         if (!renderer_.GetLastAssetError().empty())

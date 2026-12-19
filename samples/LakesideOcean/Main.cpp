@@ -1291,8 +1291,9 @@ private:
                 const Vec3 up = wave ? wave->normal.Normalized() : Vec3{0, 1, 0};
                 signals[signalCount++] = {p + up * .47, BuoySignalColor(entity.GetId()), 6.5f, 6.f};
             }
-        renderer_.BeginScene(camera, settings_, options_.cinematic ? .96f : .9f,
-                             std::span(signals).first(signalCount), coastalWater);
+        renderer_.BeginScene(camera,
+                             SceneRenderView(settings_, options_.cinematic ? .96f : .9f,
+                                             std::span(signals).first(signalCount), coastalWater));
         mistVolumes_ = options_.cinematic && options_.seaMist && settings_.fog.density > 0
                            ? SubmitSeaMist()
                            : 0;

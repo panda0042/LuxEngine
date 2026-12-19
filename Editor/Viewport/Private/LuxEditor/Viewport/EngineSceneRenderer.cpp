@@ -557,12 +557,8 @@ bool EngineSceneRenderer::RenderGame(LuxEngine::Scene& scene, int pixelWidth, in
     LuxEngine::Renderer2D::ScopedContext scope2D(state.context2D);
     try {
         if (camera.perspective) {
-            auto settings = scene.GetSettings().render3D;
-            for (auto* path : {&settings.environmentPath, &settings.waterReflection.environmentPath,
-                               &settings.colorGradingLut, &settings.secondaryColorGradingLut})
-                if (!path->empty())
-                    *path = scene.ResolveAssetPath(*path);
-            state.layerPass.Begin(scene, state.gpu, state.context3D, camera.camera3D, settings);
+            state.layerPass.Begin(scene, state.gpu, state.context3D, camera.camera3D,
+                                  scene.MakeRenderView(camera.camera3D));
             scene.OnRender3D();
             LuxEngine::Renderer3D::EndScene();
         }
@@ -639,17 +635,13 @@ bool EngineSceneRenderer::Render3DPass(LuxEngine::Scene& scene, int pixelWidth, 
     s.context3D.Init(&s.gpu);
     LuxEngine::Renderer3D::ScopedContext scope3D(s.context3D);
     try {
-        auto renderSettings = scene.GetSettings().render3D;
+        auto view = scene.MakeRenderView(camera);
+        auto& renderSettings = view.settings;
         renderSettings.showSkybox = renderSettings.showSkybox && drawSkybox;
         renderSettings.dynamicAtmosphere = renderSettings.dynamicAtmosphere && drawSkybox;
         if (backgroundOnly)
             renderSettings.shadows = false;
-        for (auto* path :
-             {&renderSettings.environmentPath, &renderSettings.waterReflection.environmentPath,
-              &renderSettings.colorGradingLut, &renderSettings.secondaryColorGradingLut})
-            if (!path->empty())
-                *path = scene.ResolveAssetPath(*path);
-        s.layerPass.Begin(scene, s.gpu, s.context3D, camera, renderSettings);
+        s.layerPass.Begin(scene, s.gpu, s.context3D, camera, std::move(view));
         std::vector<LuxEngine::Ref<LuxEngine::GpuTexture>> spriteTextures;
         LuxEngine::Scene::MeshPass meshes;
         LuxEngine::Scene::WorldMatrices transforms(scene);

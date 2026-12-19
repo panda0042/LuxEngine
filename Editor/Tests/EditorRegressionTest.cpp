@@ -642,7 +642,7 @@ void TestPicking3D(LuxUI::Application& app, bool gpu = false) {
             Renderer3D::Context runtimeContext(device);
             Renderer3D::ScopedContext scoped(runtimeContext);
             const auto parityCamera = MakeViewportCamera3D(LuxUI::SizeF(400, 300), {}, 0, 0, 5);
-            Renderer3D::BeginScene(parityCamera, settings.render3D, settings.exposure);
+            Renderer3D::BeginScene(parityCamera, materialScene.MakeRenderView(parityCamera));
             materialScene.OnRender3D();
             Renderer3D::EndScene();
         }

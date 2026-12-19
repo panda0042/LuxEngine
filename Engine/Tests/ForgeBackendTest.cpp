@@ -373,7 +373,7 @@ void Ownership() {
             return Check(false, "foreign mesh frame begins");
         Check(second.gpu.RequestFrameCapture() && second.gpu.Clear(0, 0, 1, 1),
               "foreign mesh frame prepared");
-        context.BeginScene(camera, settings, 1);
+        context.BeginScene(camera, SceneRenderView(settings, 1));
         context.DrawMesh(foreign, Mat4{}, Material3D{});
         Check(context.GetStats().meshCount == 0 && context.GetStats().drawCalls == 0,
               "foreign mesh is rejected before recording");
@@ -386,7 +386,7 @@ void Ownership() {
             return Check(false, "local mesh frame begins");
         Check(second.gpu.RequestFrameCapture() && second.gpu.Clear(0, 0, 1, 1),
               "local mesh frame prepared");
-        context.BeginScene(camera, settings, 1);
+        context.BeginScene(camera, SceneRenderView(settings, 1));
         context.DrawMesh(local, Mat4{}, Material3D{});
         Check(context.GetStats().meshCount == 1, "local mesh remains accepted");
         context.EndScene();
@@ -2418,7 +2418,7 @@ void EmissiveModelPostProcessing() {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             context.DrawCube({0, 0, -2}, {12, 12, .1}, backdrop);
             const bool gltfDrawn =
                 context.DrawMeshAsset(gltf, Mat4::Translate({-.73, 0, 0}), material, 0);
@@ -2492,7 +2492,7 @@ void FogAndGlassAntialiasing() {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             Material3D wall;
             wall.albedoColor = {.01f, .01f, .01f, 1};
             context.DrawMesh(plane, Mat4::Translate({0, 0, -5}) * Mat4::Scale({12, 12, 1}), wall);
@@ -2582,7 +2582,7 @@ void PostProcessing() {
         Check(CaptureFrame(s, image,
                            [&] {
                                s.gpu.Clear(.5f, 0, 0, 1);
-                               Renderer3D::BeginScene(camera, settings, 1);
+                               Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
                                Renderer3D::DrawCube({0, 0, -2}, {9, 9, .1f}, dark);
                                Renderer3D::DrawCube({0, 0, 0}, {lampWidth, lampWidth, .1f}, bright);
                                Renderer3D::EndScene();
@@ -2846,7 +2846,7 @@ void PostProcessing() {
             const std::array<std::string, 3> paths{otherFile.string(), "", file.string()};
             for (size_t i = 0; i < paths.size(); ++i) {
                 settings.colorGradingLut = paths[i];
-                Renderer3D::BeginScene(camera, settings, 1);
+                Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
                 Renderer3D::DrawCube({double(i) - 1, 0, 0}, {.45, .45, .1}, bright);
                 Renderer3D::EndScene();
             }
@@ -2924,7 +2924,7 @@ void Scene3D() {
             settings.sun.direction = {0, 0, -1};
             settings.shadows = false;
             settings.imageBasedLighting = false;
-            Renderer3D::BeginScene(camera, settings, 1);
+            Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
             Material3D red, green;
             red.albedoColor = {1, 0, 0, 1};
             green.albedoColor = {0, 1, 0, 1};
@@ -2965,7 +2965,7 @@ void Scene3D() {
                                r.sun.direction = {0, 0, -1};
                                r.shadows = false;
                                r.imageBasedLighting = false;
-                               Renderer3D::BeginScene(camera, r, 1);
+                               Renderer3D::BeginScene(camera, SceneRenderView(r, 1));
                                Material3D m;
                                m.albedoColor = {.3f, .1f, .03f, 1};
                                m.metallic = metallic;
@@ -2999,7 +2999,7 @@ void Scene3D() {
                            r.mode = Render3DMode::Pbr;
                            r.imageBasedLighting = false;
                            r.shadows = false;
-                           Renderer3D::BeginScene(camera, r, 1);
+                           Renderer3D::BeginScene(camera, SceneRenderView(r, 1));
                            Renderer3D::DrawCube({0, 0, 0}, {.5f, .5f, .5f}, {});
                            Renderer3D::EndScene();
                            const std::array<RenderVertex, 3> overlay{
@@ -3043,7 +3043,7 @@ void Scene3D() {
         Check(CaptureFrame(s, out,
                            [&] {
                                s.gpu.Clear(.03f, .04f, .05f, 1);
-                               Renderer3D::BeginScene(view, shadowed, 1);
+                               Renderer3D::BeginScene(view, SceneRenderView(shadowed, 1));
                                Renderer3D::DrawCube({0, -.1f, 0}, {10, .2f, 10}, ground);
                                Renderer3D::DrawCube({shift, 1, 0}, {1, 2, 1}, object);
                                Renderer3D::EndScene();
@@ -3097,7 +3097,7 @@ void Scene3D() {
         GpuFrameCapture out;
         CaptureFrame(s, out, [&] {
             s.gpu.Clear(1, 0, 1, 1);
-            Renderer3D::BeginScene(camera, sky, 1);
+            Renderer3D::BeginScene(camera, SceneRenderView(sky, 1));
             Material3D m;
             m.albedoColor = {.8f, .8f, .8f, 1};
             m.roughness = .3f;
@@ -3134,7 +3134,7 @@ void Scene3D() {
         fresh.environmentRotation = 10;
         CaptureFrame(s, c, [&] {
             s.gpu.Clear(0, 0, 0, 1);
-            Renderer3D::BeginScene(camera, fresh, 1);
+            Renderer3D::BeginScene(camera, SceneRenderView(fresh, 1));
             Renderer3D::DrawCube({0, 0, 0}, {.5f, .5f, .5f}, {});
             Renderer3D::EndScene();
             return true;
@@ -3159,7 +3159,7 @@ void Scene3D() {
                            r.mode = Render3DMode::Pbr;
                            r.imageBasedLighting = false;
                            r.shadows = false;
-                           Renderer3D::BeginScene(camera, r, 1);
+                           Renderer3D::BeginScene(camera, SceneRenderView(r, 1));
                            Renderer3D::DrawCube({0, 0, 0}, {.5f, .5f, .5f}, {});
                            Renderer3D::EndScene();
                            return true;
@@ -3200,7 +3200,7 @@ void MaterialModes() {
             Check(CaptureFrame(session, capture,
                                [&] {
                                    session.gpu.Clear(0, 0, 1, 1);
-                                   Renderer3D::BeginScene(camera, settings, 1);
+                                   Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
                                    const auto nearDraw = [&] {
                                        Renderer3D::DrawMesh(plane, Mat4::Translate({0, 0, .25f}),
                                                             nearMaterial);
@@ -3343,7 +3343,7 @@ void MaterialTextures() {
         Check(CaptureFrame(session, capture,
                            [&] {
                                session.gpu.Clear(0, 0, 0, 1);
-                               Renderer3D::BeginScene(camera, settings, 1);
+                               Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
                                if (runtimeTextures)
                                    context.DrawMeshWithTextures(geometry ? *geometry : plane,
                                                                 Mat4::Identity(), material,
@@ -3643,7 +3643,7 @@ void GpuVisibility() {
         return CaptureFrame(session, capture, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             Material3D m;
             m.gpuInstancing = true;
             m.alphaMode = MaterialAlphaMode::Opaque;
@@ -3767,7 +3767,7 @@ void SceneSubmission() {
         return CaptureFrame(session, capture, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             for (uint32 i = 0; i < drawCount; ++i) {
                 const uint32 index = grouped ? (i % 64) * 2 + i / 64 : i;
                 const auto position = Vec3{(static_cast<int>(index % 16) - 7.5) * .4,
@@ -3848,7 +3848,7 @@ void SceneSubmission() {
         return CaptureFrame(session, pixels, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             Material3D object;
             object.gpuInstancing = instanced;
             object.alphaMode = blend ? MaterialAlphaMode::Blend : MaterialAlphaMode::Opaque;
@@ -3887,7 +3887,7 @@ void SceneSubmission() {
         return CaptureFrame(session, pixels, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             Material3D m;
             m.alphaMode = MaterialAlphaMode::Opaque;
             m.gpuInstancing = instanced;
@@ -3938,7 +3938,7 @@ void SceneSubmission() {
         Check(CaptureFrame(session, capture,
                            [&] {
                                session.gpu.Clear(0, 0, 0, 1);
-                               context.BeginScene(camera, settings, 1);
+                               context.BeginScene(camera, SceneRenderView(settings, 1));
                                context.DrawMesh(dynamic, Mat4{}, {}, &redMap);
                                const bool updated =
                                    !editAfterDraw || dynamic.UpdateVertices(vertices);
@@ -3955,7 +3955,7 @@ void SceneSubmission() {
     Check(CaptureFrame(session, oldLocation,
                        [&] {
                            session.gpu.Clear(0, 0, 0, 1);
-                           context.BeginScene(camera, settings, 1);
+                           context.BeginScene(camera, SceneRenderView(settings, 1));
                            context.DrawMesh(dynamic, Mat4{}, {}, &redMap);
                            context.EndScene();
                            return dynamic.UpdateVertices(vertices);
@@ -3967,7 +3967,7 @@ void SceneSubmission() {
     Check(CaptureFrame(session, newLocation,
                        [&] {
                            session.gpu.Clear(0, 0, 0, 1);
-                           context.BeginScene(camera, settings, 1);
+                           context.BeginScene(camera, SceneRenderView(settings, 1));
                            context.DrawMesh(dynamic, Mat4{}, {}, &redMap);
                            context.EndScene();
                            return true;
@@ -3988,7 +3988,7 @@ void SceneSubmission() {
     const auto drawStreamed = [&](bool update) {
         if (!session.gpu.Clear(0, 0, 0, 1))
             return false;
-        context.BeginScene(camera, settings, 1);
+        context.BeginScene(camera, SceneRenderView(settings, 1));
         context.DrawMesh(streamed, Mat4{}, {}, &redMap);
         context.EndScene();
         return !update || streamed.UpdateVertices(vertices);
@@ -4025,7 +4025,7 @@ void SceneSubmission() {
                                return false;
                            camera.SetPosition({0, 0, 8});
                            camera.SetTarget({0, 0, 0});
-                           context.BeginScene(camera, settings, 1);
+                           context.BeginScene(camera, SceneRenderView(settings, 1));
                            const auto start = context.GetStats().meshCount;
                            const auto bad = grains.Draw(context, camera, 180, invalidPatch);
                            const auto far = grains.Draw(context, camera, 1, patches);
@@ -4073,7 +4073,7 @@ void GltfSceneSnapshot() {
                        [&] {
                            if (!session.gpu.Clear(0, 0, 0, 1))
                                return false;
-                           context.BeginScene(camera, settings, 1);
+                           context.BeginScene(camera, SceneRenderView(settings, 1));
                            const bool first = context.DrawMeshAsset(path, Mat4{}, {}, 0);
                            {
                                std::ofstream damaged(file, std::ios::binary | std::ios::trunc);
@@ -4087,7 +4087,7 @@ void GltfSceneSnapshot() {
     const auto draw = [&](bool expectWarning) {
         if (!session.gpu.Clear(0, 0, 0, 1))
             return false;
-        context.BeginScene(camera, settings, 1);
+        context.BeginScene(camera, SceneRenderView(settings, 1));
         const bool rendered = context.DrawMeshAsset(path, Mat4{}, {}, 0);
         context.EndScene();
         const bool warned = !context.GetLastAssetError().empty();
@@ -4138,7 +4138,7 @@ void PassTimings() {
             settings.temporalAntialiasing = i == 0;
             settings.imageBasedLighting = false;
             const auto draw = [&] {
-                context.BeginScene(camera, settings, 1);
+                context.BeginScene(camera, SceneRenderView(settings, 1));
                 context.DrawMesh(mesh, Mat4{}, {});
                 if (i == 0)
                     context.DrawMesh(mesh, Mat4::Translate({0, 0, .3}), surface);
@@ -4208,7 +4208,7 @@ void TemporalPipelineSelection(bool mixed) {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             context.DrawMesh(Mat4::Translate({0, 0, -5}), Material3D{});
             context.DrawMesh(Mat4::Translate({0, -.5, -3}), water);
             if (blend) {
@@ -4307,7 +4307,7 @@ void WaterComposite() {
         if (!CaptureFrame(session, result, [&] {
                 if (!session.gpu.Clear(0, 0, 0, 1))
                     return false;
-                context.BeginScene(camera, settings, 1, {}, coastalWater);
+                context.BeginScene(camera, SceneRenderView(settings, 1, {}, coastalWater));
                 Material3D floor;
                 floor.albedoColor = floorColor;
                 if (stripes) {
@@ -4434,7 +4434,7 @@ void WaterComposite() {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             Material3D floor;
             floor.albedoColor = backgroundBlue;
             context.DrawMesh(mesh, Mat4::Translate({0, 0, -1.5}) * Mat4::Scale({6, 6, 1}), floor);
@@ -4525,7 +4525,7 @@ void WaterComposite() {
         if (!CaptureFrame(session, frame, [&] {
                 if (!session.gpu.Clear(0, 0, 0, 1))
                     return false;
-                context.BeginScene(camera, settings, 1);
+                context.BeginScene(camera, SceneRenderView(settings, 1));
                 Material3D water = WaterSurface::MakeMaterial();
                 water.albedoColor = {0, 0, 0, 1};
                 water.roughness = .3f;
@@ -4624,7 +4624,7 @@ void NvidiaDlss() {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(0, 0, 1, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             context.DrawMesh(Mat4::Translate({0, 0, -3}), material);
             context.EndScene();
             return context.GetLastAssetError().empty();
@@ -4711,7 +4711,8 @@ void NvidiaDlss() {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1, {}, CoastalWaterFrame{0, 0, 1});
+            context.BeginScene(camera,
+                               SceneRenderView(settings, 1, {}, CoastalWaterFrame{0, 0, 1}));
             context.DrawMesh(shore, Mat4::Translate({0, -.15, 0}), material);
             context.DrawMesh(shore, Mat4::Identity(), water);
             context.EndScene();
@@ -4774,7 +4775,7 @@ void NvidiaDlss() {
                             [&] {
                                 if (!session.gpu.Clear(0, 0, 0, 1))
                                     return false;
-                                context.BeginScene(camera, settings, 1);
+                                context.BeginScene(camera, SceneRenderView(settings, 1));
                                 context.DrawMesh(plane, Mat4::Identity(), Material3D{}, &texture);
                                 context.EndScene();
                                 return context.GetLastAssetError().empty();
@@ -4846,7 +4847,7 @@ void RayEmissive() {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1, {}, coastal);
+            context.BeginScene(camera, SceneRenderView(settings, 1, {}, coastal));
             context.DrawMesh(receiver, Mat4::Scale({2, 2, 2}), surface);
             auto light = black;
             light.emissive = emission;
@@ -4964,7 +4965,7 @@ void RayEmissive() {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1, points);
+            context.BeginScene(camera, SceneRenderView(settings, 1, points));
             context.DrawMesh(receiver, Mat4::Scale({2, 2, 2}), mirror);
             auto wall = black;
             wall.albedoColor = {1, 1, 1, 1};
@@ -5150,7 +5151,7 @@ void FroxelFog() {
         if (!CaptureFrame(session, frame, [&] {
                 if (!session.gpu.Clear(0, 0, 0, 1))
                     return false;
-                context.BeginScene(camera, options, 1, sources);
+                context.BeginScene(camera, SceneRenderView(options, 1, sources));
                 context.DrawMesh(plane, Mat4::Translate({0, 0, -depth}) * Mat4::Scale({24, 24, 1}),
                                  wall);
                 if (water) {
@@ -5346,9 +5347,9 @@ void OceanFft() {
             if ((compute && !mesh.UpdateOcean(time)) || !session.gpu.Clear(.04f, .05f, .07f, 1))
                 return false;
             if (coastalWater)
-                context.BeginScene(camera, settings, 1, {}, coastalWater);
+                context.BeginScene(camera, SceneRenderView(settings, 1, {}, coastalWater));
             else
-                context.BeginScene(camera, settings, 1);
+                context.BeginScene(camera, SceneRenderView(settings, 1));
             Material3D bottom;
             bottom.albedoColor = {.1f, .18f, .28f, 1};
             context.DrawCube({0, -3, 0}, {30, 1, 30}, bottom);
@@ -5434,16 +5435,17 @@ void OceanFft() {
           CoastalWaterFrame{2, 1, 1, std::nullopt, 0.0}}) {
         bool rejected = false;
         try {
-            context.BeginScene(camera, settings, 1, {}, invalid);
+            context.BeginScene(camera, SceneRenderView(settings, 1, {}, invalid));
             context.AbortScene();
         } catch (const std::invalid_argument&) {
             rejected = true;
         }
         Check(rejected, "invalid coastal time or height is rejected");
     }
-    context.BeginScene(camera, settings, 1, {}, CoastalWaterFrame{256, 4});
+    context.BeginScene(camera, SceneRenderView(settings, 1, {}, CoastalWaterFrame{256, 4}));
     context.AbortScene();
-    context.BeginScene(camera, settings, 1, {}, CoastalWaterFrame{0, 0, 1, std::nullopt, 0.0});
+    context.BeginScene(
+        camera, SceneRenderView(settings, 1, {}, CoastalWaterFrame{0, 0, 1, std::nullopt, 0.0}));
     context.AbortScene();
     if (!session.gpu.EndFrame())
         return Check(false, "finish frame after aborting the coastal scene");
@@ -5504,7 +5506,7 @@ void RayTracedLighting() {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1, points);
+            context.BeginScene(camera, SceneRenderView(settings, 1, points));
             draw();
             context.EndScene();
             return context.GetLastAssetError().empty();
@@ -5590,7 +5592,7 @@ void RayTracedLighting() {
               "completed ray triangle ranges recycle without repacking");
         const auto twoPasses = [&] {
             const auto pass = [&] {
-                context.BeginScene(camera, settings, 1);
+                context.BeginScene(camera, SceneRenderView(settings, 1));
                 draw();
                 context.EndScene();
                 return context.GetLastAssetError().empty();
@@ -5808,7 +5810,7 @@ void RayInstancePool() {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
             for (int side : {-1, 1}) {
-                context.BeginScene(camera, settings, 1);
+                context.BeginScene(camera, SceneRenderView(settings, 1));
                 context.DrawMesh(
                     plane, Mat4::Translate({.43 * side, 0, 0}) * Mat4::Scale({.5, .5, .5}), mirror);
                 light.emissive = side < 0 ? Vec3{4, 0, 0} : Vec3{0, 4, 0};
@@ -5894,7 +5896,7 @@ void VirtualShadowMap() {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(.03f, .04f, .05f, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             context.DrawCube({0, -.1, receiverZ},
                              {receiverWidth, .2, receiverDepth > 0 ? receiverDepth : receiverWidth},
                              ground);
@@ -5978,7 +5980,7 @@ void VirtualShadowMap() {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(.03f, .04f, .05f, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             context.DrawCube({0, -.1, 0}, {10, .2, 10}, ground);
             context.DrawCube({casterX, 12, 0}, {2, 1, 2}, object);
             context.EndScene();
@@ -6034,7 +6036,7 @@ void RadianceCascades() {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             context.DrawCube({0, 0, -.1}, {3, 3, .2}, receiver);
             // The sun illuminates this red wall from the left. It lies outside the
             // camera frustum and beyond the nearest interval around the center probes.
@@ -6092,7 +6094,7 @@ void TemporalSilhouette() {
         return CaptureFrame(session, out, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             context.DrawMesh(Mat4::Translate({offset, 0, 0}) * transform, white);
             context.EndScene();
             return context.GetLastAssetError().empty();
@@ -6188,7 +6190,7 @@ void TemporalDetails() {
         return CaptureFrame(session, capture, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             context.DrawMesh(mesh, Mat4::Scale({2.6, 2.6, 1}), gray, &texture);
             // The depth offset is smaller than the rejection epsilon. Motion identity
             // must separate the foreground and the newly visible chart.
@@ -6259,7 +6261,7 @@ void ObjectMotion() {
         return CaptureFrame(session, capture, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             context.DrawCube({0, 0, -1}, {10, 10, .1}, backdrop);
             context.DrawCube({x, 0, 0}, {.5, .5, .5}, material);
             context.EndScene();
@@ -6335,7 +6337,7 @@ void ObjectMotion() {
         return CaptureFrame(session, capture, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             context.DrawCube({0, 0, -1}, {10, 10, .1}, backdrop);
             context.DrawMesh(skin, Mat4::Identity(), material);
             context.EndScene();
@@ -6386,7 +6388,7 @@ void ObjectMotion() {
             if (!computed.UpdateSkin(palette, {-.24, -.8, 0}, {.24 + tip, .8, 0}) ||
                 !session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             context.DrawCube({0, 0, -1}, {10, 10, .1}, backdrop);
             context.DrawMesh(computed, Mat4::Identity(), material);
             context.EndScene();
@@ -6451,7 +6453,7 @@ void RestirLighting() {
         return CaptureFrame(session, frame, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1, points);
+            context.BeginScene(camera, SceneRenderView(settings, 1, points));
             context.DrawMesh(plane, Mat4::Scale({4, 4, 1}), white);
             draw();
             context.EndScene();
@@ -6783,7 +6785,7 @@ void ScreenLighting() {
         return CaptureFrame(session, result, [&] {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
-            context.BeginScene(camera, settings, 1);
+            context.BeginScene(camera, SceneRenderView(settings, 1));
             context.DrawCube({0, -.1, 0}, {10, .2, 10}, floor);
             context.DrawCube({0, 1, 0}, {1, 2, 1}, post);
             context.EndScene();

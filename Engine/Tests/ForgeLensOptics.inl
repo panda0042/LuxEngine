@@ -21,7 +21,7 @@ void LensOptics() {
     auto capture = [&](GpuFrameCapture& frame, bool drawLamp) {
         return CaptureFrame(session, frame, [&] {
             session.gpu.Clear(0, 0, 0, 1);
-            renderer.BeginScene(camera, settings, 1);
+            renderer.BeginScene(camera, LuxEngine::SceneRenderView(settings, 1));
             renderer.DrawCube({0, 0, -1}, {22, 22, .02}, card);
             if (drawLamp)
                 renderer.DrawCube({1.85, .55, 0}, {.38, .34, .02}, lamp);

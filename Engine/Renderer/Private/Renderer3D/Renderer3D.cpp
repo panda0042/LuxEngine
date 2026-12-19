@@ -1050,30 +1050,44 @@ std::vector<PointLight> Renderer3D::SelectPointLights(std::span<const PointLight
     return result;
 }
 
+SceneRenderView SceneRenderView::Unlit(const DirectionalLight& sun,
+                                       std::span<const PointLight> lights) {
+    SceneRenderView view;
+    view.settings.sun = sun;
+    view.settings.shadows = false;
+    view.settings.imageBasedLighting = false;
+    view.settings.toneMapping = false;
+    view.pointLights.assign(lights.begin(), lights.end());
+    return view;
+}
+
 void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera, const DirectionalLight& sun) {
-    BeginScene(camera, sun, {});
+    BeginScene(camera, SceneRenderView::Unlit(sun));
 }
 
 void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera, const DirectionalLight& sun,
                                      std::span<const PointLight> points) {
-    Render3DSettings settings;
-    settings.sun = sun;
-    settings.shadows = false;
-    settings.imageBasedLighting = false;
-    settings.toneMapping = false;
-    BeginScene(camera, settings, 1, points);
+    BeginScene(camera, SceneRenderView::Unlit(sun, points));
 }
 
 void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
                                      const Render3DSettings& settings, float exposure,
                                      std::span<const PointLight> points) {
-    BeginScene(camera, settings, exposure, points, std::nullopt);
+    BeginScene(camera, SceneRenderView(settings, exposure, points));
 }
 
 void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
                                      const Render3DSettings& settings, float exposure,
                                      std::span<const PointLight> points,
                                      std::optional<CoastalWaterFrame> coastalWater) {
+    BeginScene(camera, SceneRenderView(settings, exposure, points, std::move(coastalWater)));
+}
+
+void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera, const SceneRenderView& view) {
+    const auto& settings = view.settings;
+    const float exposure = view.exposure;
+    const std::span<const PointLight> points = view.pointLights;
+    const auto& coastalWater = view.coastalWater;
     if (!impl_)
         impl_ = std::make_unique<Impl>();
     if (impl_->active)
@@ -2236,34 +2250,33 @@ void Renderer3D::DetachDevice(const GpuDevice* gpu) {
     DefaultContext3D().DetachDevice(gpu);
 }
 
+void Renderer3D::BeginScene(const PerspectiveCamera& camera, const SceneRenderView& view) {
+    if (t_ActiveContext3D) {
+        t_ActiveContext3D->BeginScene(camera, view);
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> lock(s_DefaultContext3DMutex);
+    DefaultContext3D().BeginScene(camera, view);
+}
+
 void Renderer3D::BeginScene(const PerspectiveCamera& camera, const DirectionalLight& sun) {
-    BeginScene(camera, sun, {});
+    BeginScene(camera, SceneRenderView::Unlit(sun));
 }
 
 void Renderer3D::BeginScene(const PerspectiveCamera& camera, const DirectionalLight& sun,
                             std::span<const PointLight> points) {
-    if (t_ActiveContext3D) {
-        t_ActiveContext3D->BeginScene(camera, sun, points);
-        return;
-    }
-    std::lock_guard<std::recursive_mutex> lock(s_DefaultContext3DMutex);
-    DefaultContext3D().BeginScene(camera, sun, points);
+    BeginScene(camera, SceneRenderView::Unlit(sun, points));
 }
 
 void Renderer3D::BeginScene(const PerspectiveCamera& camera, const Render3DSettings& settings,
                             float exposure, std::span<const PointLight> points) {
-    BeginScene(camera, settings, exposure, points, std::nullopt);
+    BeginScene(camera, SceneRenderView(settings, exposure, points));
 }
 
 void Renderer3D::BeginScene(const PerspectiveCamera& camera, const Render3DSettings& settings,
                             float exposure, std::span<const PointLight> points,
                             std::optional<CoastalWaterFrame> coastalWater) {
-    if (t_ActiveContext3D) {
-        t_ActiveContext3D->BeginScene(camera, settings, exposure, points, coastalWater);
-        return;
-    }
-    std::lock_guard<std::recursive_mutex> lock(s_DefaultContext3DMutex);
-    DefaultContext3D().BeginScene(camera, settings, exposure, points, coastalWater);
+    BeginScene(camera, SceneRenderView(settings, exposure, points, std::move(coastalWater)));
 }
 
 void Renderer3D::EndScene() {
