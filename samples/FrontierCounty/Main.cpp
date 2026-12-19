@@ -18,6 +18,7 @@
 #include <numbers>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace Frontier {
@@ -55,7 +56,13 @@ bool CoverTerrainReady(const World& world, ChunkKey tile) {
 
 class FrontierApp final : public Application {
 public:
-    FrontierApp() : Application({"Frontier County", 1280, 720, true}), game_(WorldSeed, 3600) {}
+    explicit FrontierApp(bool smoke)
+        : Application({"Frontier County", 1280, 720, true}), game_(WorldSeed, 3600), smoke_(smoke) {
+    }
+
+    bool Complete() const {
+        return !smoke_ || smokeFrames_ >= 24;
+    }
 
 private:
     void OnInit() override;
@@ -102,6 +109,9 @@ private:
     unsigned frameWidth_ = 0, frameHeight_ = 0;
     bool terrainUploaded_ = false, coverUploadReady_ = false;
     bool rt_ = false, controlsVisible_ = false, showStats_ = false, renderPanelOpen_ = true;
+    bool smoke_;
+    unsigned smokeFrames_ = 0;
+    Vec3 smokeStart_{};
 };
 
 void FrontierApp::OnInit() {
@@ -252,6 +262,10 @@ void FrontierApp::Step(const Controls& controls, double dt) {
 }
 
 void FrontierApp::OnUpdate(double dt) {
+    if (smoke_) {
+        Step({renderPanelOpen_ ? 0. : 1.}, 1. / 60.);
+        return;
+    }
     if (Input::WasActionPressed("quit")) {
         if (renderPanelOpen_)
             SetRenderPanelOpen(false);
@@ -562,6 +576,20 @@ void FrontierApp::OnFramePresented() {
     if (lastPresent_ != std::chrono::steady_clock::time_point{})
         presentMs_ = std::chrono::duration<double, std::milli>(now - lastPresent_).count();
     lastPresent_ = now;
+    if (!smoke_)
+        return;
+    ++smokeFrames_;
+    if (smokeFrames_ == 1) {
+        smokeStart_ = game_.Player();
+        SetRenderPanelOpen(false);
+    } else if (smokeFrames_ == 20) {
+        const auto delta = game_.Player() - smokeStart_;
+        if (!(std::hypot(delta.x, delta.z) > .01))
+            throw std::runtime_error("Frontier County: player did not move");
+        SetRenderPanelOpen(true);
+    } else if (Complete()) {
+        Close();
+    }
 }
 
 void FrontierApp::OnShutdown() {
@@ -578,10 +606,10 @@ void FrontierApp::OnShutdown() {
 } // namespace
 } // namespace Frontier
 
-int RunFrontier(int, char**) {
+int RunFrontier(int argc, char** argv) {
     try {
-        Frontier::FrontierApp app;
-        return app.Initialize() ? app.Run() : 1;
+        Frontier::FrontierApp app(argc == 2 && std::string_view(argv[1]) == "--smoke-test");
+        return app.Initialize() && app.Run() == 0 && app.Complete() ? 0 : 1;
     } catch (const std::exception& error) {
         std::cerr << "Frontier County: " << error.what() << '\n';
         return 1;

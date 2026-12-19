@@ -271,7 +271,50 @@ ScenePlayerCameras ResolveScenePlayerCameras(Scene& scene, double aspect,
     result.camera3D.SetPosition(primary.position);
     result.camera3D.SetTarget(primary.target);
     result.camera3D.SetUp(primary.up);
+    result.camera3D.SetHistoryId(scene.GetRenderInstanceId(result.cameraEntity));
     return result;
+}
+
+bool ApplySceneRenderQuality(Render3DSettings& settings, SceneRenderQuality quality) {
+    if (quality != SceneRenderQuality::Balanced && quality != SceneRenderQuality::High &&
+        quality != SceneRenderQuality::Cinematic)
+        return false;
+    const bool cinematic = quality == SceneRenderQuality::Cinematic;
+    const bool rays = quality != SceneRenderQuality::Balanced;
+    auto next = settings;
+    next.temporalAntialiasing = true;
+    next.screenSpaceAntialiasing = false;
+    next.temporalSharpness = rays ? .32f : .4f;
+    next.dlss = rays;
+    next.dlssQuality = quality == SceneRenderQuality::High;
+    next.dlssPreset = DlssPreset::Quality;
+    next.textureLodBias = cinematic ? -.35f : rays ? -.15f : 0.f;
+    next.shadows = true;
+    next.cascadedShadows = true;
+    next.virtualShadows = false;
+    next.shadowResolution = cinematic ? 4096 : 2048;
+    next.shadowLightAngularRadius = rays ? .006f : 0.f;
+    next.contactShadowDistance = rays ? .7f : .35f;
+    next.gtaoRadius = rays ? 1.2f : .7f;
+    next.hierarchicalReflections = !cinematic;
+    next.bloomIntensity = cinematic ? .09f : .055f;
+    next.physicallyBasedBloom = true;
+    next.bloomFireflySuppression = .65f;
+    next.bloomScatter = .68f;
+    next.rayTracing = {};
+    next.rayTracing.shadows = rays;
+    next.rayTracing.reflections = rays;
+    next.rayTracing.denoiser = rays;
+    next.rayTracing.indirectDiffuse = cinematic;
+    next.rayTracing.refractions = cinematic;
+    next.rayTracing.maxBounces = cinematic ? 2 : 1;
+    next.rayTracing.maxDistance = std::max(100.f, next.shadowRange);
+    next.fog.rayTracedShadows = cinematic && next.fog.density > 0.f;
+    next.radianceCascades.strength = 0;
+    if (!ValidateRender3DSettings(next))
+        return false;
+    settings = std::move(next);
+    return true;
 }
 
 std::optional<ScenePlayerOptions> ParseScenePlayerArguments(const std::vector<std::string>& args,
@@ -312,6 +355,24 @@ std::optional<ScenePlayerOptions> ParseScenePlayerArguments(const std::vector<st
                 return std::nullopt;
             }
             i += 2;
+        } else if (arg == "--quality") {
+            if (!need(1))
+                return std::nullopt;
+            const auto& value = args[++i];
+            if (options.quality) {
+                error = "--quality may only be specified once";
+                return std::nullopt;
+            }
+            if (value == "balanced")
+                options.quality = SceneRenderQuality::Balanced;
+            else if (value == "high")
+                options.quality = SceneRenderQuality::High;
+            else if (value == "cinematic")
+                options.quality = SceneRenderQuality::Cinematic;
+            else {
+                error = "--quality expects balanced, high or cinematic";
+                return std::nullopt;
+            }
         } else if (arg == "--fullscreen") {
             options.fullscreen = true;
         } else if (arg == "--view") {
@@ -422,6 +483,14 @@ bool ScenePlayer::LoadScene() {
     if (!loaded) {
         Log::Error("씬을 불러올 수 없습니다: " + loaded.error);
         return false;
+    }
+    if (options_.quality) {
+        auto settings = loaded.scene->GetSettings();
+        if (!ApplySceneRenderQuality(settings.render3D, *options_.quality) ||
+            !loaded.scene->SetSettings(settings)) {
+            Log::Error("렌더링 품질을 적용할 수 없습니다.");
+            return false;
+        }
     }
     std::string animationError;
     if (!loaded.scene->PrepareAnimationAssets(animationError))
@@ -641,7 +710,8 @@ void ScenePlayer::OnRender(float) {
         std::optional<Renderer3D::ScopedContext> layerScope;
         if (scene_->GetSettings().renderLayer.empty()) {
             layerPass_.Reset();
-            Renderer3D::BeginScene(camera3D_, renderSettings, scene_->GetSettings().exposure);
+            Renderer3D::BeginScene(camera3D_, renderSettings, scene_->GetSettings().exposure,
+                                   scene_->ResolvePointLights(camera3D_.GetPosition()));
         } else {
             layerRenderer_.Init(&GetGpuDevice());
             layerScope.emplace(layerRenderer_);

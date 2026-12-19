@@ -162,8 +162,9 @@ try {
 
     $psi3 = New-Object System.Diagnostics.ProcessStartInfo
     $psi3.FileName = $playerExe
-    $psi3.Arguments = "scenes/ScenePlayer.lux --frames 5"
-    $psi3.WorkingDirectory = $testStaging
+    $scene = [IO.Path]::GetFullPath((Join-Path $testStaging "scenes/ScenePlayer.lux"))
+    $psi3.Arguments = "`"$scene`" --frames 5"
+    $psi3.WorkingDirectory = [IO.Path]::GetTempPath()
     $psi3.EnvironmentVariables["PATH"] = $cleanPath
     $psi3.UseShellExecute = $false
     $psi3.RedirectStandardOutput = $true

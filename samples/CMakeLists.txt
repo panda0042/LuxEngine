@@ -7,6 +7,7 @@ endif()
 add_custom_target(LuxSampleAssets ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Assets" "${_lux_sample_assets_dir}"
     VERBATIM)
+include(RuntimeContent.cmake)
 function(lux_add_sample target)
     cmake_parse_arguments(PARSE_ARGV 1 sample "NO_CLI" "" "")
     add_executable(${target} ${sample_UNPARSED_ARGUMENTS})
@@ -27,31 +28,41 @@ function(lux_add_sample target)
 endfunction()
 
 add_subdirectory(Common)
-add_subdirectory(Basic2D)
-add_subdirectory(Physics2D)
-add_subdirectory(Character3D)
 add_subdirectory(CargoYard)
 add_subdirectory(AsterRidge)
-add_subdirectory(InputBindings)
-add_subdirectory(ForestSurvivor)
-add_subdirectory(PandaGarden)
-add_subdirectory(RainyCreek)
-add_subdirectory(OceanSpectrum)
 add_subdirectory(LakesideOcean)
 add_subdirectory(Haeundae)
-add_subdirectory(HangangView)
-add_subdirectory(RayTracing)
+add_subdirectory(TidalCove)
 add_subdirectory(FrontierCounty)
-add_subdirectory(HaerangBootCamp)
-add_dependencies(SampleForestSurvivor LuxSampleAssets)
-if(LUX_BUILD_TESTS)
-    add_dependencies(SampleForestSurvivorUiTests LuxSampleAssets)
-    add_test(NAME SampleForestSurvivor_help COMMAND SampleForestSurvivor --help)
-    set_tests_properties(SampleForestSurvivor_help PROPERTIES LABELS "headless;sample" TIMEOUT 10)
+add_library(LuxAstralMereLayer OBJECT
+    "../scenes/AstralMere/SceneLayer.cpp"
+    "AsterRidge/Landscape.cpp")
+target_include_directories(LuxAstralMereLayer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(LuxAstralMereLayer PRIVATE LuxEngine::Runtime)
+lux_set_target_warnings(LuxAstralMereLayer)
+function(lux_link_astral_mere target)
+    target_link_libraries(${target} PRIVATE LuxAstralMereLayer)
+    add_dependencies(${target} LuxSampleAssets)
+endfunction()
+if(TARGET LuxPlayer)
+    lux_link_astral_mere(LuxPlayer)
 endif()
-set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT SampleBasic2D)
+set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT SampleAsterRidge)
 
 if(LUX_BUILD_TESTS)
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME Samples_installed_layer_content
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Tests/VerifyInstalledLayerContent.py"
+            "${CMAKE_COMMAND}" "${CMAKE_BINARY_DIR}" "$<TARGET_FILE_DIR:LuxPlayer>" "$<CONFIG>")
+    set_tests_properties(Samples_installed_layer_content PROPERTIES
+        LABELS "headless;sample;assets" TIMEOUT 60)
+    add_test(NAME FrontierCounty_asset_integrity COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/tools/PrepareRainyCreekAssets.py" --verify)
+    add_test(NAME FrontierCounty_asset_tool COMMAND "${Python3_EXECUTABLE}" -m unittest discover
+        -s "${CMAKE_SOURCE_DIR}/tools/Tests" -p test_rainy_creek_assets.py)
+    set_tests_properties(FrontierCounty_asset_integrity FrontierCounty_asset_tool PROPERTIES
+        LABELS "headless;sample;assets" TIMEOUT 60)
     add_test(NAME Samples_cc0_assets COMMAND ${CMAKE_COMMAND}
         "-DASSET_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/Assets" -P "${CMAKE_CURRENT_SOURCE_DIR}/Tests/VerifyAssets.cmake")
     set_tests_properties(Samples_cc0_assets PROPERTIES LABELS "headless;sample" TIMEOUT 30)

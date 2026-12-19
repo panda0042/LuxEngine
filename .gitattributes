@@ -1,18 +1,11 @@
 
 # Preserve the verified bytes and original licenses of CC0 source packs.
 /samples/Assets/** -text
-/samples/PandaGarden/*.cpp text eol=lf
-/samples/PandaGarden/CMakeLists.txt text eol=lf
-/samples/PandaGarden/README.md text eol=lf
-/samples/PandaGarden/Assets/** -text -whitespace
-/samples/RainyCreek/Assets/** -text -whitespace
 /tools/RainyCreekSources.json text eol=lf
-/samples/MeshFoundation/Assets/*.obj text eol=lf
-/samples/MeshFoundation/*.lux text eol=lf
 # Keep upstream formatting byte-exact; verify these sources by their recorded hashes.
 /Engine/Resources/Models/Primitives/KenneyPrototype/** -text -whitespace
 /Engine/ThirdParty/ufbx/** -text -whitespace linguist-vendored
 /Engine/ThirdParty/cgltf/** -text -whitespace linguist-vendored
 /samples/Assets/TropicalCoast/License.txt -whitespace
-/samples/HaerangBootCamp/Assets/LICENSE_*.txt -text -whitespace
-/samples/HaerangBootCamp/Assets/font/OFL_NotoSansCJK.txt -text -whitespace
+/samples/Assets/rainy-creek/** -whitespace
+/Engine/Tests/Fixtures/SmoothSphere.obj text eol=lf

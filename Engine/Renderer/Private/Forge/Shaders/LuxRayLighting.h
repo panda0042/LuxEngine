@@ -67,8 +67,8 @@ float3 RestirDirectLighting(float4 reservoir, float3 position, float3 base, floa
            radiance.rgb * (max(radiance.w, 0.0f) * attenuation * attenuation * reservoir.y);
 }
 
-float RayDirectionalShadow(float3 position, float3 normal) {
-    const float visibility = DirectionalShadow(position, normal);
+float RayDirectionalShadow(float3 position, float3 normal, bool contributes) {
+    const float visibility = DirectionalShadow(position, normal, contributes);
     const float3 towardSun = -gLights.direction.xyz;
     if (!RayEffect(1u) || visibility <= 0.0f || dot(normal, towardSun) <= 0.0f)
         return visibility;
@@ -145,7 +145,7 @@ LuxRayIntersection QuerySurfaceIntersection(float3 origin, float3 direction) {
     ray.Direction = direction;
     ray.TMin = 0.001f;
     ray.TMax = gScene.rayOptions.y;
-    RayQueryClosestHit(gRayScene, RAY_TRAVERSAL_FLAG_DEFAULT, RAY_FLAG_FORCE_OPAQUE, ray, 0x3u,
+    RayQueryClosestHit(gRayScene, RAY_TRAVERSAL_FLAG_DEFAULT, LUX_TRIANGLE_RAY_FLAGS, ray, 0x3u,
                        hit);
     RayQueryBeginForEachCandidate(hit) {
         RayQueryProceed(hit);
@@ -236,8 +236,10 @@ LuxRayHit DecodeSurfaceIntersection(LuxRayIntersection intersection, float3 orig
             const float viewDistance = length(origin - gLights.camera.xyz) + surface.distance;
             const float incidence = max(abs(dot(direction, surface.geometricNormal)), 0.24f);
             const float uvDensity = projected ? projectionData.w : finalUv.z;
-            const float footprint = 2.0f * length(gScene.up.xyz) * gScene.frameSize.w *
-                                    viewDistance * emission.w * uvDensity / incidence;
+            const float pixelHeight = gScene.frameSize.w * MaterialRasterScale.y;
+            const float footprint = 2.0f * length(gScene.up.xyz) * pixelHeight *
+                                    gScene.skyLighting.z * viewDistance * emission.w * uvDensity /
+                                    incidence;
             const uint albedoSlot = flags & 255u;
             const uint emissiveSlot = (flags >> 8u) & 255u;
             const uint roughnessSlot = (flags >> 16u) & 255u;
@@ -295,8 +297,8 @@ float3 ShadeRayHit(float3 position, float3 normal, float3 view, LuxRayHit surfac
     const float3 sun = gLights.colorIntensity.rgb * max(gLights.colorIntensity.w, 0.0f);
     const float roughness = clamp(surface.roughness, 0.045f, 1.0f);
     float3 radiance =
-        Brdf(surface.base, surface.metal, roughness, normal, view, -gLights.direction.xyz) * sun *
-        RayDirectionalShadow(position, normal);
+        Brdf(surface.base, surface.metal, roughness, normal, view, -gLights.direction.xyz) * sun;
+    radiance *= RayDirectionalShadow(position, normal, HasDirectLight(radiance));
     for (uint i = 0u; i < min(gLights.count.x, 16u); ++i) {
         const float4 light = gLights.pointPositionRadius[i];
         const float4 color = gLights.pointColorIntensity[i];
@@ -471,7 +473,12 @@ float3 TemporalDiffuse(float3 position, float3 objectPosition, float3 normal, ui
     const float3 origin = BiasRayOrigin(position, normal, direction);
     const float3 value = TraceRayRadiance(origin, direction, 1.0f, 1u).rgb;
     const float3 filtered = FilterDiffuseQuad(value, position, normal);
-    const float count = min(abs(previous.w) + 1.0f, 5.0f);
+    const float3 luma = float3(.2126f, .7152f, .0722f);
+    const float currentLight = dot(filtered, luma);
+    const float pastLight = dot(previous.rgb, luma);
+    const float change = abs(currentLight - pastLight) / (.12f + max(currentLight, pastLight));
+    const float reset = smoothstep(.65f, .95f, change);
+    const float count = 1.0f + min(abs(previous.w), 4.0f) * (1.0f - .8f * reset);
     const float3 result = lerp(previous.rgb, filtered, rcp(count));
     history = float4(clamp(result, 0.0f, 65504.0f), count);
     return history.rgb;

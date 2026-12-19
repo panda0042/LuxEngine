@@ -1,47 +1,64 @@
-void StartDlss(Renderer* renderer) {
+bool ConfigureDlss(Renderer* renderer, bool initialize) {
     if (renderer->pGpu->mGpuVendorPreset.mVendorId != 0x10de)
-        return;
+        return false;
     std::error_code error;
     const auto* local = _wgetenv(L"LOCALAPPDATA");
     auto dataPath = local && *local ? std::filesystem::path(local)
                                     : std::filesystem::temp_directory_path(error);
     if (error)
-        return;
+        return false;
     dataPath /= L"LuxEngine";
     dataPath /= L"NGX";
     std::filesystem::create_directories(dataPath, error);
     if (error)
-        return;
+        return false;
     HMODULE module = nullptr;
     std::wstring moduleName(32768, L'\0');
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(&g_NgxInitialized), &module))
-        return;
+        return false;
     const auto length = GetModuleFileNameW(module, moduleName.data(), DWORD(moduleName.size()));
     if (length == 0 || length >= moduleName.size())
-        return;
+        return false;
     moduleName.resize(length);
     const auto directory = std::filesystem::path(moduleName).parent_path();
     if (!std::filesystem::is_regular_file(directory / L"nvngx_dlss.dll", error))
-        return;
+        return false;
     const wchar_t* paths[] = {directory.c_str()};
     NVSDK_NGX_FeatureCommonInfo features{};
     features.PathListInfo = {paths, 1};
-    const auto result = NVSDK_NGX_D3D12_Init_with_ProjectID(
-        "9a4b3cb9-57a3-4af6-95df-f64965871b8b", NVSDK_NGX_ENGINE_TYPE_CUSTOM, "LuxEngine",
-        dataPath.c_str(), renderer->mDx.pDevice, &features);
+    constexpr NVSDK_NGX_ProjectIdDescription project{"9a4b3cb9-57a3-4af6-95df-f64965871b8b",
+                                                     NVSDK_NGX_ENGINE_TYPE_CUSTOM, "LuxEngine"};
+    if (!initialize) {
+        NVSDK_NGX_FeatureDiscoveryInfo discovery{};
+        discovery.SDKVersion = NVSDK_NGX_Version_API;
+        discovery.FeatureID = NVSDK_NGX_Feature_SuperSampling;
+        discovery.Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
+        discovery.Identifier.v.ProjectDesc = project;
+        discovery.ApplicationDataPath = dataPath.c_str();
+        discovery.FeatureInfo = &features;
+        NVSDK_NGX_FeatureRequirement requirements{};
+        const auto result = NVSDK_NGX_D3D12_GetFeatureRequirements(renderer->pGpu->mDx.pGpu,
+                                                                   &discovery, &requirements);
+        return NVSDK_NGX_SUCCEED(result) && requirements.FeatureSupported == 0;
+    }
+    const auto result = NVSDK_NGX_D3D12_Init_with_ProjectID(project.ProjectId, project.EngineType,
+                                                            project.EngineVersion, dataPath.c_str(),
+                                                            renderer->mDx.pDevice, &features);
     g_NgxInitialized = NVSDK_NGX_SUCCEED(result);
     if (!g_NgxInitialized)
-        return;
+        return false;
     NVSDK_NGX_Parameter* capabilities = nullptr;
     if (NVSDK_NGX_SUCCEED(NVSDK_NGX_D3D12_GetCapabilityParameters(&capabilities))) {
         int available = 0;
-        g_NgxDlssAvailable = NVSDK_NGX_SUCCEED(capabilities->Get(
-                                 NVSDK_NGX_Parameter_SuperSampling_Available, &available)) &&
-                             available != 0;
+        const bool supported = NVSDK_NGX_SUCCEED(capabilities->Get(
+                                   NVSDK_NGX_Parameter_SuperSampling_Available, &available)) &&
+                               available != 0;
         NVSDK_NGX_D3D12_DestroyParameters(capabilities);
+        return supported;
     }
+    return false;
 }
 
 void StopDlss(Renderer* renderer) {
@@ -112,6 +129,10 @@ bool PrepareDlss(LuxForgeDevice* device, Cmd* cmd, uint32_t mode) {
         !InitTemporal(device) || !InitDlssMotion(device))
         return false;
     std::lock_guard lock(g_NgxMutex);
+    if (!g_NgxDlssAvailable || (!g_NgxInitialized && !ConfigureDlss(device->renderer, true))) {
+        g_NgxDlssAvailable = false;
+        return false;
+    }
     if (dlss.handle &&
         (dlss.width != device->width || dlss.height != device->height || dlss.mode != mode)) {
         waitQueueIdle(device->graphicsQueue);
@@ -227,6 +248,7 @@ Texture* ResolveDlss(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& scen
     values[33] = opaqueDepth ? 1.f : 0.f;
     values[34] = 1.f;
     values[35] = waterResponse ? 1.f : 0.f;
+    values[39] = opaqueDepth && scene.shoreRunup > 0.f ? 1.f : 0.f;
     std::memcpy(static_cast<uint8_t*>(dlss.constants->pCpuMappedAddress) + offset, values.data(),
                 sizeof(values));
     DescriptorDataRange range{offset, LuxForgeDevice::kSceneStride, 0};
@@ -254,10 +276,10 @@ Texture* ResolveDlss(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& scen
     }
     updateDescriptorSet(device->renderer, device->frameSlot, dlss.set, std::size(params), params);
     const bool useBias =
-        opaqueDepth && scene.shoreRunup > 0.f && InitDlssMotion(device, true) &&
+        history && InitDlssMotion(device, true) &&
         (dlss.currentColorBias.target ||
          AddSceneTarget(device, dlss.currentColorBias, dlss.renderWidth, dlss.renderHeight,
-                        kDlssCurrentColorBiasFormat, 1, "LuxForge DLSS shoreline response"));
+                        kDlssCurrentColorBiasFormat, 1, "LuxForge DLSS history rejection"));
     Transition(cmd, depth, RESOURCE_STATE_SHADER_RESOURCE);
     if (opaqueDepth)
         Transition(cmd, *opaqueDepth, RESOURCE_STATE_SHADER_RESOURCE);

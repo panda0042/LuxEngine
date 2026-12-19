@@ -7,6 +7,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <stdexcept>
 #include <string_view>
 
 namespace LuxEngine {
@@ -338,12 +339,14 @@ bool Scene::ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, doubl
         }
         applyMotion(movement);
     };
-    if (frame.models.empty()) {
+    const auto primary =
+        std::ranges::find_if(frame.models, [](const auto& sample) { return sample.weight > 0; });
+    if (primary == frame.models.end()) {
         commitTracks();
         bindings.ReleasePoses(owner);
         return true;
     }
-    const auto& path = frame.models.front().path;
+    const auto& path = primary->path;
     std::string error;
     const auto modelPath = ResolveAssetPath(path);
     const auto model = bindings.LoadModel(modelPath, error);
@@ -356,8 +359,17 @@ bool Scene::ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, doubl
     std::vector<const AnimationModelSample*> evaluated;
     std::vector<ModelPoseLayer> layers;
     for (const auto& sample : frame.models) {
-        if (sample.path != path || sample.weight <= 0)
+        if (sample.weight <= 0)
             continue;
+        // 다른 리그의 포즈를 섞지 않더라도 전환을 확정하기 전에 대상은 검증한다.
+        if (sample.path != path && ResolveAssetPath(sample.path) != modelPath) {
+            auto target = bindings.LoadModel(ResolveAssetPath(sample.path), error);
+            if (!target || !target->EvaluateShared(sample.time, sample.clip, error)) {
+                Fail(error);
+                return false;
+            }
+            continue;
+        }
         auto pose = model->EvaluateShared(sample.time, sample.clip, error);
         if (!pose) {
             Fail(error);
@@ -609,8 +621,14 @@ void Scene::UpdateAnimations(double dt, bool emitEvents, RootMotionDeltas* physi
             wrap == AnimationWrap::Once && std::isfinite(dt) && dt >= 0 &&
             std::isfinite(clip.duration) && clip.duration > 0)
             playback.cursor = clip.duration;
-        auto events = emitEvents ? playback.Advance(dt, clip.duration, wrap, clip.events)
-                                 : playback.Advance(dt, clip.duration, wrap, {});
+        std::vector<AnimationEvent> events;
+        try {
+            events = emitEvents ? playback.Advance(dt, clip.duration, wrap, clip.events)
+                                : playback.Advance(dt, clip.duration, wrap, {});
+        } catch (const std::range_error& error) {
+            Fail(error.what());
+            continue;
+        }
         const bool advanced = playback.cursor != playback.previousCursor;
         if (emitEvents && advanced && !animation->playbackStarted) {
             const auto start = AnimationTime(playback.previousCursor, clip.duration, wrap);
@@ -680,18 +698,22 @@ void Scene::UpdateAnimations(double dt, bool emitEvents, RootMotionDeltas* physi
                                     bindings, nullptr);
         }
         animation->player->SetPlaying(animation->playing);
-        auto frame = animation->player->Update(
-            dt, emitEvents,
-            [&](const auto& sample) {
-                return ReadAnimatedValue(*this, bindings.Resolve(id, sample.target), sample);
-            },
-            animation->rootMotion,
-            [&](const AnimationFrame& candidate) {
-                return ApplyAnimationFrame(id, candidate, dt, animation->rootMotion, bindings,
-                                           physicsMotion);
-            });
-        if (emitEvents)
-            animation->pendingEvents = std::move(frame.events);
+        try {
+            auto frame = animation->player->Update(
+                dt, emitEvents,
+                [&](const auto& sample) {
+                    return ReadAnimatedValue(*this, bindings.Resolve(id, sample.target), sample);
+                },
+                animation->rootMotion,
+                [&](const AnimationFrame& candidate) {
+                    return ApplyAnimationFrame(id, candidate, dt, animation->rootMotion, bindings,
+                                               physicsMotion);
+                });
+            if (emitEvents)
+                animation->pendingEvents = std::move(frame.events);
+        } catch (const std::range_error& error) {
+            Fail(error.what());
+        }
     }
 }
 } // namespace LuxEngine

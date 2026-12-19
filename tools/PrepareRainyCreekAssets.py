@@ -19,7 +19,7 @@ import tempfile
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-DEFAULT_OUTPUT = REPOSITORY / "samples/RainyCreek/Assets"
+DEFAULT_OUTPUT = REPOSITORY / "samples/Assets/rainy-creek"
 SOURCE_ROSTER = Path(__file__).with_name("RainyCreekSources.json")
 SOURCE_EXTENSIONS = {".gltf", ".bin", ".jpg", ".hdr"}
 OUTPUT_EXTENSIONS = {".obj", ".png", ".hdr", ".json", ".txt"}

@@ -633,10 +633,45 @@ namespace {
 // Background preparation of an environment map. The worker thread owns the job through a
 // shared_ptr, so a renderer that goes away just abandons it and never waits (issue #38).
 struct EnvironmentJob {
-    std::mutex mutex;
-    bool done = false;
+    std::string path;
+    uint64 revision = 0;
+    uint32 faceSize = 0;
+    std::atomic<bool> done{false};
     std::shared_ptr<EnvironmentData> data;
 };
+
+std::shared_ptr<EnvironmentJob> RequestEnvironment(const std::string& path, uint64 revision,
+                                                   uint32 faceSize, GpuDeviceCounters& counters) {
+    static std::mutex mutex;
+    static std::array<std::weak_ptr<EnvironmentJob>, 2> slots;
+    std::lock_guard lock(mutex);
+    auto available = slots.end();
+    for (auto it = slots.begin(); it != slots.end(); ++it) {
+        auto job = it->lock();
+        if (job && job->path == path && job->revision == revision && job->faceSize == faceSize)
+            return job;
+        if (!job || (available == slots.end() && job->done.load(std::memory_order_acquire)))
+            available = it;
+    }
+    if (available == slots.end())
+        return {};
+    auto job = std::make_shared<EnvironmentJob>();
+    job->path = path;
+    job->revision = revision;
+    job->faceSize = faceSize;
+    std::thread([job] {
+        try {
+            job->data = job->faceSize ? EnvironmentData::PrepareReflection(job->path, job->faceSize)
+                                      : EnvironmentData::Prepare(job->path);
+        } catch (...) {
+            job->data.reset();
+        }
+        job->done.store(true, std::memory_order_release);
+    }).detach();
+    *available = job;
+    ++counters.environmentPreparations;
+    return job;
+}
 
 struct SceneEnvironment {
     bool Matches(const std::string& path) const {
@@ -761,12 +796,12 @@ public:
     }
 
     bool EnvironmentReady() const override {
-        return environment_.Matches(environment_.requestedPath) &&
+        return environment_.attempted && environment_.Matches(environment_.requestedPath) &&
                environment_.activeRevision == environment_.requestedRevision && !environment_.job;
     }
 
     bool WaterReflectionReady() const override {
-        return waterEnvironmentRequested_ &&
+        return waterEnvironmentRequested_ && waterEnvironment_.attempted &&
                waterEnvironment_.Matches(waterEnvironment_.requestedPath) &&
                waterEnvironment_.activeRevision == waterEnvironment_.requestedRevision &&
                !waterEnvironment_.job;
@@ -809,11 +844,28 @@ public:
 
         LuxForgeScene scene = {};
         CopyMatrix(scene.viewProjection, viewProjection);
-        scene.temporalView = temporalView_;
+        const auto historyId = camera.GetHistoryId();
+        scene.temporalView = historyId == cameraHistoryId_
+                                 ? temporalView_
+                                 : nextTemporalView.fetch_add(1, std::memory_order_relaxed);
         const auto upscale = 2u + static_cast<uint32>(settings.dlssPreset);
         scene.dlss = settings.dlss ? (settings.dlssQuality ? upscale : 1u) : 0u;
-        scene.waterReflectionTemporal = water.temporalAntialiasing ? temporalView_ : 0;
+        scene.waterReflectionTemporal = water.temporalAntialiasing ? scene.temporalView : 0;
         scene.shoreRunup = coastalWater ? coastalWater->shoreRunup : 0.f;
+        if (coastalWater && coastalWater->shorelineLevel) {
+            scene.hasShorelineLevel = 1;
+            const double relative = *coastalWater->shorelineLevel - origin.y;
+            scene.relativeShorelineLevel = static_cast<float>(relative);
+            const auto& optics = coastalWater->optics;
+            const auto& slope = optics.cameraSlope;
+            Copy4(scene.coastalView,
+                  {float(slope.x), float(slope.y), float(relative + optics.cameraWaveHeight),
+                   optics.foamProfileUV ? 1.f : 0.f});
+            Copy4(scene.coastalExtinction, {float(optics.extinction.x), float(optics.extinction.y),
+                                            float(optics.extinction.z), 0.f});
+            Copy4(scene.coastalScatter, {float(optics.scatterColor.x), float(optics.scatterColor.y),
+                                         float(optics.scatterColor.z), 0.f});
+        }
         if (coastalWater && coastalWater->arc) {
             const auto& arc = *coastalWater->arc;
             scene.coastalArc[0] = static_cast<float>(arc.center.x);
@@ -821,7 +873,7 @@ public:
             scene.coastalArc[2] = arc.halfLength;
             scene.coastalArc[3] = arc.sagitta;
         }
-        scene.postView = temporalView_;
+        scene.postView = scene.temporalView;
         Copy4(scene.optics, {settings.vignette, settings.filmGrain, settings.chromaticAberration,
                              settings.lensDistortion});
         scene.lensFlareStrength = settings.lensFlareStrength;
@@ -1092,6 +1144,8 @@ public:
             error = reason;
             return Fallback(origin, viewProjection, exposure);
         }
+        cameraHistoryId_ = historyId;
+        temporalView_ = scene.temporalView;
         if (drawn < draws_.size())
             error = "3D object budget reached; excess objects skipped";
         for (const auto& environmentError :
@@ -1191,36 +1245,27 @@ private:
                          bool enabled, uint32 faceSize = 0) {
         const auto revision = EnvironmentData::Revision(path);
         const auto label = faceSize ? "Water reflection environment" : "Environment";
-        if (state.job) {
-            std::shared_ptr<EnvironmentData> prepared;
-            bool done;
-            {
-                std::lock_guard lock(state.job->mutex);
-                done = state.job->done;
-                if (done)
-                    prepared = state.job->data;
-            }
-            if (done) {
-                state.job.reset();
-                if (enabled && state.requestedPath == path && state.requestedRevision == revision &&
-                    state.requestedFaceSize == faceSize) {
-                    if (!prepared)
-                        state.error = std::string(label) + " preparation failed";
-                    else if (!prepared->error.empty())
-                        state.error = std::string(label) + ": " + prepared->error;
-                    else if (const uint32_t uploaded = Upload(lib, *prepared)) {
-                        lib.api->destroyEnvironment(lib.device, state.handle);
-                        state.handle = uploaded;
-                        state.activePath = path;
-                        state.activeRevision = revision;
-                        state.preparationMs = prepared->preparationMs;
-                        state.error.clear();
-                    } else
-                        state.error = std::string(label) +
-                                      " upload failed: " + lib.api->lastError(lib.device);
+        if (state.job && state.job->done.load(std::memory_order_acquire)) {
+            auto prepared = state.job->data;
+            state.job.reset();
+            if (enabled && state.requestedPath == path && state.requestedRevision == revision &&
+                state.requestedFaceSize == faceSize) {
+                if (!prepared)
+                    state.error = std::string(label) + " preparation failed";
+                else if (!prepared->error.empty())
+                    state.error = std::string(label) + ": " + prepared->error;
+                else if (const uint32_t uploaded = Upload(lib, *prepared)) {
+                    lib.api->destroyEnvironment(lib.device, state.handle);
+                    state.handle = uploaded;
+                    state.activePath = path;
+                    state.activeRevision = revision;
+                    state.preparationMs = prepared->preparationMs;
+                    state.error.clear();
                 } else
-                    state.attempted = false;
-            }
+                    state.error =
+                        std::string(label) + " upload failed: " + lib.api->lastError(lib.device);
+            } else
+                state.attempted = false;
         }
         if (!enabled || state.job ||
             (state.attempted && state.requestedPath == path &&
@@ -1232,19 +1277,8 @@ private:
         state.attempted = true;
         state.error.clear();
         try {
-            auto job = std::make_shared<EnvironmentJob>();
-            std::thread([job, path, faceSize] {
-                std::shared_ptr<EnvironmentData> prepared;
-                try {
-                    prepared = faceSize ? EnvironmentData::PrepareReflection(path, faceSize)
-                                        : EnvironmentData::Prepare(path);
-                } catch (...) {
-                }
-                std::lock_guard lock(job->mutex);
-                job->data = std::move(prepared);
-                job->done = true;
-            }).detach();
-            state.job = std::move(job);
+            state.job = RequestEnvironment(path, revision, faceSize, backend_->counters_);
+            state.attempted = bool(state.job);
         } catch (const std::exception& e) {
             state.error = std::string(label) + " preparation could not start: " + e.what();
         }
@@ -1269,7 +1303,8 @@ private:
 
     ForgeBackend* backend_;
     std::weak_ptr<ForgeLibrary> library_;
-    const uint64 temporalView_ = nextTemporalView.fetch_add(1, std::memory_order_relaxed);
+    uint64 cameraHistoryId_ = 0;
+    uint64 temporalView_ = nextTemporalView.fetch_add(1, std::memory_order_relaxed);
     std::vector<LuxForgeSceneDraw> draws_;
     std::vector<Mat4> models_;
 

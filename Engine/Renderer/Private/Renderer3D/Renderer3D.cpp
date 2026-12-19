@@ -23,6 +23,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -37,6 +38,23 @@ bool FiniteVertexColor(const Vec4& color) {
 bool FitsGpuVector(Vec3 value) {
     constexpr auto limit = std::numeric_limits<float>::max();
     return std::abs(value.x) <= limit && std::abs(value.y) <= limit && std::abs(value.z) <= limit;
+}
+
+bool FitsGpuUV(Vec2 value) {
+    constexpr auto limit = std::numeric_limits<float>::max();
+    return std::abs(value.x) <= limit && std::abs(value.y) <= limit;
+}
+
+bool ValidCoastalOptics(const CoastalWaterFrame& frame, double cameraY) {
+    const auto& optics = frame.optics;
+    const auto validSpectrum = [](Vec3 v) {
+        return FitsGpuVector(v) && std::min({v.x, v.y, v.z}) >= 0 &&
+               std::max({v.x, v.y, v.z}) <= 65504;
+    };
+    const double relative = *frame.shorelineLevel - cameraY;
+    return FitsGpuVector({relative, relative + optics.cameraWaveHeight, optics.cameraWaveHeight}) &&
+           validSpectrum(optics.extinction) && validSpectrum(optics.scatterColor) &&
+           FitsGpuVector({optics.cameraSlope.x, 0, optics.cameraSlope.y});
 }
 
 const ModelMaterial* SubmeshMaterial(const ModelAsset& model, const ModelSubmesh& part) {
@@ -85,7 +103,6 @@ float AlphaMaskCutoff(const Material3D& material) {
 
 constexpr size_t MaxSceneSubmissions = 65536;
 constexpr size_t MaxShadowOnlySubmissions = 16384;
-constexpr size_t MaxPointLights = 16;
 constexpr std::array<Vec2, 6> CubeFaceUv{{{0, 1}, {1, 1}, {1, 0}, {0, 1}, {1, 0}, {0, 0}}};
 
 void ExtendBounds(Vec3& minimum, Vec3& maximum, const Vec3& position) {
@@ -95,7 +112,7 @@ void ExtendBounds(Vec3& minimum, Vec3& maximum, const Vec3& position) {
                std::max(maximum.z, position.z)};
 }
 
-// Entry cap of the mesh and texture caches. The 256 MiB byte budgets do the real limiting; a
+// Entry cap of the mesh and texture caches. The byte budgets do the real limiting; a
 // small cap (it was 32) made scenes with more unique assets evict and re-upload every frame (#35).
 constexpr size_t MaxCachedAssets = 4096;
 
@@ -127,6 +144,7 @@ bool MakeCacheRoom(Cache& cache, typename Cache::iterator current, size_t& used,
 constexpr size_t MaterialTextureAsyncPixels = 1024ull * 1024;
 constexpr size_t MaxPendingMaterialTextures = 2;
 constexpr size_t PendingMaterialTextureBudget = 384ull * 1024 * 1024;
+constexpr size_t MaterialTextureBudget = 512ull * 1024 * 1024;
 
 bool DecodeMaterialPixels(const std::string& file, const ModelTexture* texture, size_t channel,
                           int& width, int& height, std::vector<uint8>& pixels) {
@@ -276,6 +294,7 @@ struct Renderer3D::Context::Impl {
     float exposure = 1;
     PerspectiveCamera sceneCamera;
     std::optional<Mat4> shadowProjection;
+    std::array<Mat4, 3> innerShadowVolumes{};
     std::array<GpuPointLight, MaxPointLights> shadowPoints;
     size_t shadowPointCount = 0;
     std::unique_ptr<Rhi::Scene3DRenderer> modern;
@@ -305,6 +324,8 @@ struct Renderer3D::Context::Impl {
         uint64 used = 0;
         size_t bytes = 0;
         size_t preparationBytes = 0;
+        uint32 mipWidth = 0, mipHeight = 0, targetMip = 0;
+        bool overBudget = false;
         std::string error;
     };
 
@@ -329,6 +350,90 @@ struct Renderer3D::Context::Impl {
     std::unordered_map<std::string, std::string> warnings;
     std::string lastError;
     size_t textureBytes = 0;
+    uint64 sceneStart = 0;
+    size_t requestedBytes = 0;
+    bool constrained = false;
+
+    void PlanMaterialMips() {
+        if (requestedBytes <= MaterialTextureBudget && !constrained)
+            return;
+
+        struct Candidate {
+            std::string_view key;
+            CachedTexture* cached;
+            uint32 width, height, mip = 0;
+            size_t bytes;
+        };
+
+        std::vector<Candidate> levels, fixed;
+        for (auto& [key, cached] : textures) {
+            if (cached.used <= sceneStart)
+                continue;
+            if (cached.mipWidth)
+                levels.push_back(
+                    {key, &cached, cached.mipWidth, cached.mipHeight, 0, cached.preparationBytes});
+            else
+                fixed.push_back(
+                    {key, &cached, 0, 0, 0, std::max(cached.preparationBytes, cached.bytes)});
+        }
+        bool rejected = false;
+        const auto admit = [&](Candidate& entry, bool fits) {
+            auto& cached = *entry.cached;
+            if (!fits) {
+                rejected = true;
+                requestedBytes -= entry.bytes;
+                pendingMaterials.erase(std::string(entry.key));
+            } else if (cached.overBudget) {
+                materialTexturesPending = true;
+            }
+            cached.overBudget = !fits;
+        };
+        // 축소할 수 없는 맵은 제출 순서대로 예약하고, 남은 공간에 밉 체인을 맞춘다.
+        std::sort(fixed.begin(), fixed.end(), [](const Candidate& a, const Candidate& b) {
+            return a.cached->used < b.cached->used;
+        });
+        size_t available = MaterialTextureBudget;
+        for (auto& entry : fixed) {
+            const bool fits = entry.bytes <= available;
+            admit(entry, fits);
+            if (fits)
+                available -= entry.bytes;
+        }
+        const auto smaller = [](const Candidate& a, const Candidate& b) {
+            return a.bytes != b.bytes ? a.bytes < b.bytes : a.key < b.key;
+        };
+        auto end = levels.end();
+        std::make_heap(levels.begin(), end, smaller);
+        while (requestedBytes > MaterialTextureBudget && end != levels.begin()) {
+            std::pop_heap(levels.begin(), end, smaller);
+            auto& entry = *(end - 1);
+            entry.width = std::max(1u, entry.width / 2);
+            entry.height = std::max(1u, entry.height / 2);
+            ++entry.mip;
+            const auto next = Rhi::GetTextureLayout(entry.width, entry.height, true).bytes;
+            requestedBytes -= entry.bytes - next;
+            entry.bytes = next;
+            if (std::max(entry.width, entry.height) > 2)
+                std::push_heap(levels.begin(), end, smaller);
+            else
+                --end;
+        }
+        if (requestedBytes > MaterialTextureBudget)
+            std::sort(levels.begin(), levels.end(), smaller);
+        for (auto& entry : levels) {
+            admit(entry, entry.bytes <= available);
+            if (entry.cached->overBudget)
+                continue;
+            available -= entry.bytes;
+            if (entry.cached->targetMip != entry.mip) {
+                entry.cached->targetMip = entry.mip;
+                entry.cached->attempted = std::numeric_limits<uint64>::max();
+                materialTexturesPending = true;
+            }
+        }
+        if (rejected)
+            Report("materialBudget", "동시에 사용하는 재질 텍스처가 캐시 한도를 초과했습니다.");
+    }
 
     TextureAssetState TextureState(const std::string& path) {
         if (path.empty())
@@ -526,8 +631,7 @@ bool Mesh3D::Upload(GpuDevice* gpu, std::span<const Vertex3D> vertices,
         const auto& position = vertex.position;
         const auto& normal = vertex.normal;
         if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
-            !std::isfinite(position.z) || !FitsGpuVector(normal) ||
-            !std::isfinite(vertex.texCoords.x) || !std::isfinite(vertex.texCoords.y) ||
+            !std::isfinite(position.z) || !FitsGpuVector(normal) || !FitsGpuUV(vertex.texCoords) ||
             !FiniteVertexColor(vertex.color) || !std::isfinite(vertex.windWeight) ||
             vertex.windWeight < 0 || vertex.windWeight > 1)
             return false;
@@ -556,7 +660,13 @@ bool Mesh3D::Upload(GpuDevice* gpu, std::span<const Vertex3D> vertices,
         !indicesBuffer->SetData(indices.data(), indexBytes)) {
         return false;
     }
+    std::unique_ptr<StreamCache> stream;
+    if (vertexType == BufferType::StreamVertex) {
+        stream = std::make_unique<StreamCache>();
+        stream->vertices = std::move(data);
+    }
     Release();
+    stream_ = std::move(stream);
     vertices_ = std::move(verticesBuffer);
     indices_ = std::move(indicesBuffer);
     skinBones_ = 0;
@@ -570,6 +680,7 @@ bool Mesh3D::Upload(GpuDevice* gpu, std::span<const Vertex3D> vertices,
 }
 
 void Mesh3D::Release() {
+    stream_.reset();
     vertices_.reset();
     indices_.reset();
     indexCount_ = 0;
@@ -587,24 +698,48 @@ bool Mesh3D::UpdateVertices(std::span<const Vertex3D> vertices) {
         return false;
     const auto origin = vertices.front().position;
     Vec3 minimum, maximum;
-    std::vector<RenderVertex> data;
-    data.reserve(vertices.size());
+    std::vector<RenderVertex> scratch;
+    auto& data = stream_ ? stream_->vertices : scratch;
+    data.resize(vertices.size());
+    size_t index = 0;
     for (const auto& vertex : vertices) {
         const auto& p = vertex.position;
         const auto& n = vertex.normal;
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
-            !FitsGpuVector(n) || !std::isfinite(vertex.texCoords.x) ||
-            !std::isfinite(vertex.texCoords.y) || !FiniteVertexColor(vertex.color) ||
+            !FitsGpuVector(n) || !FitsGpuUV(vertex.texCoords) || !FiniteVertexColor(vertex.color) ||
             !std::isfinite(vertex.windWeight) || vertex.windWeight < 0 || vertex.windWeight > 1)
             return false;
         const auto relative = p - origin;
         if (!FitsGpuVector(relative))
             return false;
         ExtendBounds(minimum, maximum, relative);
-        data.push_back({relative, vertex.color, vertex.texCoords, n, {vertex.windWeight, 0, 1, 1}});
+        auto& dst = data[index++];
+        dst.position.x = float(relative.x);
+        dst.position.y = float(relative.y);
+        dst.position.z = float(relative.z);
+        dst.normal.x = float(n.x);
+        dst.normal.y = float(n.y);
+        dst.normal.z = float(n.z);
+        dst.uv.x = float(vertex.texCoords.x);
+        dst.uv.y = float(vertex.texCoords.y);
+        dst.color = vertex.color;
+        dst.uvBounds = {vertex.windWeight, 0, 1, 1};
     }
     const auto size = static_cast<uint32>(data.size() * sizeof(RenderVertex));
-    if (vertices_.use_count() > 1) {
+    if (stream_) {
+        auto& target = stream_->history[stream_->write];
+        if (!target || target.use_count() > 1) {
+            auto next = CreateRef<GpuBuffer>();
+            if (!next->InitializeFromBackend(vertices_->owner_.lock(), BufferType::StreamVertex,
+                                             size))
+                return false;
+            target = std::move(next);
+        }
+        if (!target->SetData(data.data(), size))
+            return false;
+        vertices_.swap(target);
+        stream_->write = (stream_->write + 1) % uint32(stream_->history.size());
+    } else if (vertices_.use_count() > 1) {
         auto next = CreateRef<GpuBuffer>();
         if (!next->InitializeFromBackend(vertices_->owner_.lock(), vertices_->GetType(), size) ||
             !next->SetData(data.data(), size))
@@ -951,6 +1086,10 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
           coastalWater->timeSeconds <=
               (coastalWater->arc ? 64 * coastalWater->arc->periodSeconds : 256) &&
           (!coastalWater->arc || (coastalWater->arc->IsValid() && coastalWater->shoreRunup > 0)) &&
+          (!coastalWater->shorelineLevel ||
+           (ValidCoastalOptics(*coastalWater, camera.GetPosition().y) &&
+            coastalWater->shoreRunup > 0 && !coastalWater->arc &&
+            coastalWater->breakerHeight == 0)) &&
           coastalWater->breakerHeight >= 0 && coastalWater->breakerHeight <= 4 &&
           coastalWater->shoreRunup >= 0 && coastalWater->shoreRunup <= 1))
         throw std::invalid_argument("Invalid coastal water frame");
@@ -975,8 +1114,13 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
     impl_->viewProjection = camera.GetProjectionMatrix() * camera.GetViewMatrix() *
                             Mat4::Translate(camera.GetPosition());
     impl_->shadowProjection.reset();
-    if (settings.shadows)
+    if (settings.shadows && settings.cascadedShadows && !settings.virtualShadows) {
+        const auto fit = FitShadowCascades(camera, settings);
+        impl_->shadowProjection = fit.projection;
+        impl_->innerShadowVolumes = fit.InnerVolumes(settings.shadowResolution);
+    } else if (settings.shadows) {
         impl_->shadowProjection = SceneShadowProjection(camera, settings);
+    }
     if (impl_->modern)
         impl_->modern->ClearDraws();
     impl_->lastError.clear();
@@ -1011,6 +1155,9 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera,
                                     camera.GetPosition(), true});
     }
     impl_->materialTexturesPending = false;
+    impl_->sceneStart = impl_->sequence;
+    impl_->requestedBytes = 0;
+    impl_->constrained = false;
     impl_->submittedVertices.clear();
     impl_->frameTextures.clear();
     impl_->active = true;
@@ -1031,6 +1178,7 @@ void Renderer3D::Context::EndScene() {
         return;
     impl_->active = false;
     impl_->sceneGltfModels.clear();
+    impl_->PlanMaterialMips();
     if (!impl_->pendingMaterials.empty() && impl_->LockValidState()) {
         const auto frame = impl_->device->GetFrameStats().frameIndex;
         std::erase_if(impl_->pendingMaterials, [frame](const auto& entry) {
@@ -1040,8 +1188,10 @@ void Renderer3D::Context::EndScene() {
     }
     const auto coastalWater = std::exchange(impl_->coastalWater, std::nullopt);
     if ((!impl_->modern || !impl_->modern->DrawCount()) && !impl_->settings.showSkybox &&
-        !impl_->settings.dynamicAtmosphere)
+        !impl_->settings.dynamicAtmosphere) {
+        impl_->previousVertices.clear();
         return;
+    }
     if (auto state = impl_->LockValidState()) {
         if (!impl_->modern)
             impl_->modern = state->CreateScene3DRenderer();
@@ -1062,6 +1212,7 @@ void Renderer3D::Context::AbortScene() {
     if (!impl_)
         return;
     impl_->active = false;
+    impl_->submittedVertices.clear();
     impl_->coastalWater.reset();
     if (impl_->modern)
         impl_->modern->ClearDraws();
@@ -1285,6 +1436,7 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
     const auto* normalMap = textures.normal ? textures.normal : maps[0].get();
     const uint32 sampling =
         (material.gpuInstancing ? LUX_FORGE_GPU_INSTANCING : 0u) |
+        (textures.granularSurface ? LUX_FORGE_SAMPLING_GRAINS : 0u) |
         (normalMap && normalMap->normalVariance_ ? LUX_FORGE_NORMAL_VARIANCE : 0u) |
         (maps[4] && maps[4]->normalVariance_ ? LUX_FORGE_LAYER_NORMAL_VARIANCE : 0u) |
         (material.textureSampling.addressMode == TextureAddressMode::Repeat ? 1u : 0u) |
@@ -1321,8 +1473,18 @@ void Renderer3D::Context::DrawMeshWithTextures(const Mesh3D& mesh, const Mat4& t
                   mesh.maximum_ + breakerMargin, settings.shadowResolution,
                   settings.shadowNormalBias, settings.shadowLightAngularRadius > 0 ? 41. : 2.)
             : LUX_VIRTUAL_SHADOW_ALL_PAGES;
-    if (outsideShadow)
+    if (outsideShadow) {
         shadowPageMask = 0;
+    } else if (impl_->shadowProjection && settings.cascadedShadows && !settings.virtualShadows &&
+               !mesh.skinBones_ && !mesh.ocean_ && !material.water && material.windAmplitude == 0 &&
+               material.alphaMode != MaterialAlphaMode::Blend) {
+        shadowPageMask = 1u << 3;
+        for (size_t i = 0; i < impl_->innerShadowVolumes.size(); ++i) {
+            if (!Rhi::OutsideClipVolume(impl_->innerShadowVolumes[i] * relativeModel, mesh.minimum_,
+                                        mesh.maximum_))
+                shadowPageMask |= 1u << i;
+        }
+    }
     Vec4 lobes{0, 0, 0, 0}, optics{0, 0, 0, 0}, specular{0, 0, 0, 0};
     std::array<uint64, 5> surfaceMaps{};
     if (const auto& surface = material.surface) {
@@ -1485,6 +1647,7 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
         found = impl_->textures.emplace(key, Impl::CachedTexture{}).first;
     }
     auto& cached = found->second;
+    const bool firstUse = cached.used <= impl_->sceneStart;
     cached.used = ++impl_->sequence;
     auto state = impl_->TextureState(file);
     const auto revision = state.revision;
@@ -1499,6 +1662,9 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
                 impl_->pendingMaterials.erase(request);
                 request = impl_->pendingMaterials.end();
             }
+            if (cached.overBudget && cached.probedRevision == revision &&
+                cached.probedModel.lock() == model)
+                return;
             if (request != impl_->pendingMaterials.end()) {
                 auto& pending = *request->second;
                 pending.lastFrame = impl_->device->GetFrameStats().frameIndex;
@@ -1525,6 +1691,9 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
                         knownSize && size_t(probeWidth) * probeHeight >= MaterialTextureAsyncPixels
                             ? Rhi::GetTextureLayout(probeWidth, probeHeight, sampling.mipmaps).bytes
                             : 0;
+                    cached.mipWidth = cached.preparationBytes && sampling.mipmaps ? probeWidth : 0;
+                    cached.mipHeight = cached.mipWidth ? probeHeight : 0;
+                    cached.targetMip = 0;
                 }
                 if (cached.preparationBytes &&
                     cached.preparationBytes <= PendingMaterialTextureBudget) {
@@ -1567,12 +1736,19 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
                 }
                 width = ready->width;
                 height = ready->height;
+                if (ready->prepared && cached.targetMip > 0 &&
+                    cached.targetMip <= ready->tail.size()) {
+                    auto& level = ready->tail[cached.targetMip - 1];
+                    width = level.width;
+                    height = level.height;
+                    ready->pixels = std::move(level.pixels);
+                    ready->tail.erase(ready->tail.begin(), ready->tail.begin() + cached.targetMip);
+                }
             }
             const size_t bytes = Rhi::GetTextureLayout(width, height, sampling.mipmaps).bytes;
-            constexpr size_t Budget = 512ull * 1024 * 1024;
-            const bool room =
-                decoded && bytes &&
-                MakeCacheRoom(impl_->textures, found, impl_->textureBytes, bytes, Budget);
+            const bool room = decoded && bytes &&
+                              MakeCacheRoom(impl_->textures, found, impl_->textureBytes, bytes,
+                                            MaterialTextureBudget);
             auto next = CreateRef<GpuTexture>();
             bool uploaded = false;
             if (room && ready) {
@@ -1614,6 +1790,10 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
             cached.model = model;
             cached.error = "기본 색상 텍스처 갱신에 실패했습니다: " + label;
         }
+    }
+    if (firstUse) {
+        impl_->requestedBytes += std::max(cached.preparationBytes, cached.bytes);
+        impl_->constrained |= cached.targetMip != 0 || cached.overBudget;
     }
     auto error = std::move(state.error);
     if (error.empty())
@@ -2215,6 +2395,14 @@ void PerspectiveCamera::SetTarget(const Vec3& target) {
 
 void PerspectiveCamera::SetUp(const Vec3& up) {
     SetView(position_, target_, up);
+}
+
+void PerspectiveCamera::SetHistoryId(uint64 id) {
+    historyId_ = id;
+}
+
+uint64 PerspectiveCamera::GetHistoryId() const {
+    return historyId_;
 }
 
 const Vec3& PerspectiveCamera::GetPosition() const {

@@ -133,28 +133,6 @@ Options Parse(int argc, char** argv) {
     return o;
 }
 
-void Save(GpuDevice& gpu, const fs::path& path) {
-    if (fs::exists(path))
-        throw std::runtime_error("기존 파일은 덮어쓰지 않습니다.");
-    const auto temp =
-        path.parent_path() /
-        ("haeundae-" + std::to_string(Clock::now().time_since_epoch().count()) + ".tmp");
-    if (fs::exists(temp))
-        throw std::runtime_error("캡처 임시 경로가 이미 사용 중입니다.");
-    try {
-        LuxSamples::WritePpmCapture(gpu, temp);
-        std::error_code ec;
-        fs::create_hard_link(temp, path, ec);
-        if (ec && !fs::copy_file(temp, path))
-            throw std::runtime_error("캡처 저장 실패");
-        fs::remove(temp);
-    } catch (...) {
-        std::error_code ec;
-        fs::remove(temp, ec);
-        throw;
-    }
-}
-
 struct Metrics {
     std::vector<double> frame, gpu, scene, shadow, post, temporal, cpu, wait;
     uint64 lastTiming = 0;
@@ -486,7 +464,7 @@ private:
                 name << std::setw(5) << std::setfill('0') << index_ << ".ppm";
                 target = options_.sequence / name.str();
             }
-            Save(GetGpuDevice(), target);
+            LuxSamples::WritePpmCapture(GetGpuDevice(), target);
         }
         if (!options_.album.empty()) {
             Report(stats);

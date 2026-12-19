@@ -47,11 +47,13 @@ try {
 
     # Copy the Forge renderer, native shaders, GPU configuration and C# host.
     Copy-LuxWindowsRuntime -Source $binSource -Destination $playerStaging
+    Copy-LuxSampleContent -Manifest (Join-Path $buildDirResolved "LuxSampleContent.txt") `
+        -Source $binSource -Destination $playerStaging
 
     # Bundle the standalone player's dedicated runtime-verification scene.
     $scenesDir = Join-Path $playerStaging "scenes"
     New-Item -ItemType Directory -Path $scenesDir -Force | Out-Null
-    $playerSceneSource = Join-Path $root "samples/ScenePlayer/Scene.lux"
+    $playerSceneSource = Join-Path $root "Engine/Tests/Fixtures/ScenePlayer/Scene.lux"
     if (-not (Test-Path -LiteralPath $playerSceneSource -PathType Leaf)) {
         throw "Packaging failure: Runtime verification scene not found: $playerSceneSource"
     }

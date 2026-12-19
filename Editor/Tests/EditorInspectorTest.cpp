@@ -87,6 +87,30 @@ void TestFields(LuxUI::Application& app, const LuxUI::String& directory) {
     auto selected = [&] { return window.GetDocument().GetSelected(); };
     auto* undo = window.findChild<LuxUI::UndoStack*>();
     Check(undo != nullptr, "undo stack exists");
+    auto* attach = window.findChild<LuxUI::Action*>(LUX_UI_TEXT("attachPointLight"));
+    auto* remove = window.findChild<LuxUI::PushButton*>(LUX_UI_TEXT("removePointLight"));
+    auto* radius = window.findChild<LuxUI::DoubleSpinBox*>(LUX_UI_TEXT("pointLightRadius"));
+    auto* intensity = window.findChild<LuxUI::DoubleSpinBox*>(LUX_UI_TEXT("pointLightIntensity"));
+    auto* shadow = window.findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("pointLightShadow"));
+    auto* enabled = window.findChild<LuxUI::CheckBox*>(LUX_UI_TEXT("pointLightEnabled"));
+    Check(attach && remove && radius && intensity && shadow && enabled,
+          "point light inspector controls exist");
+    attach->trigger();
+    radius->setValue(6.25);
+    intensity->setValue(14);
+    shadow->setChecked(true);
+    enabled->setChecked(false);
+    const auto light = selected().GetComponent<PointLightComponent>();
+    Check(!light.enabled && light.castsShadow && light.radius == 6.25 && light.intensity == 14,
+          "disabling a point light preserves the authored values");
+    remove->click();
+    Check(!selected().HasComponent<PointLightComponent>(), "remove point light");
+    undo->undo();
+    Check(selected().GetComponent<PointLightComponent>() == light && !enabled->isChecked(),
+          "undo restores disabled light and its inspector");
+    undo->redo();
+    Check(!selected().HasComponent<PointLightComponent>(), "redo removes only the light");
+    undo->undo();
 
     const auto transforms = Group(window, "TRANSFORM")->findChildren<LuxUI::DoubleSpinBox*>();
     Check(transforms.size() == 9, "all Transform fields exist");
@@ -251,6 +275,8 @@ void TestFields(LuxUI::Application& app, const LuxUI::String& directory) {
     Check(reopened.Open(path.toUtf8().toStdString()), "edited scene reopens");
     reopened.Select(selected().GetId());
     CheckTransform(reopened.GetSelected().GetComponent<TransformComponent>(), expectedTransform);
+    Check(reopened.GetSelected().GetComponent<PointLightComponent>() == light,
+          "reopened inspector scene preserves the disabled light");
     Check(reopened.GetSelected().GetComponent<MeshRendererComponent>().material.gpuInstancing,
           "save and reopen preserve GPU instancing");
     Check(reopened.GetSelected().GetComponent<AnimationComponent>().clip.duration ==

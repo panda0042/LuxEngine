@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <set>
@@ -301,6 +302,10 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
         system.SetContactListener(this);
         auto options = system.GetPhysicsSettings();
         options.mAllowSleeping = false;
+        if (!planar) {
+            options.mNumVelocitySteps = 20;
+            options.mNumPositionSteps = 3;
+        }
         system.SetPhysicsSettings(options);
     }
 
@@ -656,7 +661,8 @@ void PhysicsWorld::Step(double dt, Vec3 gravity, bool keepKinematicTargetVelocit
     impl_->began.clear();
     impl_->error.clear();
     impl_->characterError.clear();
-    if (!std::isfinite(dt) || dt <= 0 || dt > .25 || !Valid(gravity)) {
+    if (!std::isfinite(dt) || dt < std::numeric_limits<float>::min() || dt > .25 ||
+        !Valid(gravity)) {
         impl_->error = "Invalid Jolt time step or gravity";
         return;
     }

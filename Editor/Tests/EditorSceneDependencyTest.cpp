@@ -145,6 +145,36 @@ void TestEnvironmentDependencies() {
     RejectWithoutMutation(fixture, scene, "outside environment rejected");
 }
 
+void TestColorGradingDependencies() {
+    Fixture fixture;
+    Scene scene;
+    const auto grade = fixture.internal.parent_path() / "Grade.CUBE";
+    auto settings = scene.GetSettings();
+    settings.render3D.colorGradingLut = "Grade.CUBE";
+    settings.render3D.secondaryColorGradingLut = "Grade.CUBE";
+    Check(scene.SetSettings(settings), "color grading settings are serializable");
+    scene.SetSourcePath(PathUtf8(fixture.internal));
+    const auto before = Data(scene);
+    const auto writeGrade = [&](const char* contents) {
+        std::ofstream(grade, std::ios::binary | std::ios::trunc) << contents;
+    };
+    std::string error;
+    for (const auto* invalid :
+         {"", "LUT_3D_SIZE 2\n0 0 0\n", "LUT_3D_SIZE 65\n", "LUT_3D_SIZE 2\nnan 0 0\n"}) {
+        writeGrade(invalid);
+        RejectWithoutMutation(fixture, scene,
+                              "damaged color grading LUT must fail before building");
+        Check(Bytes(grade) == invalid, "LUT validation does not rewrite the source");
+    }
+    writeGrade("LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
+    Check(ValidateProjectSceneReferences(fixture.project, scene, error) && error.empty() &&
+              Data(scene) == before,
+          "restoring a valid LUT permits a retry with unchanged scene");
+    settings.render3D.secondaryColorGradingLut = "Missing.CUBE";
+    Check(scene.SetSettings(settings), "set missing secondary LUT reference");
+    RejectWithoutMutation(fixture, scene, "missing secondary LUT is rejected with valid primary");
+}
+
 void TestMeshDependencies() {
     Fixture fixture;
     Scene scene;
@@ -427,6 +457,7 @@ int RunDependencyChecks(int, char**) {
         TestGltfDependencies();
         TestAnimatedModelDependencies();
         TestEnvironmentDependencies();
+        TestColorGradingDependencies();
         TestTextureDependencies();
         TestTransitiveSources();
         TestAliasesAndProjectScan();

@@ -1,7 +1,16 @@
 # Build dependencies are installed by the developer, never downloaded by CMake.
 find_package(Threads REQUIRED)
 find_package(SDL3 3.2 CONFIG REQUIRED)
-find_package(Jolt CONFIG REQUIRED HINTS "${CMAKE_SOURCE_DIR}/.deps/jolt64" "$ENV{LUX_JOLT_ROOT}" "$ENV{HOME}/.local")
+set(_lux_jolt_hints "${CMAKE_SOURCE_DIR}/.deps/jolt64" "$ENV{LUX_JOLT_ROOT}")
+if(NOT "$ENV{HOME}" STREQUAL "")
+    list(APPEND _lux_jolt_hints "$ENV{HOME}/.local")
+endif()
+if(CMAKE_HOST_WIN32)
+    # vcpkg may wrap find_package in a macro that re-evaluates escapes.
+    string(REPLACE "\\" "/" _lux_jolt_hints "${_lux_jolt_hints}")
+endif()
+find_package(Jolt CONFIG REQUIRED HINTS ${_lux_jolt_hints})
+unset(_lux_jolt_hints)
 lux_configure_jolt_imports()
 get_target_property(_lux_jolt_definitions Jolt::Jolt INTERFACE_COMPILE_DEFINITIONS)
 if(NOT "${_lux_jolt_definitions}" MATCHES "JPH_DOUBLE_PRECISION")

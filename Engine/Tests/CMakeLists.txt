@@ -76,6 +76,12 @@ lux_copy_runtime(LuxRuntimeTests)
 add_test(NAME Runtime_scene_management_gpu COMMAND LuxRuntimeTests scene-management-gpu)
 set_tests_properties(Runtime_scene_management_gpu PROPERTIES LABELS "gpu;scene" TIMEOUT 90 SKIP_RETURN_CODE 77
     ENVIRONMENT "${LUX_GPU_TEST_ENVIRONMENT}" WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxRuntimeTests>")
+add_test(NAME Runtime_point_light_gpu COMMAND LuxRuntimeTests point-light-gpu)
+add_test(NAME Runtime_quality_gpu COMMAND LuxRuntimeTests quality-gpu)
+set_tests_properties(Runtime_quality_gpu PROPERTIES LABELS "gpu;scene" TIMEOUT 180
+    ENVIRONMENT "${LUX_GPU_TEST_ENVIRONMENT}" WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxRuntimeTests>")
+set_tests_properties(Runtime_point_light_gpu PROPERTIES LABELS "gpu;scene" TIMEOUT 60
+    ENVIRONMENT "${LUX_GPU_TEST_ENVIRONMENT}" WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxRuntimeTests>")
 add_test(NAME Runtime_material_streaming_gpu COMMAND LuxRuntimeTests material-streaming-gpu)
 set_tests_properties(Runtime_material_streaming_gpu PROPERTIES LABELS "gpu;scene" TIMEOUT 90 SKIP_RETURN_CODE 77
     ENVIRONMENT "${LUX_GPU_TEST_ENVIRONMENT}" WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxRuntimeTests>")
@@ -157,7 +163,7 @@ add_custom_command(OUTPUT "${_lux_test_scripts}/Scripts.dll"
         -p:NuGetAudit=false
     DEPENDS LuxScriptCore Scripting/Scripts.csproj Scripting/Scripts.cs VERBATIM)
 add_custom_target(LuxTestScripts DEPENDS "${_lux_test_scripts}/Scripts.dll")
-set(_lux_first_game "${CMAKE_SOURCE_DIR}/samples/FirstCSharpGame")
+set(_lux_first_game "${CMAKE_SOURCE_DIR}/doc/FirstCSharpGame")
 add_custom_command(OUTPUT "${_lux_test_scripts}/first-game/GameScripts.dll"
     COMMAND "${LUX_DOTNET_EXECUTABLE}" build "${_lux_first_game}/Scripts/GameScripts.csproj"
         --configuration Release --output "${_lux_test_scripts}/first-game"
@@ -188,6 +194,11 @@ foreach(suite environment_quality diagnostics basics misuse ownership resize lif
 endforeach()
 
 if(WIN32)
+    add_test(NAME Forge_temporal_pipelines COMMAND LuxForgeBackendTests temporal_pipelines)
+    set_tests_properties(Forge_temporal_pipelines PROPERTIES LABELS "gpu;forge" TIMEOUT 180
+        SKIP_REGULAR_EXPRESSION "SKIP: temporal pipelines require DXR"
+        SKIP_RETURN_CODE 77 WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxForgeBackendTests>"
+        ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
     set_tests_properties(Forge_diagnostics PROPERTIES
         FAIL_REGULAR_EXPRESSION "Failed to create log file LuxForge")
     add_executable(LuxForgeInitializationTests ForgeInitializationTest.cpp)
@@ -290,6 +301,13 @@ lux_set_target_warnings(LuxSandSurfaceTests)
 lux_copy_runtime(LuxSandSurfaceTests)
 add_test(NAME Engine_sand_surface COMMAND LuxSandSurfaceTests)
 set_tests_properties(Engine_sand_surface PROPERTIES LABELS "headless;renderer" TIMEOUT 20)
+
+add_executable(LuxGranularSandTests GranularSandTest.cpp)
+target_link_libraries(LuxGranularSandTests PRIVATE LuxEngine::Engine)
+lux_set_target_warnings(LuxGranularSandTests)
+lux_copy_runtime(LuxGranularSandTests)
+add_test(NAME Engine_granular_sand COMMAND LuxGranularSandTests)
+set_tests_properties(Engine_granular_sand PROPERTIES LABELS "headless;physics;water" TIMEOUT 30)
 
 add_executable(LuxOceanSpectrumTests OceanSpectrumTest.cpp)
 target_link_libraries(LuxOceanSpectrumTests PRIVATE LuxEngine::Engine)

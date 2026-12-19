@@ -35,6 +35,7 @@
 #include <windows.h>
 #undef PlaySound
 #undef small
+#include <psapi.h>
 #endif
 
 namespace {
@@ -1525,6 +1526,31 @@ void Audio() {
     AudioEngine::Shutdown();
     Check(AudioEngine::GetCacheUsageBytes() == 0, "cache freed on shutdown");
 
+    Check(AudioEngine::Init(), "re-init audio for pinned reload");
+    {
+        std::vector<AudioClipHandle> pinned;
+        for (int i = 0; i < 16; ++i) {
+            pinned.push_back(AudioEngine::PrepareClip(
+                files.Path(("large_" + std::to_string(i) + ".wav").c_str())));
+            Check(pinned.back() != nullptr, "pin cache entry");
+        }
+        const auto target = files.Path("large_0.wav");
+        Wav(target, 2 * singleWavBytes);
+        Check(!AudioEngine::ReloadClip(target) && AudioEngine::GetCachedFileCount() == 16 &&
+                  AudioEngine::GetCacheUsageBytes() == 16ull * singleWavBytes,
+              "reload must not discard the old clip or report success when the cache is pinned");
+        pinned.pop_back();
+        Check(AudioEngine::ReloadClip(target), "reload succeeds after releasing a pinned entry");
+        const auto replacement = AudioEngine::PrepareClip(target);
+        Check(replacement && replacement != pinned.front() &&
+                  replacement == AudioEngine::PrepareClip(target) &&
+                  AudioEngine::GetCachedFileCount() == 15 &&
+                  AudioEngine::GetCacheUsageBytes() == 16ull * singleWavBytes &&
+                  AudioEngine::PlayClip(pinned.front()) == SoundResult::Played,
+              "retry caches the replacement once and old handles remain playable");
+    }
+    AudioEngine::Shutdown();
+
     // 5. Repeated 1,000x Init/Shutdown stress loop
     const auto stressStart = std::chrono::steady_clock::now();
     for (int loop = 0; loop < 1000; ++loop) {
@@ -1583,6 +1609,26 @@ void WindowEvents() {
         Check(scrolls.size() == 2 && scrolls[0] == std::pair{.5f, -1.25f} &&
                   scrolls[1] == scrolls[0],
               "mouse wheel offsets are consistent for normal and flipped SDL events");
+        std::vector<std::pair<float, float>> motionSamples;
+        window.SetEventCallback([&](Event& event) {
+            EventDispatcher(event).Dispatch<MouseMovedEvent>([&](const MouseMovedEvent& move) {
+                motionSamples.emplace_back(move.GetX(), move.GetY());
+                return true;
+            });
+        });
+        SDL_Event motion{};
+        motion.type = SDL_EVENT_MOUSE_MOTION;
+        motion.motion.windowID = SDL_GetWindowID(handle);
+        motion.motion.x = std::numeric_limits<float>::quiet_NaN();
+        Check(SDL_PushEvent(&motion), "motion with NaN x queued");
+        motion.motion.x = -12.5f;
+        motion.motion.y = std::numeric_limits<float>::infinity();
+        Check(SDL_PushEvent(&motion), "motion with infinite y queued");
+        motion.motion.y = 4.25f;
+        Check(SDL_PushEvent(&motion), "valid motion after invalid coordinates queued");
+        window.PollEvents();
+        Check(motionSamples.size() == 1 && motionSamples.front() == std::pair{-12.5f, 4.25f},
+              "invalid mouse coordinates never reach listeners and valid motion resumes once");
         window.SetEventCallback({});
 
         SDL_Event event{};
@@ -2495,6 +2541,42 @@ void MaterialAssetReloading(Graphics& graphics) {
     };
     writeMesh(0);
     writeImage(128, 128, 128);
+    {
+        std::array<std::pair<std::string, std::string>, 64> assets;
+        for (size_t i = 0; i < assets.size(); ++i) {
+            const auto name = "resident-" + std::to_string(i);
+            auto& [mesh, texture] = assets[i];
+            mesh = files.Path((name + ".obj").c_str());
+            texture = files.Path((name + ".bmp").c_str());
+            std::filesystem::copy_file(modelPath, mesh);
+            std::filesystem::copy_file(imagePath, texture);
+        }
+        Renderer3D::Context resident(&graphics.gpu);
+        PerspectiveCamera camera(ToRadians(60), 1, .1f, 100);
+        camera.SetPosition({0, 0, 5});
+        camera.SetTarget({0, 0, 0});
+        Render3DSettings settings;
+        settings.imageBasedLighting = false;
+        settings.shadows = false;
+        const auto drawAssets = [&] {
+            graphics.Capture([&] {
+                graphics.gpu.Clear(0, 0, 0, 1);
+                resident.BeginScene(camera, settings, 1);
+                for (const auto& [mesh, texture] : assets) {
+                    Material3D material;
+                    material.baseColorTexture = texture;
+                    Check(resident.DrawMeshAsset(mesh, Mat4{}, material), "draw resident OBJ");
+                }
+                resident.EndScene();
+            });
+            Check(resident.GetLastAssetError().empty(), "all resident textures load");
+            return graphics.gpu.GetFrameStats().uploadBytes;
+        };
+        const auto cold = drawAssets();
+        const auto warm = drawAssets();
+        std::cout << "64 mesh/texture pairs: " << cold << " -> " << warm << " upload bytes\n";
+        Check(cold > 0 && warm == 0, "64 cached assets require no repeat uploads");
+    }
     Check(graphics.gpu.WaitIdle(), "reload baseline drains");
     const auto baseline = graphics.gpu.GetMemoryStats();
     Renderer3D::Context context(&graphics.gpu);
@@ -2585,6 +2667,26 @@ void MaterialAssetReloading(Graphics& graphics) {
     writeImage(0, 255, 0);
     Check(AssetManager::ReloadTexture(imagePath, error) && Pixel(draw(), .5f, .5f)[1] > 100,
           "the mesh reload fixture has a valid green material");
+    {
+        const auto original = AssetManager::LoadTexture(imagePath, &graphics.gpu);
+        Check(original != nullptr, "share the green image with the 2D cache");
+        files.Text("reload-color.BmP", "corrupt shared image");
+        Check(!AssetManager::LoadTexture(imagePath, &graphics.gpu) &&
+                  IsColor(Pixel(draw(), .5f, .5f), 0, 108, 0, 4) && original->IsValid(),
+              "failed automatic reload preserves both live textures");
+        const auto failedRevision = AssetManager::GetTextureRevision(imagePath);
+        writeImage(255, 0, 0);
+        std::filesystem::last_write_time(imagePath, oldTime + std::chrono::minutes(1));
+        const auto restored = AssetManager::LoadTexture(imagePath, &graphics.gpu);
+        Check(restored && restored != original && IsColor(Pixel(draw(), .5f, .5f), 108, 0, 0, 4) &&
+                  context.GetLastAssetError().empty(),
+              "restoring a shared 2D image also refreshes the failed 3D texture");
+        const auto recoveredRevision = AssetManager::GetTextureRevision(imagePath);
+        Check(recoveredRevision != failedRevision &&
+                  AssetManager::LoadTexture(imagePath, &graphics.gpu) == restored &&
+                  AssetManager::GetTextureRevision(imagePath) == recoveredRevision,
+              "automatic recovery publishes a single new revision");
+    }
     writeImage(255, 255, 0);
     AssetManager::Clear();
     Check(IsColor(Pixel(draw(), .5f, .5f), 108, 108, 0, 4),
@@ -3857,7 +3959,11 @@ void Stress() {
 }
 
 long ResidentKilobytes() {
-#if defined(__linux__)
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS counters{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)))
+        return static_cast<long>(counters.WorkingSetSize / 1024);
+#elif defined(__linux__)
     std::ifstream status("/proc/self/status");
     std::string line;
     while (std::getline(status, line))
@@ -3868,6 +3974,9 @@ long ResidentKilobytes() {
 }
 
 void LongRun() {
+#if defined(_WIN32) || defined(__linux__)
+    Check(ResidentKilobytes() > 0, "resident memory measurement is available");
+#endif
     double seconds = 20.0;
     if (const char* env = std::getenv("LUX_LONGRUN_SECONDS"))
         seconds = std::clamp(std::atof(env), 1.0, 3600.0);
@@ -4313,6 +4422,21 @@ void HdrEnvironment() {
     material.albedoColor = {.8f, .8f, .8f, 1};
     material.metallic = 1;
     material.roughness = .1f;
+    {
+        const auto before = graphics.gpu.GetCounters().environmentPreparations;
+        std::array<Renderer3D::Context, 8> views;
+        graphics.Capture([&] {
+            for (auto& view : views) {
+                view.Init(&graphics.gpu);
+                view.BeginScene(camera, settings, 1);
+                view.DrawCube({0, 0, 0}, {2, 2, .1f}, material);
+                view.EndScene();
+            }
+        });
+        const auto requests = graphics.gpu.GetCounters().environmentPreparations - before;
+        std::cout << "HDR preparations for eight views: " << requests << '\n';
+        Check(requests == 1, "concurrent views share one HDR preparation");
+    }
     auto frame = [&] {
         return graphics.Capture([&] {
             graphics.gpu.Clear(0, 0, 0, 0);
@@ -4613,6 +4737,46 @@ void ModernLifetimes() {
     const auto after = graphics.gpu.GetMemoryStats().allocationBytes;
     std::cout << "Modern lifetime baseline=" << baseline << " after=" << after << '\n';
     Check(after == baseline, "100 mid-frame context shutdowns return GPU allocations to baseline");
+    settings.temporalAntialiasing = true;
+    settings.showSkybox = false;
+    settings.dynamicAtmosphere = false;
+    settings.shadows = false;
+    const auto retained = [&](bool abort) {
+        Renderer3D::Context context(&graphics.gpu);
+        const auto before = graphics.gpu.GetMemoryStats();
+        graphics.Capture([&] {
+            graphics.gpu.Clear(0, 0, 0, 1);
+            context.BeginScene(camera, settings, 1);
+            for (unsigned i = 1; i <= 64; ++i) {
+                Mesh3D mesh;
+                Check(mesh.Upload(&graphics.gpu, positions, indices), "upload temporal mesh");
+                Material3D material;
+                material.motionInstance = i;
+                context.DrawMesh(mesh, Mat4{}, material);
+            }
+            Check(context.GetStats().drawCalls == 64, "submit temporal meshes");
+            if (abort)
+                context.AbortScene();
+            else
+                context.EndScene();
+        });
+        if (!abort) {
+            graphics.Capture([&] {
+                graphics.gpu.Clear(0, 0, 0, 1);
+                context.BeginScene(camera, settings, 1);
+                context.EndScene();
+            });
+        }
+        Check(graphics.gpu.WaitIdle(), "drain temporal buffers");
+        const auto released = graphics.gpu.GetMemoryStats();
+        std::cout << (abort ? "aborted" : "empty") << " scene buffers " << before.liveBuffers
+                  << " -> " << released.liveBuffers << ", bytes " << before.allocationBytes
+                  << " -> " << released.allocationBytes << '\n';
+        return released.liveBuffers == before.liveBuffers;
+    };
+    const bool aborted = retained(true);
+    const bool emptied = retained(false);
+    Check(aborted && emptied, "aborted and empty scenes release unused temporal buffers");
     graphics.ValidationClean("mid-frame PBR context destruction");
 }
 
@@ -4627,7 +4791,7 @@ void RenderingBenchmark() {
     camera.SetPosition({22, 24, 32});
     camera.SetTarget({0, 1, 0});
     const auto file = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
-                      "samples/MeshFoundation/Assets/SmoothSphere.obj";
+                      "Engine/Tests/Fixtures/SmoothSphere.obj";
     const auto bytes = file.u8string();
     const std::string mesh(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     Render3DSettings settings;

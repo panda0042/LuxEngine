@@ -1347,8 +1347,17 @@ void TestGeneratedContentFormats(const std::filesystem::path& cmake) {
     };
     const auto currentSync = readSync();
     auto previousSync = currentSync;
-    const auto newFormats = previousSync.find("gltf|glb|");
-    Check(newFormats != std::string::npos, "generated template includes glTF extensions");
+    const auto newFormats = previousSync.find("gltf|glb|cube|");
+    Check(newFormats != std::string::npos, "generated template includes glTF and LUT extensions");
+    previousSync.erase(newFormats + std::string_view("gltf|glb|").size(),
+                       std::string_view("cube|").size());
+    const auto customized = previousSync + "\nmessage(STATUS \"custom content hook\")\n";
+    std::ofstream(syncScript, std::ios::binary | std::ios::trunc) << customized;
+    Check(UpgradeTemplateContentSync(root, error) && readSync() == customized,
+          "a customized content script is preserved");
+    std::ofstream(syncScript, std::ios::binary | std::ios::trunc) << previousSync;
+    Check(UpgradeTemplateContentSync(root, error) && readSync() == currentSync,
+          "a stock glTF content script upgrades to include color grading LUTs");
     previousSync.erase(newFormats, std::string_view("gltf|glb|").size());
     std::ofstream(syncScript, std::ios::binary | std::ios::trunc) << previousSync;
     Check(UpgradeTemplateContentSync(root, error) && readSync() == currentSync,
@@ -1365,6 +1374,11 @@ void TestGeneratedContentFormats(const std::filesystem::path& cmake) {
             "../Art/" + std::string(name);
     }
     std::ofstream(root / "Art/skipped.notes") << "This is not texture data.";
+    constexpr auto lut = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+    std::ofstream(root / "Art/Evening.CuBe", std::ios::binary) << lut;
+    auto render = scene.GetSettings();
+    render.render3D.colorGradingLut = "../Art/Evening.CuBe";
+    Check(scene.SetSettings(render), "configure referenced LUT outside Assets");
     const auto notes = root / "Source/editor-session.notes";
     std::ofstream(notes) << "Local editor output";
     Check(SceneManager::Save(scene, project->GetSceneFile(), {}, error) &&
@@ -1424,6 +1438,11 @@ void TestGeneratedContentFormats(const std::filesystem::path& cmake) {
               fs::is_regular_file(content / "Assets/Models/geometry.data") &&
               !fs::exists(content / "Source/editor-session.bin"),
           "the generated project preserves GLB and Assets sidecars and skips unrelated binaries");
+    const auto packagedLut = content / "Art/Evening.CuBe";
+    std::ifstream copiedGrade(packagedLut, std::ios::binary);
+    Check(copiedGrade.is_open() &&
+              std::string(std::istreambuf_iterator<char>(copiedGrade), {}) == lut,
+          "generated content preserves an out-of-Assets color grading LUT byte-for-byte");
 #ifdef _WIN32
     const auto imageLock = CreateFileW((root / "Art/Badge.image").c_str(), GENERIC_READ, 0, nullptr,
                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);

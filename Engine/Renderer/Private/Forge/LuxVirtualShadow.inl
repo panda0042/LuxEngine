@@ -3,6 +3,7 @@
 
 struct VirtualShadowPlan {
     bool cascaded = false;
+    bool denseCascadeMasks = false;
     bool preserve = false;
     uint32_t dirty = 0xffffu;
     uint32_t reused = 0;
@@ -204,11 +205,6 @@ void ClearShadowTile(LuxForgeDevice* device, Cmd* cmd, uint32_t x, uint32_t y, u
 
 void DrawVirtualShadowPages(LuxForgeDevice* device, Cmd* cmd, const std::vector<SceneMesh>& visible,
                             uint32_t firstDraw, uint32_t entry, const VirtualShadowPlan& plan) {
-    const auto masked = std::any_of(visible.begin(), visible.end(), [](const SceneMesh& mesh) {
-        return (mesh.draw->alphaMode == 1 || mesh.draw->lodTransition != 0) &&
-               mesh.draw->shadowPageMask && !WaterDraw(*mesh.draw);
-    });
-    auto* shadowPipeline = masked ? device->pipelineShadow : device->pipelineOpaqueShadow;
     const uint32_t outerOrigin = plan.cascaded ? plan.atlasWidth / 2 : 0;
     if (plan.cascaded) {
         const float size = static_cast<float>(outerOrigin);
@@ -219,7 +215,8 @@ void DrawVirtualShadowPages(LuxForgeDevice* device, Cmd* cmd, const std::vector<
             cmdSetViewport(cmd, float(x), float(y), size, size, 0.f, 1.f);
             cmdSetScissor(cmd, x, y, outerOrigin, outerOrigin);
             DrawSceneMeshes(device, cmd, visible, firstDraw, 0, visible.size(), nullptr,
-                            entry + 4 + cascade, shadowPipeline);
+                            entry + 4 + cascade, true, false,
+                            plan.denseCascadeMasks ? 1u << cascade : LUX_VIRTUAL_SHADOW_ALL_PAGES);
         }
     }
     if (!plan.virtualResolution) {
@@ -228,8 +225,7 @@ void DrawVirtualShadowPages(LuxForgeDevice* device, Cmd* cmd, const std::vector<
                        1.f);
         cmdSetScissor(cmd, outerOrigin, outerOrigin, plan.atlasWidth - outerOrigin,
                       plan.atlasHeight - outerOrigin);
-        DrawSceneMeshes(device, cmd, visible, firstDraw, 0, visible.size(), nullptr, entry,
-                        shadowPipeline);
+        DrawSceneMeshes(device, cmd, visible, firstDraw, 0, visible.size(), nullptr, entry, true);
         return;
     }
     constexpr uint32_t Grid = LUX_VIRTUAL_SHADOW_PAGE_GRID;
@@ -256,6 +252,6 @@ void DrawVirtualShadowPages(LuxForgeDevice* device, Cmd* cmd, const std::vector<
         cmdSetViewport(cmd, originX, originY, resolution, resolution, 0.f, 1.f);
         cmdSetScissor(cmd, atlasX, atlasY, tileSize, tileSize);
         pipeline = DrawSceneMeshes(device, cmd, visible, firstDraw, 0, visible.size(), pipeline,
-                                   entry, shadowPipeline, false, 1u << page);
+                                   entry, true, false, 1u << page);
     }
 }

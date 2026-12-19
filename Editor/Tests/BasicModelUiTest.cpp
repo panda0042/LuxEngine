@@ -216,13 +216,30 @@ void CheckRedModels(const LuxUI::Image& image) {
     Check(snow.green() > bare.green() + 15, "snow brightens the matching foliage sample");
 }
 
-void TestSceneLayer(const fs::path& file) {
+void TestSceneLayer(const fs::path& file, std::string_view suite) {
+    const bool mere = suite == "astral-mere";
+    const bool grains = suite == "tidal-grains";
+    const bool ocean = suite == "tidal-ocean";
+    const bool field = suite == "tidal-field";
+    const bool single = grains || ocean || field;
+    const bool cove = suite == "tidal-cove" || single;
     Scene scene;
-    Check(scene.Deserialize(PathUtf8(file)), "load the coastal scene");
+    Check(scene.Deserialize(PathUtf8(file)), "load the sample scene");
     const auto original = scene.GetSettings();
-    Check(original.renderLayer == "lux.haeundae" &&
-              scene.GetComponentEntityIds<CameraComponent>().size() == 9,
-          "coastal scene includes all cameras");
+    Check(original.renderLayer == (grains  ? "lux.tidal-cove-grains"
+                                   : ocean ? "lux.tidal-cove-ocean"
+                                   : field ? "lux.tidal-cove-field"
+                                   : mere  ? "lux.astral-mere"
+                                   : cove  ? "lux.tidal-cove"
+                                           : "lux.haeundae") &&
+              scene.GetComponentEntityIds<CameraComponent>().size() == (single         ? 1u
+                                                                        : mere || cove ? 5u
+                                                                                       : 9u),
+          "sample scene includes all cameras");
+    if (mere)
+        Check(scene.GetComponentEntityIds<PointLightComponent>().size() == 16,
+              "all temple lights are editable");
+    const auto entities = scene.GetEntityCount();
     const auto view = ResolveGameViewCamera(scene, 960, 540);
     Check(view.perspective, "authored camera enables a 3D game view");
     EngineSceneRenderer::SetForceAllowed(true);
@@ -231,7 +248,7 @@ void TestSceneLayer(const fs::path& file) {
     auto unsupported = original;
     unsupported.renderLayer = "test.missing";
     Check(scene.SetSettings(unsupported) && !viewport.RenderGame(scene, 960, 540, frame) &&
-              !viewport.LastError().isEmpty() && scene.GetEntityCount() == 9,
+              !viewport.LastError().isEmpty() && scene.GetEntityCount() == entities,
           "unknown layer fails without losing entities");
     Check(scene.SetSettings(original), "restore the registered layer");
     for (int i = 0; i < 5; ++i) {
@@ -242,11 +259,24 @@ void TestSceneLayer(const fs::path& file) {
         Check(ok && !frame.isNull() && background.isNull(), "both views render the full layer");
         const auto& gpu = *viewport.GetGpuDevice();
         const auto stats = gpu.GetFrameStats();
-        Check(stats.drawCalls > 100 && stats.computeDispatches >= 3 &&
-                  stats.instancedObjects > 100 && gpu.GetCounters().validationErrors == 0,
-              "ocean FFT and beach instances are submitted");
+        if (field)
+            Check(stats.instancedObjects >= 500 && stats.instancedDrawCalls > 0 &&
+                      gpu.GetCounters().validationErrors == 0,
+                  "dense sand submission");
+        else if (cove)
+            Check(stats.drawCalls > 4 && stats.temporalResolvePasses &&
+                      gpu.GetCounters().validationErrors == 0,
+                  "render dynamic beach");
+        else if (mere)
+            Check(stats.drawCalls > 35 && stats.temporalResolvePasses &&
+                      gpu.GetCounters().validationErrors == 0,
+                  "temple geometry and temporal reconstruction are submitted");
+        else
+            Check(stats.drawCalls > 100 && stats.computeDispatches >= 3 &&
+                      stats.instancedObjects > 100 && gpu.GetCounters().validationErrors == 0,
+                  "ocean FFT and beach instances are submitted");
     }
-    Check(scene.GetEntityCount() == 9, "rendering does not add duplicate cameras");
+    Check(scene.GetEntityCount() == entities, "rendering does not duplicate entities");
     viewport.Shutdown();
 }
 
@@ -591,9 +621,12 @@ int main(int argc, char** argv) {
         Check(settings.isValid() && files.isValid(),
               "Temporary model test directories are invalid");
         const auto root = PathFromUtf8(files.path().toUtf8().toStdString());
-        const std::string_view suite = argc > 1 ? argv[1] : "basic";
-        if (suite == "scene-layer" && argc == 3) {
-            TestSceneLayer(PathFromUtf8(argv[2]));
+        const auto arguments = LuxUI::CoreApplication::arguments();
+        const auto suite = arguments.size() > 1 ? arguments.at(1).toUtf8().toStdString() : "basic";
+        if ((suite == "scene-layer" || suite == "astral-mere" || suite == "tidal-cove" ||
+             suite == "tidal-grains" || suite == "tidal-field" || suite == "tidal-ocean") &&
+            arguments.size() == 3) {
+            TestSceneLayer(PathFromUtf8(arguments.at(2).toUtf8().toStdString()), suite);
             return 0;
         }
         if (suite == "sand") {

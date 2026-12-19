@@ -243,8 +243,13 @@ private:
             if (path->empty())
                 continue;
             const auto file = ResolveModel(*path, owner, true);
-            if (gradingFiles_.insert(file).second)
+            if (gradingFiles_.insert(file).second) {
                 Charge(fs::file_size(file));
+                std::string error;
+                if (!LuxEngine::ValidateColorGradingLutFile(GenericPathUtf8(file), error))
+                    throw std::runtime_error("색보정 LUT를 읽을 수 없습니다: " + *path + " (" +
+                                             error + ")");
+            }
         }
         for (const auto* environment :
              {&render.environmentPath, &render.waterReflection.environmentPath}) {

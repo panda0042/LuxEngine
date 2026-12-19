@@ -1,4 +1,5 @@
 #include <LuxEditor/Animation/AnimationAssetEditor.hpp>
+#include <LuxEditor/Project/PathEncoding.hpp>
 #include <LuxEditor/Scene/EditorDocument.hpp>
 #include <LuxEditor/Viewport/ViewportCamera3D.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
@@ -7,9 +8,54 @@
 #include <filesystem>
 #include <iostream>
 
+namespace {
+void ControllerSaveAs() {
+    LuxUI::TemporaryDir files;
+    if (!files.isValid())
+        throw std::runtime_error("Cannot create animation workspace");
+    const auto root = std::filesystem::path(files.path().toStdU16String());
+    const auto source = LuxEditor::PathUtf8(root / "original/actor.luxanimator");
+    const auto target = LuxEditor::PathUtf8(root / "copy/actor.luxanimator");
+    const auto idle = root / "original/idle.luxanim";
+    std::string error;
+    LuxEngine::AnimationClip clip;
+    LuxEngine::AnimatorController controller;
+    controller.parameters = {{"Speed", LuxEngine::AnimationParameterType::Float, 0}};
+    LuxEngine::AnimatorLayer layer;
+    layer.entry = "Idle";
+    layer.states = {{"Idle", "idle.luxanim", 1},
+                    {"Walk", {}, 1, "Speed", {{0, "idle.luxanim"}, {1, "idle.luxanim"}}}};
+    controller.layers = {layer};
+    LuxEditor::AnimationAssetDocument document;
+    if (!clip.Save(LuxEditor::PathUtf8(idle), error) || !controller.Save(source, error) ||
+        !document.Open(source, error))
+        throw std::runtime_error(error);
+    document.Edit([](auto& state) { state.controller.layers.front().weight = .5; });
+    if (document.Save(LuxEditor::PathUtf8(idle / "blocked.luxanimator"), error) ||
+        !document.Dirty() || document.Path() != source || !document.CanUndo() ||
+        document.State().controller.layers.front().states.front().clip != "idle.luxanim")
+        throw std::runtime_error("Failed Save As changed controller references or history");
+    const auto playable = [&](const auto& data) {
+        LuxEngine::AnimatorPlayer player;
+        return data && player.SetController(data, error) && player.Play("Walk");
+    };
+    if (!document.Save(target, error) ||
+        !playable(LuxEngine::AnimatorController::Load(target, error)))
+        throw std::runtime_error("Save As must retain the original clip");
+    if (!document.Save(target, error) ||
+        !playable(LuxEngine::AnimatorController::Load(target, error)))
+        throw std::runtime_error("Saving again after Save As lost the relative clip");
+    if (!document.Undo() || !document.Dirty() || document.State().controller.sourcePath != target ||
+        !document.Redo() || document.Dirty() || !document.Save(target, error) ||
+        !playable(LuxEngine::AnimatorController::Load(target, error)))
+        throw std::runtime_error("Controller history lost the clip after Save As");
+}
+} // namespace
+
 int main(int argc, char** argv) {
     LuxUI::Application application(argc, argv);
     try {
+        ControllerSaveAs();
         LuxEditor::EditorDocument source;
         auto entity = source.CreateEntity("Animated");
         entity.GetComponent<LuxEngine::TransformComponent>().position = {1e12 + .125, 0, 0};
@@ -33,6 +79,21 @@ int main(int argc, char** argv) {
             (std::filesystem::temp_directory_path() / "lux-editor-clip-test.luxanim").string();
         if (!editor.SaveAsset(path))
             throw std::runtime_error("Clip did not save");
+        auto& document = editor.Document();
+        std::string error;
+        document.BeginEdit().clip.duration = 2;
+        if (document.Save(path, error) || error.empty() || document.State().clip.duration != 2)
+            throw std::runtime_error("Saving a live gesture must fail without cancelling it");
+        document.CancelEdit();
+        const auto saved = LuxEngine::AnimationClip::Load(path, error);
+        if (!saved || saved->duration != 1 || document.State().clip.duration != 1 ||
+            document.Dirty())
+            throw std::runtime_error("Cancelled gesture changed the saved clip");
+        document.BeginEdit().clip.duration = 2;
+        if (!document.CommitEdit() || !document.Dirty() || !document.Save(path, error) ||
+            document.Dirty() || !document.Undo() || !document.Dirty() ||
+            !document.Save(path, error))
+            throw std::runtime_error("Committed gesture cannot be saved and undone after retry");
         editor.Document().Edit([](auto& state) { state.clip.duration = 2; });
         if (!editor.Document().Undo() || editor.Document().State().clip.duration != 1)
             throw std::runtime_error("Asset Undo failed");

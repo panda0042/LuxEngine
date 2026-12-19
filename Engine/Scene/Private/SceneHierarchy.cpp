@@ -111,10 +111,10 @@ bool InverseAffine(const Mat4& input, Mat4& result) {
 
 using AuthoredComponents =
     std::tuple<TagComponent, TransformComponent, SpriteRendererComponent, MeshRendererComponent,
-               CameraComponent, Rigidbody2DComponent, BoxCollider2DComponent, Rigidbody3DComponent,
-               BoxCollider3DComponent, CapsuleCollider3DComponent, TriangleMeshCollider3DComponent,
-               CharacterController3DComponent, TilemapComponent, AnimationComponent,
-               AnimatorComponent, ModelAnimationComponent, ScriptComponent,
+               CameraComponent, PointLightComponent, Rigidbody2DComponent, BoxCollider2DComponent,
+               Rigidbody3DComponent, BoxCollider3DComponent, CapsuleCollider3DComponent,
+               TriangleMeshCollider3DComponent, CharacterController3DComponent, TilemapComponent,
+               AnimationComponent, AnimatorComponent, ModelAnimationComponent, ScriptComponent,
                SceneReferenceComponent>;
 
 using SceneComponents = decltype(std::tuple_cat(

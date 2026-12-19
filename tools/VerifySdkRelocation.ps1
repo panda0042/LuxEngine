@@ -59,9 +59,12 @@ try {
         throw "LuxEngineConfig.cmake missing in $sdkCmake"
     }
     Assert-LuxWindowsRuntime -Directory (Join-Path $SdkPrefix "bin")
+    if (Test-Path -LiteralPath (Join-Path $SdkPrefix 'bin/LuxEditor.exe') -PathType Leaf) {
+        & (Join-Path $PSScriptRoot 'VerifyEditorStandalone.ps1') -StagingDir (Join-Path $SdkPrefix 'bin')
+    }
 
     # 2. Test MinimalGame Consumer against Relocated SDK in Release & Debug
-    Get-ChildItem -LiteralPath (Join-Path $root 'samples/MinimalGame') | ForEach-Object {
+    Get-ChildItem -LiteralPath (Join-Path $root 'Engine/Tests/Fixtures/MinimalGame') | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $consumerTestDir -Recurse -Force
     }
 

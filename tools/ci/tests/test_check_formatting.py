@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import os
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import subprocess
@@ -72,7 +73,8 @@ class FormattingTests(unittest.TestCase):
                 self.assertEqual(run.called, should_run)
 
     def test_git_diff_handles_spaces_rename_and_deletion(self):
-        with tempfile.TemporaryDirectory() as directory:
+        isolated = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        with mock.patch.dict(os.environ, isolated, clear=True), tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             subprocess.run(["git", "init", "-q", str(root)], check=True)
 

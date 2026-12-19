@@ -1,5 +1,22 @@
 # 레이 조명과 볼류메트릭 포그
 
+## 씬의 점광원
+
+LuxEditor의 **추가 → 점광원**으로 독립 광원을 만든다. 선택한 엔티티에 직접 붙이려면 **컴포넌트 추가 → 점광원**을 사용한다. 속성 패널에서 색, 강도, 반경과 그림자를 조절할 수 있다. **조명 켜기**를 해제해도 속성은 보존된다.
+
+광원의 위치는 엔티티의 월드 원점이다. 차량의 전조등처럼 오프셋이 필요하면 별도 광원 엔티티를 차량의 자식으로 두고 로컬 위치를 설정한다. 부모의 크기는 위치에 반영되며 반경은 월드 미터 단위로 유지된다. 자세한 필드는 [씬 JSON 형식](StructuredFileFormats.md#점광원)을 참고한다.
+
+LuxEditor 뷰포트와 LuxPlayer는 같은 `Scene::ResolvePointLights`를 사용한다. 설치 SDK 소비자가 직접 3D 패스를 구성할 때도 카메라 위치를 전달해 같은 목록을 얻는다.
+
+```cpp
+const auto lights = scene.ResolvePointLights(camera.GetPosition());
+Renderer3D::BeginScene(camera, settings, scene.GetSettings().exposure, lights);
+scene.OnRender3D();
+Renderer3D::EndScene();
+```
+
+비활성 광원, 색이 완전히 검은 광원, 강도가 0인 광원은 슬롯을 사용하지 않는다. 유효한 광원이 16개 이하면 엔티티 ID 순서를 유지한다. 16개를 넘으면 `Renderer3D::SelectPointLights`가 관찰 위치, 강도, 밝기와 반경에 따라 선별한다. 직접 구성한 광원 목록을 `BeginScene`에 넘기는 기존 API는 전달 순서를 유지한다.
+
 ## 실시간 GPU 렌더링
 
 Direct3D 12의 DXR 1.1 및 Vulkan 레이 쿼리를 지원하는 장치는 `GpuDevice::GetInfo().rayTracing`을 반환한다. `Render3DSettings::rayTracing`에서 방향광 그림자, 반사, 수면 굴절과 간접 확산광을 각각 활성화할 수 있다. `waterReflections`는 물 재질에만 하드웨어 반사를 적용한다. 광선은 카메라 상대 좌표의 The Forge BLAS와 TLAS를 순회한다. 메시 BLAS는 정점이나 인덱스가 갱신될 때까지 재사용하며, 씬을 그릴 때 현재 인스턴스의 TLAS를 만든다. 캡처에서 화면 밖 가림체와 반사체도 확인할 수 있다.
@@ -34,7 +51,7 @@ D3D12에서 일반 반사와 `rayTracing.denoiser`를 함께 사용하면 환경
 
 점광원에서 `castsShadow`를 켜면 카메라에서 직접 보이는 표면과 반사·굴절·간접광 광선이 만나는 표면에 가림 검사를 적용한다. 가림 한계는 해당 표면에서 광원까지의 거리다.
 
-반사·굴절의 최대 바운스와 거리는 각각 `maxBounces`, `maxDistance`로 지정한다. 반사·굴절 셰이딩은 삼각형 내부의 히트 위치에서 정점 색과 법선을 보간한다. 굴절 매질의 경계 판단과 광선 원점 오프셋에는 기하 법선을 쓴다. DXR은 패스별 최대 32개 머티리얼 맵을 등록해 피격 UV 또는 삼면 투영 좌표에서 기본색·거칠기·발광을 샘플링한다. 레이 거리와 텍스처 밀도, 입사각을 이용해 밉을 선택한다. 테이블 밖에 있는 맵과 Vulkan의 기본색·발광 경로는 텍스처 대표색을 사용한다. `LUX_FORGE_DIAG_DISABLE_RAY_MATERIAL_TEXTURES=1`은 DXR에서도 대표색 경로를 선택한다.
+반사·굴절의 최대 바운스와 거리는 각각 `maxBounces`, `maxDistance`로 지정한다. 반사·굴절 셰이딩은 삼각형 내부의 히트 위치에서 정점 색과 법선을 보간한다. 굴절 매질의 경계 판단과 광선 원점 오프셋에는 기하 법선을 쓴다. DXR은 패스별 최대 32개 머티리얼 맵을 등록해 피격 UV 또는 삼면 투영 좌표에서 기본색·거칠기·발광을 샘플링한다. 레이 거리와 텍스처 밀도, 입사각을 이용해 밉을 선택한다. DXR 피격 재질은 출력 화면의 한 픽셀에 해당하는 세로 시야각으로 샘플 범위를 추정하고, 직접 보이는 재질과 같은 `textureLodBias`를 적용한다. DLSS 내부 해상도가 낮아져도 그 비율만큼 반사 속 텍스처가 더 흐려지지 않는다. 테이블 밖에 있는 맵과 Vulkan의 기본색·발광 경로는 텍스처 대표색을 사용한다. `LUX_FORGE_DIAG_DISABLE_RAY_MATERIAL_TEXTURES=1`은 DXR에서도 대표색 경로를 선택한다.
 
 수면 굴절의 첫 히트를 화면에 투영한 뒤, 이웃 픽셀의 깊이를 히트 삼각형의 평면과 대조한다. 깊이가 일치하는 샘플을 재사용하고 나머지 가중치는 광선으로 계산한 재질색에 적용한다. 화면 공간 경로와 하드웨어 굴절 경로는 각자의 거리로 물의 흡수를 적용한 뒤 혼합한다. 컴퓨트로 생성한 FFT 정점은 가속 구조의 교차 대상에서 제외되며, FFT 수면에서도 다른 메시를 대상으로 반사와 굴절을 계산할 수 있다. 지원하지 않는 장치에서는 기존 래스터·환경 반사·화면 공간 수면 합성을 사용한다.
 
@@ -53,7 +70,7 @@ settings.fog.rayTracedShadows = true;
 // Pass settings to Renderer3D::BeginScene or Scene::SetSettings.
 ```
 
-샘플에서 효과를 켜고 끄며 비교할 수 있다. [SampleRayTracing](../samples/RayTracing/README.md)
+샘플에서 효과를 켜고 끄며 비교할 수 있다. [Aster Ridge](Samples.md#aster-ridge)
 
 ## ReSTIR, Radiance Cascades와 가상 섀도우 맵
 

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <set>
 #if defined(_WIN32)
@@ -38,13 +39,41 @@ Vec3 Vector(const Json& v) {
     return {v.at(0).get<double>(), v.at(1).get<double>(), v.at(2).get<double>()};
 }
 
-Json Read(const std::string& path) {
-    const auto size = std::filesystem::file_size(std::filesystem::u8path(path));
+void RequireFilePath(const std::string& path) {
+    Require(!path.empty() && path.find('\0') == std::string::npos);
+}
+
+std::string Read(const std::string& path) {
+    RequireFilePath(path);
+    const auto file = std::filesystem::u8path(path);
+    const auto size = std::filesystem::file_size(file);
     Require(size <= MaxAnimationFileBytes);
-    std::ifstream stream(std::filesystem::u8path(path));
-    Json value;
-    stream >> value;
+    std::ifstream stream(file, std::ios::binary);
+    std::string data(static_cast<size_t>(size), '\0');
+    Require(stream.read(data.data(), static_cast<std::streamsize>(size)) &&
+            stream.peek() == std::char_traits<char>::eof() && !stream.bad());
+    return data;
+}
+
+Json Parse(const std::string& data) {
+    Require(data.find('\0') == std::string::npos);
+    return Json::parse(data);
+}
+
+const Json& Array(const Json& object, const char* key) {
+    const auto& value = object.at(key);
+    Require(value.is_array());
     return value;
+}
+
+int Integer(const Json& value) {
+    Require(value.is_number_integer());
+    if (value.is_number_unsigned())
+        Require(value.get<uint64>() <= std::numeric_limits<int>::max());
+    else
+        Require(value.get<int64>() >= std::numeric_limits<int>::min() &&
+                value.get<int64>() <= std::numeric_limits<int>::max());
+    return value.get<int>();
 }
 
 std::string FormatFile(const Json& value) {
@@ -74,8 +103,8 @@ void RebasePath(Json& value, const std::filesystem::path& destination,
 bool Write(const std::string& path, const std::string& data, std::string& error) {
     std::filesystem::path temporary;
     try {
+        RequireFilePath(path);
         const auto file = std::filesystem::u8path(path);
-        Require(!path.empty());
         if (!file.parent_path().empty())
             std::filesystem::create_directories(file.parent_path());
         static std::atomic<unsigned> sequence{};
@@ -109,6 +138,8 @@ bool Write(const std::string& path, const std::string& data, std::string& error)
 
 bool AnimationClip::Validate(std::string& error) const {
     try {
+        Require(modelPath.find('\0') == std::string::npos &&
+                spriteSheet.find('\0') == std::string::npos);
         Require(Finite(duration) && duration > 0 && Finite(framesPerSecond) &&
                 framesPerSecond >= 1 && framesPerSecond <= 1000);
         Require(int(wrap) >= 0 && int(wrap) <= 2 && tracks.size() <= 4096 &&
@@ -204,40 +235,44 @@ Ref<AnimationClip> AnimationClip::DeserializeFromString(const std::string& data,
 
 Ref<AnimationClip> AnimationClip::DeserializeData(const std::string& data, std::string& error) {
     try {
-        const auto j = Json::parse(data);
-        Require(j.at("format") == "LuxAnimation" && j.at("version") == 1);
+        const auto j = Parse(data);
+        Require(j.at("format") == "LuxAnimation" && Integer(j.at("version")) == 1);
         auto clip = CreateRef<AnimationClip>();
         clip->name = j.at("name");
         clip->duration = j.at("duration");
         clip->framesPerSecond = j.at("fps");
-        clip->wrap = AnimationWrap(j.at("wrap").get<int>());
+        clip->wrap = AnimationWrap(Integer(j.at("wrap")));
         clip->loop = clip->wrap != AnimationWrap::Once;
         clip->rootMotionTarget = j.value("root_motion_target", std::string{});
         clip->modelPath = j.value("model", std::string{});
-        clip->modelClip = j.value("model_clip", -1);
+        if (j.contains("model_clip"))
+            clip->modelClip = Integer(j.at("model_clip"));
         clip->spriteSheet = j.value("sprite_sheet", std::string{});
-        clip->spriteColumns = j.value("columns", 1u);
-        clip->spriteRows = j.value("rows", 1u);
-        for (const auto& t : j.at("tracks")) {
+        if (j.contains("columns"))
+            clip->spriteColumns = static_cast<uint32>(Integer(j.at("columns")));
+        if (j.contains("rows"))
+            clip->spriteRows = static_cast<uint32>(Integer(j.at("rows")));
+        for (const auto& t : Array(j, "tracks")) {
             AnimationTrack track;
             track.target = t.at("target");
-            track.property = AnimationProperty(t.at("property").get<int>());
+            track.property = AnimationProperty(Integer(t.at("property")));
             track.field = t.value("field", std::string{});
-            Require(t.at("keys").size() <= 100000);
-            for (const auto& k : t.at("keys")) {
+            const auto& keys = Array(t, "keys");
+            Require(keys.size() <= 100000);
+            for (const auto& k : keys) {
                 AnimationKey key;
                 key.time = k.at("time");
                 key.value = k.at("value").get<std::array<double, 4>>();
                 key.inTangent = k.at("in").get<std::array<double, 4>>();
                 key.outTangent = k.at("out").get<std::array<double, 4>>();
-                key.interpolation = AnimationInterpolation(k.at("interpolation").get<int>());
+                key.interpolation = AnimationInterpolation(Integer(k.at("interpolation")));
                 track.keys.push_back(key);
             }
             clip->tracks.push_back(std::move(track));
         }
-        for (const auto& e : j.at("events"))
+        for (const auto& e : Array(j, "events"))
             clip->events.push_back({e.at("time"), e.at("name"), e.at("payload")});
-        for (const auto& k : j.at("legacy_keys"))
+        for (const auto& k : Array(j, "legacy_keys"))
             clip->keyframes.push_back({k.at("time"), Vector(k.at("position")),
                                        Vector(k.at("rotation")), Vector(k.at("scale"))});
         Require(clip->Validate(error));
@@ -250,7 +285,7 @@ Ref<AnimationClip> AnimationClip::DeserializeData(const std::string& data, std::
 
 bool AnimationClip::SerializeForFile(const std::string& path, std::string& output,
                                      std::string& error) const try {
-    Require(!path.empty());
+    RequireFilePath(path);
     std::string value;
     if (!SerializeToString(value, error))
         return false;
@@ -280,7 +315,7 @@ bool AnimationClip::Matches(const AnimationClip& clip) const {
 
 Ref<AnimationClip> AnimationClip::Load(const std::string& path, std::string& error) {
     try {
-        auto result = DeserializeFromString(Read(path).dump(), error);
+        auto result = DeserializeFromString(Read(path), error);
         if (result) {
             const auto base =
                 std::filesystem::absolute(std::filesystem::u8path(path)).parent_path();
@@ -302,6 +337,7 @@ Ref<AnimationClip> AnimationClip::Load(const std::string& path, std::string& err
 
 bool AnimatorController::Validate(std::string& error) const {
     try {
+        Require(sourcePath.find('\0') == std::string::npos);
         Require(!layers.empty() && layers.size() <= 32 && parameters.size() <= 256);
         std::set<std::string> names;
         for (const auto& p : parameters)
@@ -313,12 +349,15 @@ bool AnimatorController::Validate(std::string& error) const {
                     layer.transitions.size() <= 4096);
             std::set<std::string> states;
             for (const auto& state : layer.states) {
+                Require(Finite(state.editorPosition.x) && Finite(state.editorPosition.y) &&
+                        state.clip.find('\0') == std::string::npos);
                 Require(!state.name.empty() && states.insert(state.name).second &&
                         Finite(state.speed) && (!state.clip.empty() || !state.blendTree.empty()));
                 double last = -INFINITY;
                 for (const auto& point : state.blendTree) {
                     Require(names.contains(state.blendParameter) && Finite(point.threshold) &&
-                            point.threshold > last && !point.clip.empty());
+                            point.threshold > last && !point.clip.empty() &&
+                            point.clip.find('\0') == std::string::npos);
                     last = point.threshold;
                 }
             }
@@ -341,7 +380,7 @@ bool AnimatorController::Validate(std::string& error) const {
 
 bool AnimatorController::SerializeForFile(const std::string& path, std::string& output,
                                           std::string& error) const try {
-    Require(!path.empty());
+    RequireFilePath(path);
     if (!Validate(error))
         return false;
     Json j = {{"format", "LuxAnimator"},
@@ -407,40 +446,40 @@ bool AnimatorController::Save(const std::string& path, std::string& error) const
 
 Ref<AnimatorController> AnimatorController::Load(const std::string& path, std::string& error) {
     try {
-        const auto j = Read(path);
-        Require(j.at("format") == "LuxAnimator" && j.at("version") == 1);
+        const auto j = Parse(Read(path));
+        Require(j.at("format") == "LuxAnimator" && Integer(j.at("version")) == 1);
         auto result = CreateRef<AnimatorController>();
         result->sourcePath = path;
-        for (const auto& p : j.at("parameters"))
+        for (const auto& p : Array(j, "parameters"))
             result->parameters.push_back(
-                {p.at("name"), AnimationParameterType(p.at("type").get<int>()), p.at("value")});
-        for (const auto& l : j.at("layers")) {
+                {p.at("name"), AnimationParameterType(Integer(p.at("type"))), p.at("value")});
+        for (const auto& l : Array(j, "layers")) {
             AnimatorLayer layer;
             layer.name = l.at("name");
             layer.entry = l.at("entry");
             layer.weight = l.at("weight");
             layer.additive = l.at("additive");
             layer.mask = l.at("mask").get<std::vector<std::string>>();
-            for (const auto& s : l.at("states")) {
+            for (const auto& s : Array(l, "states")) {
                 AnimatorState state;
                 state.name = s.at("name");
                 state.clip = s.at("clip");
                 state.speed = s.at("speed");
                 state.blendParameter = s.at("parameter");
                 state.editorPosition = {s.value("x", 0.0), s.value("y", 0.0)};
-                for (const auto& p : s.at("tree"))
+                for (const auto& p : Array(s, "tree"))
                     state.blendTree.push_back({p.at("threshold"), p.at("clip")});
                 layer.states.push_back(std::move(state));
             }
-            for (const auto& t : l.at("transitions")) {
+            for (const auto& t : Array(l, "transitions")) {
                 AnimatorTransition transition;
                 transition.from = t.at("from");
                 transition.to = t.at("to");
                 transition.duration = t.at("duration");
                 transition.exitTime = t.at("exit");
-                for (const auto& c : t.at("conditions"))
+                for (const auto& c : Array(t, "conditions"))
                     transition.conditions.push_back(
-                        {c.at("parameter"), AnimationComparison(c.at("comparison").get<int>()),
+                        {c.at("parameter"), AnimationComparison(Integer(c.at("comparison"))),
                          c.at("value")});
                 layer.transitions.push_back(std::move(transition));
             }

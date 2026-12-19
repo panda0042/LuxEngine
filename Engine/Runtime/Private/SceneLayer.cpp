@@ -16,6 +16,8 @@ LayerFactories& Factories() {
 }
 } // namespace
 
+void SceneLayer::SetView(const PerspectiveCamera&) {}
+
 bool SceneLayer::Register(std::string id, Factory factory) {
     if (id.empty() || !factory)
         return false;
@@ -33,9 +35,10 @@ void SceneLayerPass::Reset() {
 void SceneLayerPass::Begin(Scene& scene, GpuDevice& gpu, Renderer3D::Context& renderer,
                            const PerspectiveCamera& camera, Render3DSettings settings) {
     const auto& id = scene.GetSettings().renderLayer;
+    const auto lights = scene.ResolvePointLights(camera.GetPosition());
     if (id.empty()) {
         Reset();
-        renderer.BeginScene(camera, settings, scene.GetSettings().exposure);
+        renderer.BeginScene(camera, settings, scene.GetSettings().exposure, lights);
         return;
     }
     if (!layer_ || id_ != id || scene_ != &scene) {
@@ -55,8 +58,9 @@ void SceneLayerPass::Begin(Scene& scene, GpuDevice& gpu, Renderer3D::Context& re
         id_ = id;
         scene_ = &scene;
     }
+    layer_->SetView(camera);
     const auto coast = layer_->Prepare(settings);
-    renderer.BeginScene(camera, settings, scene.GetSettings().exposure, {}, coast);
+    renderer.BeginScene(camera, settings, scene.GetSettings().exposure, lights, coast);
     try {
         layer_->Draw(renderer, camera);
     } catch (...) {

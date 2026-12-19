@@ -289,7 +289,9 @@ TemporalOutput PS_MAIN(FullscreenOutput In)
         // Recover contrast lost to bilinear history sampling. High-pass only
         // current-frame luminance; cap it by local spread and the observed range.
         const float detail = clamp(center.x - mean.x, -.7f * deviation.x, .7f * deviation.x);
-        resolved.x = clamp(resolved.x + detail * gTemporal.history.w * support * confidence,
+        const float recovery = support * confidence * (1.0f - .8f * reactiveMask) /
+                               (1.0f + .08f * motion);
+        resolved.x = clamp(resolved.x + detail * gTemporal.history.w * recovery,
                            low.x, high.x);
     }
     Out.color.rgb = clamp(TemporalRgb(resolved), 0.0f, 65504.0f);

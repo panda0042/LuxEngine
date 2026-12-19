@@ -521,14 +521,9 @@ bool Scene::AddImpulse3D(uint32 entity, Vec3 impulse) {
         body->mass < .001f || body->mass > 1000000 || !std::isfinite(impulse.x) ||
         !std::isfinite(impulse.y) || !std::isfinite(impulse.z))
         return false;
-    const double x = body->velocity.x + static_cast<double>(impulse.x) / body->mass;
-    const double y = body->velocity.y + static_cast<double>(impulse.y) / body->mass;
-    const double z = body->velocity.z + static_cast<double>(impulse.z) / body->mass;
-    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || std::abs(x) > 100000 ||
-        std::abs(y) > 100000 || std::abs(z) > 100000)
-        return false;
-    return SetVelocity3D(entity,
-                         {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)});
+    return SetVelocity3D(entity, {body->velocity.x + impulse.x / body->mass,
+                                  body->velocity.y + impulse.y / body->mass,
+                                  body->velocity.z + impulse.z / body->mass});
 }
 
 bool Scene::IsGrounded3D(uint32 entity) const {
@@ -680,6 +675,28 @@ void Scene::OnRender() {
             }
         }
     }
+}
+
+std::vector<PointLight> Scene::ResolvePointLights(Vec3 observer) const {
+    const auto ids = GetComponentEntityIds<PointLightComponent>();
+    if (ids.empty())
+        return {};
+    WorldMatrices transforms(*this);
+    std::vector<PointLight> lights;
+    lights.reserve(ids.size());
+    for (const auto id : ids) {
+        const auto& source = GetComponent<PointLightComponent>(id);
+        if (!source.enabled || !source.IsValid() || source.intensity == 0 ||
+            source.color == Vec3{} || !HasComponent<TransformComponent>(id))
+            continue;
+        const auto position = transforms.World(id).TransformPoint({});
+        if (Finite(position))
+            lights.push_back(
+                {position, source.color, source.intensity, source.radius, source.castsShadow});
+    }
+    if (lights.size() <= Renderer3D::MaxPointLights)
+        return lights;
+    return Renderer3D::SelectPointLights(lights, observer);
 }
 
 Material3D Scene::ResolveMaterial(uint32 id) const {
@@ -1138,6 +1155,10 @@ bool IsValidUtf8(std::string_view str) {
     return true;
 }
 
+bool ValidAssetPath(std::string_view path) {
+    return path.find('\0') == std::string_view::npos && IsValidUtf8(path);
+}
+
 bool ValidSceneMetadata(Scene& scene) {
     if (!scene.ValidateHierarchy())
         return false;
@@ -1235,15 +1256,15 @@ bool Scene::ValidateForSerialization() {
                 return invalid(id, "TransformComponent");
         }
         if (const auto* sprite = TryGetComponent<SpriteRendererComponent>(id)) {
-            if (!Finite(sprite->color) || sprite->columns == 0 || sprite->columns > 4096 ||
-                sprite->rows == 0 || sprite->rows > 4096 ||
+            if (!ValidAssetPath(sprite->texturePath) || !Finite(sprite->color) ||
+                sprite->columns == 0 || sprite->columns > 4096 || sprite->rows == 0 ||
+                sprite->rows > 4096 ||
                 (!sprite->texturePath.empty() && sprite->frame >= sprite->columns * sprite->rows))
                 return invalid(id, "SpriteRendererComponent");
         }
         if (const auto* mesh = TryGetComponent<MeshRendererComponent>(id)) {
             for (const auto* path : MaterialTexturePaths(mesh->material))
-                if (path->size() > 4096 || path->find('\0') != std::string::npos ||
-                    !IsValidUtf8(*path))
+                if (path->size() > 4096 || !ValidAssetPath(*path))
                     return invalid(id, "MeshRendererComponent");
             if (!Finite(mesh->material.triplanarScale) || mesh->material.triplanarScale < 0 ||
                 mesh->material.triplanarScale > 512)
@@ -1293,21 +1314,21 @@ bool Scene::ValidateForSerialization() {
                 !Finite(mesh->material.alphaCutoff) || mesh->material.alphaCutoff < 0 ||
                 mesh->material.alphaCutoff > 1 || mesh->meshPath.size() > 4096 ||
                 mesh->modelSubmesh < -1 || mesh->modelSubmesh >= 100000 ||
-                mesh->meshPath.find('\0') != std::string::npos || !IsValidUtf8(mesh->meshPath) ||
-                mesh->material.baseColorTexture.size() > 4096 ||
-                mesh->material.baseColorTexture.find('\0') != std::string::npos ||
-                !IsValidUtf8(mesh->material.baseColorTexture))
+                !ValidAssetPath(mesh->meshPath) || mesh->material.baseColorTexture.size() > 4096 ||
+                !ValidAssetPath(mesh->material.baseColorTexture))
                 return invalid(id, "MeshRendererComponent");
         }
         if (const auto* animation = TryGetComponent<ModelAnimationComponent>(id)) {
             if (animation->modelPath.empty() || animation->modelPath.size() > 4096 ||
-                animation->modelPath.find('\0') != std::string::npos ||
-                !IsValidUtf8(animation->modelPath) || animation->nodeIndex >= 100000 ||
+                !ValidAssetPath(animation->modelPath) || animation->nodeIndex >= 100000 ||
                 animation->clip < -1 || animation->clip >= 4096 ||
                 !std::isfinite(animation->time) || animation->time < 0 || animation->time > 1e12 ||
                 !std::isfinite(animation->speed) || std::abs(animation->speed) > 1000)
                 return invalid(id, "ModelAnimationComponent");
         }
+        if (const auto* light = TryGetComponent<PointLightComponent>(id))
+            if (!light->IsValid() || !HasComponent<TransformComponent>(id))
+                return invalid(id, "PointLightComponent");
         if (const auto* camera = TryGetComponent<CameraComponent>(id)) {
             if (!Finite(camera->fov) || camera->fov <= 0.0f || camera->fov >= 180.0f ||
                 !Finite(camera->orthoSize) || camera->orthoSize <= 0.0f ||
@@ -1382,7 +1403,7 @@ bool Scene::ValidateForSerialization() {
                 return invalid(id, "ScriptComponent");
         }
         if (const auto* animation = TryGetComponent<AnimationComponent>(id)) {
-            if (!std::isfinite(animation->speed) ||
+            if (!ValidAssetPath(animation->assetPath) || !std::isfinite(animation->speed) ||
                 animation->clip.name.size() > MaxClipNameLength ||
                 !IsValidUtf8(animation->clip.name) || !std::isfinite(animation->clip.duration) ||
                 animation->clip.duration <= 0 || animation->clip.keyframes.size() > 4096)
@@ -1396,7 +1417,7 @@ bool Scene::ValidateForSerialization() {
             }
         }
         if (const auto* animator = TryGetComponent<AnimatorComponent>(id)) {
-            if (animator->parameters.size() > 256)
+            if (!ValidAssetPath(animator->controllerPath) || animator->parameters.size() > 256)
                 return invalid(id, "AnimatorComponent");
             for (const auto& parameter : animator->parameters)
                 if (parameter.type < AnimationParameterType::Float ||

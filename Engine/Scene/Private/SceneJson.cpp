@@ -341,6 +341,7 @@ private:
 };
 
 Json ParseSceneJson(const std::string& data) {
+    RequireValidScene(data.find('\0') == std::string::npos);
     SceneJsonValidator validator;
     RequireValidScene(Json::sax_parse(data, &validator));
     return Json::parse(data);
@@ -482,6 +483,12 @@ Json ComponentData(const Scene& scene, uint32 id,
                                          {"loop", component->loop},
                                          {"apply_node_transform", component->applyNodeTransform}};
     }
+    if (const auto* light = scene.TryGetComponent<PointLightComponent>(id))
+        components["point_light"] = {{"color", ToJson(light->color)},
+                                     {"intensity", light->intensity},
+                                     {"radius", light->radius},
+                                     {"casts_shadow", light->castsShadow},
+                                     {"enabled", light->enabled}};
     if (const auto* component = scene.TryGetComponent<CameraComponent>(id)) {
         Json value = Json::object();
         value["primary"] = ToJson(component->isPrimary);
@@ -1432,6 +1439,17 @@ bool Scene::DeserializeJson(const std::string& data) {
                     ReadJsonValue(value.at("loop"), component.loop);
                     ReadJsonValue(value.at("apply_node_transform"), component.applyNodeTransform);
                     entity.AddComponent<ModelAnimationComponent>(std::move(component));
+                } else if (name == "point_light") {
+                    PointLightComponent light;
+                    RequireValidScene(value.is_object());
+                    ReadJsonValue(value.at("color"), light.color);
+                    ReadJsonValue(value.at("intensity"), light.intensity);
+                    ReadJsonValue(value.at("radius"), light.radius);
+                    if (value.contains("casts_shadow"))
+                        ReadJsonValue(value.at("casts_shadow"), light.castsShadow);
+                    if (value.contains("enabled"))
+                        ReadJsonValue(value.at("enabled"), light.enabled);
+                    entity.AddComponent<PointLightComponent>(light);
                 } else if (name == "camera") {
                     CameraComponent component;
                     component.farClip = 1000.0;

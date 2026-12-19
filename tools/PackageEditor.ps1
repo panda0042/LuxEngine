@@ -50,6 +50,8 @@ try {
 
     # Copy the Forge renderer, native shaders, GPU configuration and C# host.
     Copy-LuxWindowsRuntime -Source $binSource -Destination $editorStaging
+    Copy-LuxSampleContent -Manifest (Join-Path $buildDirResolved "LuxSampleContent.txt") `
+        -Source $binSource -Destination $editorStaging
 
     # Search locations for Qt runtime and tools (vcpkg, standalone Qt, CI environment)
     $qtRoots = @()

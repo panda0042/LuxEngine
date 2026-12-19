@@ -1,12 +1,18 @@
-lux_add_sample(SampleLakesideOcean Main.cpp Swimmer.cpp TropicalShore.cpp)
-add_custom_target(LakesideOceanAudio
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:SampleLakesideOcean>/assets/LakesideOcean"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/../HaerangBootCamp/Assets/sfx/surf.wav"
-        "$<TARGET_FILE_DIR:SampleLakesideOcean>/assets/LakesideOcean/surf.wav"
-    VERBATIM)
-add_dependencies(SampleLakesideOcean LakesideOceanAudio)
+lux_add_sample(SampleLakesideOcean Main.cpp Northlight.cpp)
 if(LUX_BUILD_TESTS)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME SampleLakesideOcean_northlight
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/CheckNorthlight.py"
+                    "$<TARGET_FILE:SampleLakesideOcean>")
+        set_tests_properties(SampleLakesideOcean_northlight PROPERTIES TIMEOUT 300 LABELS "gpu;sample;water"
+            ENVIRONMENT "SDL_AUDIO_DRIVER=dummy;LUX_VULKAN_VALIDATION=sync")
+        add_test(NAME SampleLakesideOcean_output
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/CheckOutput.py"
+                    "$<TARGET_FILE:SampleLakesideOcean>")
+        set_tests_properties(SampleLakesideOcean_output PROPERTIES TIMEOUT 380 LABELS "gpu;sample"
+            ENVIRONMENT "SDL_AUDIO_DRIVER=dummy;LUX_VULKAN_VALIDATION=sync")
+    endif()
     add_test(NAME SampleLakesideOcean_beach_smoke COMMAND SampleLakesideOcean --beach --smoke-test)
     set_tests_properties(SampleLakesideOcean_beach_smoke PROPERTIES TIMEOUT 45 LABELS "gpu;sample"
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:SampleLakesideOcean>"

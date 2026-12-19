@@ -3,7 +3,9 @@
 #include <LuxEditor/Viewport/ModelingViewport.hpp>
 #include <LuxEditor/Viewport/SceneViewport3D.hpp>
 #include <LuxUI/Widgets.hpp>
+#include <SDL3/SDL.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -298,8 +300,15 @@ int GpuPreview() {
     auto entity = scene.CreateEntity("GPU editable mesh");
     entity.AddComponent<MeshRendererComponent>().material.albedoColor = {.8f, .5f, .2f, 1};
     LuxUI::Image baseline, preview, restored;
-    Check(renderer.Render3D(scene, 640, 480, {}, 0, 0, 8, baseline),
-          "GPU modeling baseline render failed");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    do {
+        Check(renderer.Render3D(scene, 640, 480, {}, 0, 0, 8, baseline),
+              "GPU modeling baseline render failed");
+        if (!scene.GetSettings().render3D.imageBasedLighting || renderer.IsEnvironmentReady())
+            break;
+        Check(std::chrono::steady_clock::now() < deadline, "GPU modeling lighting timed out");
+        SDL_Delay(5);
+    } while (true);
     auto mesh = Plane();
     for (auto& vertex : mesh.vertices)
         vertex.position.x += 2;

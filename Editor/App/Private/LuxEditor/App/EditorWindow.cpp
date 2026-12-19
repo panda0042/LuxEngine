@@ -295,6 +295,8 @@ void EditorWindow::BuildMenus() {
         LuxUI::KeySequence(LuxUI::Flags::CTRL | LuxUI::Flags::Key_E), [this] { AddEntity(); });
     add(edit, LUX_UI_TEXT("3D 메시 엔티티 추가"), LUX_UI_TEXT("addMeshEntity"), {},
         [this] { AddMeshEntity(); });
+    add(edit, LUX_UI_TEXT("점광원 추가"), LUX_UI_TEXT("addPointLight"), {},
+        [this] { AddPointLightEntity(); });
     AddBasicModelMenu(edit);
     add(edit, LUX_UI_TEXT("타일맵 추가"), LUX_UI_TEXT("addTilemap"), {}, [this] { AddTilemap(); });
     add(edit, LUX_UI_TEXT("선택 삭제"), LUX_UI_TEXT("deleteEntity"), LuxUI::KeySequence::Delete,
@@ -1067,6 +1069,7 @@ void EditorWindow::RefreshInspector() {
         keyframeList_->setEnabled(animated);
     }
     RefreshCameraDetails();
+    RefreshPointLightDetails();
     refreshingInspector_ = false;
     FilterDetails(detailsSearch_->text());
     RefreshAnimationWorkspace();
@@ -1594,6 +1597,7 @@ void EditorWindow::CopyEntity() {
         !document_.GetScene().GetChildren(selected.GetId()).empty() ||
         selected.HasComponent<LuxEngine::SceneReferenceComponent>() ||
         selected.HasComponent<LuxEngine::ScriptComponent>() ||
+        selected.HasComponent<LuxEngine::PointLightComponent>() ||
         selected.HasComponent<LuxEngine::AnimatorComponent>() ||
         selected.HasComponent<LuxEngine::ModelAnimationComponent>()) {
         LuxUI::Application::clipboard()->setMimeData(mime);

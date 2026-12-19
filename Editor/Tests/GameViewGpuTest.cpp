@@ -144,6 +144,74 @@ void Primary2D(EngineSceneRenderer& renderer) {
           "GPU Game View retained a stale 2D camera after its parent moved");
 }
 
+void PointLightView(EngineSceneRenderer& renderer) {
+    Scene scene;
+    auto settings = scene.GetSettings();
+    settings.render3D.sun.intensity = 0;
+    settings.render3D.environmentIntensity = 0;
+    settings.render3D.imageBasedLighting = false;
+    settings.render3D.shadows = false;
+    Check(scene.SetSettings(settings), "point light settings");
+    auto camera = scene.CreateEntity("Camera");
+    camera.GetComponent<TransformComponent>().position.z = 4;
+    camera.AddComponent<CameraComponent>().isPerspective = true;
+    scene.CreateEntity("Receiver").AddComponent<MeshRendererComponent>();
+    auto lamp = scene.CreateEntity("Red light");
+    lamp.GetComponent<TransformComponent>().position.z = 2;
+    auto& source = lamp.AddComponent<PointLightComponent>();
+    source.color = {1, 0, 0};
+    source.intensity = 6;
+    Check(Red(Render(renderer, scene), 320, 160), "game view renders an authored point light");
+    LuxUI::Image image;
+    const auto view = ResolveGameViewCamera(scene, 640, 320).camera3D;
+    Check(renderer.Render3D(scene, 640, 320, {}, .65, -.48, 22, image, nullptr, &view) &&
+              Red(image, 320, 160),
+          "scene view renders the same light");
+    source.enabled = false;
+    Check(!Red(Render(renderer, scene), 320, 160), "disabled light clears the previous frame");
+    source.enabled = true;
+    source.color = {0, 0, 1};
+    Check(Blue(Render(renderer, scene), 320, 160), "light color edits apply on the next frame");
+}
+
+void CameraCut(EngineSceneRenderer& renderer) {
+    Scene scene;
+    auto settings = scene.GetSettings();
+    auto& render = settings.render3D;
+    render.imageBasedLighting = render.shadows = render.toneMapping = false;
+    render.sun.intensity = 0;
+    render.motionBlurShutter = 1;
+    Check(scene.SetSettings(settings), "Game View camera cut settings");
+    auto a = scene.CreateEntity("A");
+    auto b = scene.CreateEntity("B");
+    a.AddComponent<CameraComponent>().isPerspective = true;
+    b.AddComponent<CameraComponent>().isPerspective = true;
+    a.GetComponent<TransformComponent>().position = {-.35, 0, 3};
+    b.GetComponent<TransformComponent>().position = {0, 0, 3};
+    b.GetComponent<CameraComponent>().isPrimary = false;
+    auto face = scene.CreateEntity("Red");
+    face.GetComponent<TransformComponent>().scale = {.5, .5, .5};
+    auto& red = face.AddComponent<MeshRendererComponent>().material;
+    red.albedoColor = {1, 0, 0, 1};
+    red.emissive = {1, 0, 0};
+    auto back = scene.CreateEntity("Blue");
+    back.GetComponent<TransformComponent>().position.z = -1;
+    back.GetComponent<TransformComponent>().scale = {10, 10, .1};
+    auto& blue = back.AddComponent<MeshRendererComponent>().material;
+    blue.albedoColor = {0, 0, 1, 1};
+    blue.emissive = {0, 0, 1};
+    Render(renderer, scene);
+    a.GetComponent<CameraComponent>().isPrimary = false;
+    b.GetComponent<CameraComponent>().isPrimary = true;
+    const auto cut = Render(renderer, scene);
+    const auto steady = Render(renderer, scene);
+    Check(Red(steady, 320, 160), "camera cut red foreground");
+    Check(Blue(steady, 220, 160), "camera cut blue background");
+    for (int x = 0; x < steady.width(); ++x)
+        Check(std::abs(cut.pixelColor(x, 160).red() - steady.pixelColor(x, 160).red()) <= 15,
+              "Game View camera cut must not blur the previous camera into the new one");
+}
+
 void Primary3D(EngineSceneRenderer& renderer) {
     Scene scene;
     auto settings = scene.GetSettings();
@@ -484,6 +552,8 @@ int main(int argc, char** argv) {
                       "Viewport readback and GPU timings must refer to the same frame");
         Primary2D(renderer);
         Primary3D(renderer);
+        CameraCut(renderer);
+        PointLightView(renderer);
         MigratedScenePbr(renderer);
         DepthFallback(renderer);
         DistinctScenePoses(renderer);

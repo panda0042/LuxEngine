@@ -1,6 +1,13 @@
 #include <LuxEngine/ECS/ECS.hpp>
+#include <cmath>
 
 namespace LuxEngine {
+bool PointLightComponent::IsValid() const {
+    const auto channel = [](double value) { return value >= 0 && value <= 65504; };
+    return channel(color.x) && channel(color.y) && channel(color.z) && intensity >= 0 &&
+           intensity <= 10000 && std::isfinite(radius) && radius > 0;
+}
+
 Mat4 TransformComponent::GetTransform() const {
     return Mat4::Translate(position) * Mat4::RotateZ(rotation.z) * Mat4::RotateY(rotation.y) *
            Mat4::RotateX(rotation.x) * Mat4::Scale(scale);

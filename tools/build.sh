@@ -19,4 +19,4 @@ cmake --build "$BUILD_DIR"
 
 echo ""
 echo "[SUCCESS] LuxEngine built successfully!"
-echo "Run samples: $BUILD_DIR/bin/SampleBasic2D, SamplePhysics2D, SampleInputBindings, SampleForestSurvivor"
+echo "Run samples: $BUILD_DIR/bin/SampleAsterRidge, SampleHaeundae, SampleLakesideOcean, SampleCargoYard, SampleFrontierCounty"

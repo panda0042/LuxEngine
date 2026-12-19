@@ -1,3 +1,4 @@
+#define LUX_SHADOW_PASS
 #include "LuxSceneResources.h"
 
 STRUCT(ShadowOutput)

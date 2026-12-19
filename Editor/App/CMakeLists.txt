@@ -17,6 +17,7 @@ target_sources(LuxEditorUi PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/Private/LuxEditor/App/EditorWindowWorkspace.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Private/LuxEditor/App/EditorWindowTheme.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Private/LuxEditor/App/EditorWindowCamera.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Private/LuxEditor/App/EditorWindowLighting.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Private/LuxEditor/App/EditorWindowScripts.cpp"
 )
 if(LUX_BUILD_TESTS)

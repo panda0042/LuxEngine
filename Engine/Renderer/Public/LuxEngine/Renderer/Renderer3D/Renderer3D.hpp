@@ -38,14 +38,7 @@ struct MaterialTextures3D {
     GpuTexture* detailColor = nullptr;
     GpuTexture* detailNormal = nullptr;
     GpuTexture* detailRoughness = nullptr;
-};
-
-struct PointLight {
-    Vec3 position{0.0f, 0.0f, 0.0f};
-    Vec3 color{1.0f, 1.0f, 1.0f};
-    float intensity = 1.0f;
-    float radius = 10.0f;
-    bool castsShadow = false;
+    bool granularSurface = false;
 };
 
 class LUX_API PerspectiveCamera {
@@ -60,6 +53,11 @@ public:
     void SetTarget(const Vec3& target);
 
     void SetUp(const Vec3& up);
+
+    // Keep this ID stable during motion; change it for a cut within the same render context.
+    void SetHistoryId(uint64 id);
+
+    uint64 GetHistoryId() const;
 
     const Vec3& GetPosition() const;
 
@@ -80,6 +78,7 @@ private:
     Vec3 position_{0.0f, 0.0f, 5.0f};
     Vec3 target_{0.0f, 0.0f, 0.0f};
     Vec3 up_{0.0f, 1.0f, 0.0f};
+    uint64 historyId_ = 0;
 };
 
 struct MeshLodSelection {
@@ -132,6 +131,14 @@ private:
     bool Upload(GpuDevice* device, std::span<const Vertex3D> vertices,
                 std::span<const uint32> indices, BufferType vertexType,
                 std::span<const float> heightOffsets = {}, float start = 0, float end = 0);
+
+    struct StreamCache {
+        std::vector<RenderVertex> vertices;
+        std::array<Ref<GpuBuffer>, 2> history;
+        uint32 write = 0;
+    };
+
+    std::unique_ptr<StreamCache> stream_;
     Ref<GpuBuffer> vertices_;
     Ref<GpuBuffer> indices_;
     uint32 indexCount_ = 0;
@@ -143,15 +150,27 @@ private:
     Vec3 minimum_, maximum_;
 };
 
+struct CoastalOptics {
+    Vec3 extinction{.58, .19, .126};
+    Vec3 scatterColor{.002, .109, .154};
+    double cameraWaveHeight = 0;
+    Vec2 cameraSlope{};
+    bool foamProfileUV = false;
+};
+
 struct CoastalWaterFrame {
     float timeSeconds = 0;
     float breakerHeight = 0;
     float shoreRunup = 0;
     std::optional<CoastalArc> arc;
+    std::optional<double> shorelineLevel;
+    CoastalOptics optics{};
 };
 
 class LUX_API Renderer3D {
 public:
+    static constexpr size_t MaxPointLights = 16;
+
     static std::vector<PointLight> SelectPointLights(std::span<const PointLight> candidates,
                                                      Vec3 observer);
 

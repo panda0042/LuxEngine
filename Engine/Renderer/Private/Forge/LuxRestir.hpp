@@ -1,5 +1,7 @@
 #pragma once
 
+#include "LuxTemporalBasis.hpp"
+
 #if defined(VULKAN) && defined(ENABLE_RAYTRACING)
 struct LuxForgeRestir {
     Shader* shaders[4] = {};
@@ -12,7 +14,7 @@ struct LuxForgeRestir {
     uint32_t index = 0, width = 0, height = 0, effects = 0, environment = 0;
     uint64_t frame = 0, view = 0;
     std::array<float, 16> matrix{};
-    std::array<float, 3> forward{};
+    LuxTemporalBasis basis;
     std::array<float, 12> illumination{};
     std::array<double, 3> origin{};
     size_t capacity = 0;

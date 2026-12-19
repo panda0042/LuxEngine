@@ -147,6 +147,7 @@ struct GpuDeviceCounters {
     // devices sharing an instance observe the same messages, but never inherit older history.
     uint32 validationErrors = 0;
     uint32 validationWarnings = 0;
+    uint64 environmentPreparations = 0;
 };
 
 struct GpuMemoryStats {

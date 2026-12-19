@@ -211,13 +211,12 @@ Buffer* DispatchRestir(LuxForgeDevice* device, const LuxForgeScene& scene, uint3
         effects | (denoise ? 512u : 0u) | (scene.temporalRestir ? 1024u : 0u);
     const uint32_t next = restir.index ^ 1u;
     std::array<float, 24> parameters{};
-    double distanceSquared = 0, alignment = 0;
+    double distanceSquared = 0;
     for (unsigned i = 0; i < 3; ++i) {
         // Stored primary/secondary hit points use the camera origin of their frame.
         const double displacement = scene.temporalOrigin[i] - restir.origin[i];
         parameters[16 + i] = static_cast<float>(displacement);
         distanceSquared += displacement * displacement;
-        alignment += scene.forward[i] * restir.forward[i];
     }
     if (denoise && !InitRayWavelet(device, restir))
         return nullptr;
@@ -242,7 +241,7 @@ Buffer* DispatchRestir(LuxForgeDevice* device, const LuxForgeScene& scene, uint3
         !relit && restir.fullHistory && restir.frame && restir.frame + 1 == frame && pass == 0 &&
         restir.view == scene.temporalView && restir.environment == scene.environmentMap &&
         device->width == restir.width && device->height == restir.height &&
-        restir.effects == signature && distanceSquared < 576 && alignment > .75;
+        restir.effects == signature && distanceSquared < 576 && restir.basis.Compatible(scene, .75);
     std::copy(restir.matrix.begin(), restir.matrix.end(), parameters.begin());
     parameters[19] = history ? 1.f : 0.f;
     parameters[20] = (scene.temporalRestir || denoise) ? float(frame % 65536) : 0.f;
@@ -382,7 +381,7 @@ Buffer* DispatchRestir(LuxForgeDevice* device, const LuxForgeScene& scene, uint3
     restir.environment = scene.environmentMap;
     std::copy_n(scene.viewProjection, 16, restir.matrix.begin());
     std::copy_n(scene.temporalOrigin, 3, restir.origin.begin());
-    std::copy_n(scene.forward, 3, restir.forward.begin());
+    restir.basis.Save(scene);
     return restir.output;
 }
 #else

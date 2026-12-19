@@ -93,6 +93,7 @@ public:
     };
 
     Material3D ResolveMaterial(uint32 id) const;
+    std::vector<PointLight> ResolvePointLights(Vec3 observer) const;
     void SubmitMesh(MeshPass& pass, uint32 id, const Mat4& world, const Material3D& material) const;
     bool SetParent(uint32 child, uint32 parent = 0, bool keepWorld = true);
     uint32 GetParent(uint32 child) const;

@@ -88,6 +88,10 @@ STRUCT(LuxSceneData) {
     DATA(float4, coastalArc, None);
     DATA(float4, previousCoastalArc, None);
     DATA(float4, coastalLocal, None);
+    DATA(float4, materialRasterScale, None); // xy: internal pixels per output pixel
+    DATA(float4, coastalView, None);
+    DATA(float4, coastalExtinction, None);
+    DATA(float4, coastalScatter, None);
 };
 
 #endif

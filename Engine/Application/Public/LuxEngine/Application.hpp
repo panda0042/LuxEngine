@@ -16,6 +16,7 @@ struct ApplicationSpecification {
     uint32 width = 1280;
     uint32 height = 720;
     bool resizable = true;
+    bool hidden = false;
 };
 
 class LUX_API Application {

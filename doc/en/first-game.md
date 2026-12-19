@@ -12,11 +12,11 @@ You need the .NET 10 SDK and LuxPlayer and ScriptCore built from the same revisi
 ```sh
 cmake -S . -B out -DCMAKE_BUILD_TYPE=Debug
 cmake --build out --target LuxPlayer
-dotnet build samples/FirstCSharpGame/Scripts/GameScripts.csproj \
+dotnet build doc/FirstCSharpGame/Scripts/GameScripts.csproj \
   --output out/first-game --artifacts-path out/first-game-artifacts \
   -p:RestoreConfigFile="$PWD/Engine/Scripting/Managed/NuGet.Config" \
   -p:LuxEngineScriptCore="$PWD/out/bin/managed/LuxEngine.ScriptCore.dll"
-out/bin/LuxPlayer samples/FirstCSharpGame/Scene.lux \
+out/bin/LuxPlayer doc/FirstCSharpGame/Scene.lux \
   --size 960 640 --scripts out/first-game/GameScripts.dll
 ```
 
@@ -33,6 +33,6 @@ For a Visual Studio build on Windows, select `--config Debug` and use the execut
 
 `OnCreate` records the starting transforms. `OnUpdate` uses key direction and elapsed seconds to move the runner. Entering the beacon's radius advances the route. The bar width shows the remaining time and [SpriteRenderer.Color](xref:LuxEngine.SpriteRenderer.Color) shows the result.
 
-[!code-csharp[](../../samples/FirstCSharpGame/Scripts/BeaconRun.cs)]
+[!code-csharp[](../FirstCSharpGame/Scripts/BeaconRun.cs)]
 
 Try changing the time limit or the beacon positions. Stop play and rebuild the scripts after editing. See the [C# scripting guide](scripting.md) for more on fields and debugging.

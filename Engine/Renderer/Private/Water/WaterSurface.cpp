@@ -18,6 +18,113 @@ Vec2 Phase(double radians) {
 }
 } // namespace
 
+bool BeachSwell::Configure(BeachSwellSettings settings) {
+    if (!(settings.period >= 1 && settings.period <= 32 && settings.waveHeight > 0 &&
+          settings.waveHeight <= 12 && settings.beachSlope >= .005 && settings.beachSlope <= .7))
+        return false;
+    settings_ = settings;
+    frequency_ = Tau / settings.period;
+    deepSpeed_ = 9.81 / frequency_;
+    breakDepth_ = settings.waveHeight / .78;
+    return true;
+}
+
+namespace {
+double Ramp(double a, double b, double value) {
+    const double t = std::clamp((value - a) / (b - a), 0., 1.);
+    return t * t * (3 - 2 * t);
+}
+
+struct AlongWave {
+    double bend, phase, reef, packet, strength, curl, ripple;
+};
+
+AlongWave Along(double x, double t) {
+    return {.24 * std::sin(.83 * x + .37 * t) + .081 * std::sin(2.36 * x - .82 * t) +
+                .042 * std::sin(5.74 * x + 1.84 * t),
+            .14 * std::sin(.51 * x - .59 * t) + .086 * x,
+            1 + .19 * std::sin(.98 * x + .33 * t) + .073 * std::cos(3.56 * x),
+            .87 + .13 * std::cos(.63 * t - .34 * x),
+            .59 + .41 * Ramp(-.8, .7, std::sin(x * 2.63 + t)),
+            11.6 * x + 3.1 * t,
+            27.5 * x + 6.3 * t};
+}
+
+struct OffshoreWave {
+    double depthRatio, speed, phase, runup, decay, amplitude, bendScale;
+};
+
+OffshoreWave Across(double offshore, double t, const BeachSwellSettings& settings, double deepSpeed,
+                    double breakDepth, double frequency) {
+    const double distance = std::max(0., offshore);
+    const double depth = distance * settings.beachSlope + .16;
+    const double speed = std::min(deepSpeed, std::sqrt(9.81 * depth));
+    const double transition = (deepSpeed * deepSpeed / 9.81 - .16) / settings.beachSlope;
+    const double travel = 2 * (speed - std::sqrt(9.81 * .16)) / (9.81 * settings.beachSlope) +
+                          std::max(0., distance - transition) / deepSpeed;
+    const double ratio = depth / breakDepth;
+    const double runup = 1 - Ramp(.18, .56, ratio);
+    const double shoal = 1 + .20 * (1 - Ramp(.9, 2.8, ratio));
+    return {ratio,
+            speed,
+            frequency * (t + travel),
+            runup,
+            std::exp(.31 * std::min(0., offshore)),
+            .5 * settings.waveHeight * std::lerp(shoal, .42, runup),
+            frequency / speed};
+}
+
+BeachWave EvaluateSwell(const AlongWave& a, const OffshoreWave& b) {
+    const double phase = b.phase + b.bendScale * a.bend + a.phase;
+    const double breaking = 1 - Ramp(.74, 1.42, b.depthRatio / a.reef);
+    const double s = std::sin(phase), c = std::cos(phase);
+    const double skew = phase + (.17 + .46 * breaking) * s - .54 * breaking * (1 - c);
+    const double peak = std::cos(skew);
+    const double crest = peak + (.12 + .20 * breaking) * (2 * peak * peak - 1);
+    const double swash = (.81 * (c * std::cos(.75) + s * std::sin(.75)) + .31) * b.decay;
+    const double body = std::lerp(crest, swash, b.runup);
+    const double strength = breaking * a.strength;
+    const double wake = c * std::cos(.48) + s * std::sin(.48);
+    const double foam = strength * Ramp(.15, .95, wake) * (1 - .61 * b.runup);
+    const double spray = strength * Ramp(.67, .99, peak) * (1 - b.runup) * (1 - Ramp(.12, .55, s));
+    const double lip =
+        spray > 0 ? .042 * std::sin(a.curl + phase * 7) + .024 * std::sin(a.ripple - phase * 14)
+                  : 0.;
+    return {b.amplitude * a.packet * (body + lip * spray), b.speed, foam, spray};
+}
+} // namespace
+
+std::optional<BeachWave> BeachSwell::Sample(double x, double offshore, double seconds) const {
+    if (!frequency_ || !Bounded(x, LocalLimit) || !Bounded(offshore, LocalLimit) ||
+        !Bounded(seconds, LocalLimit))
+        return std::nullopt;
+    return EvaluateSwell(Along(x, seconds),
+                         Across(offshore, seconds, settings_, deepSpeed_, breakDepth_, frequency_));
+}
+
+bool BeachSwell::SampleGrid(std::span<const double> along, std::span<const double> offshore,
+                            double seconds, std::span<BeachWave> output) const {
+    const auto valid = [](double x) { return Bounded(x, LocalLimit); };
+    if (!frequency_ || along.empty() || offshore.empty() || !valid(seconds) ||
+        output.size() / along.size() != offshore.size() || output.size() % along.size() ||
+        !std::all_of(along.begin(), along.end(), valid) ||
+        !std::all_of(offshore.begin(), offshore.end(), valid))
+        return false;
+    std::array<AlongWave, 256> columns;
+    for (size_t first = 0; first < along.size(); first += columns.size()) {
+        const size_t count = std::min(columns.size(), along.size() - first);
+        for (size_t x = 0; x < count; ++x)
+            columns[x] = Along(along[first + x], seconds);
+        for (size_t z = 0; z < offshore.size(); ++z) {
+            const auto row =
+                Across(offshore[z], seconds, settings_, deepSpeed_, breakDepth_, frequency_);
+            for (size_t x = 0; x < count; ++x)
+                output[z * along.size() + first + x] = EvaluateSwell(columns[x], row);
+        }
+    }
+    return true;
+}
+
 bool WaterSurface::Configure(const WaterSurfaceDesc& desc, std::span<const WaterWave> waves,
                              std::span<const double> rowCenters) {
     if (!Bounded(desc.size.x, 1e6) || !Bounded(desc.size.y, 1e6) || desc.size.x < 1e-3 ||

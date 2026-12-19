@@ -1175,6 +1175,12 @@ int RunGpuLifecycleTests(LuxUI::Application& app, const StressConfig& cfg) {
         PrintIsolationDelta(
             "2.0B: GpuDevice Init+Shutdown ONLY (No Render/Readback, Validation=OFF)",
             kIsolationIterations, beforeInitOff, afterInitOff);
+#if defined(_WIN32)
+        Check(beforeInitOff.defaultHeapBusyBytes && afterInitOff.defaultHeapBusyBytes &&
+                  afterInitOff.defaultHeapBusyBytes <=
+                      beforeInitOff.defaultHeapBusyBytes + (64ull << 20),
+              "Repeated GPU initialization without rendering retained over 64 MiB on the heap");
+#endif
 
         // Sub-test 2.0C: Full Init + 2D/3D Render + QImage Readback + Shutdown, Validation = OFF
         const auto beforeFullOff = QueryDetailedCpuMemory(true);
@@ -1443,9 +1449,17 @@ int RunGpuLifecycleTests(LuxUI::Application& app, const StressConfig& cfg) {
         CheckWithGpuDiagnostics(
             rendererA->Render(scene2D, 200, 150, LuxUI::RectF(-5.0, 5.0, 10.0, -10.0), warmupA),
             "ViewportStress::Warmup2D", 0, rendererA.get(), "2D renderer warmup failed");
-        CheckWithGpuDiagnostics(
-            rendererB->Render3D(scene3D, 200, 150, {0.0f, 0.0f, 0.0f}, 0.5, 0.2, 4.0, warmupB),
-            "ViewportStress::Warmup3D", 0, rendererB.get(), "3D renderer warmup failed");
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        do {
+            CheckWithGpuDiagnostics(
+                rendererB->Render3D(scene3D, 200, 150, {0.0f, 0.0f, 0.0f}, 0.5, 0.2, 4.0, warmupB),
+                "ViewportStress::Warmup3D", 0, rendererB.get(), "3D renderer warmup failed");
+            if (!scene3D.GetSettings().render3D.imageBasedLighting ||
+                rendererB->IsEnvironmentReady())
+                break;
+            Check(std::chrono::steady_clock::now() < deadline, "3D environment warmup timed out");
+            SDL_Delay(5);
+        } while (true);
         CheckWithGpuDiagnostics(
             rendererA->GetGpuDevice()->WaitIdle() && rendererB->GetGpuDevice()->WaitIdle(),
             "ViewportStress::WarmupWaitIdle", 0, rendererA.get(), "warmup WaitIdle failed");

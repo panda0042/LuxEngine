@@ -74,7 +74,7 @@ RestirSurface RestirTrace(float3 origin, float3 direction, float limit) {
     ray.Direction = direction;
     ray.TMin = 0.002f;
     ray.TMax = limit;
-    RayQueryClosestHit(gRayScene, RAY_TRAVERSAL_FLAG_DEFAULT, RAY_FLAG_FORCE_OPAQUE, ray, 0x1u,
+    RayQueryClosestHit(gRayScene, RAY_TRAVERSAL_FLAG_DEFAULT, LUX_TRIANGLE_RAY_FLAGS, ray, 0x1u,
                        hit);
     RayQueryBeginForEachCandidate(hit) {
         RayQueryProceed(hit);

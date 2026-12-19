@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -40,7 +41,7 @@ class RainyCreekAssetTests(unittest.TestCase):
         repository = Path(self.temporary.name) / "repository"
         tools = repository / "tools"
         tools.mkdir(parents=True)
-        assets = repository / "samples/RainyCreek/Assets"
+        assets = repository / "samples/Assets/rainy-creek"
         assets.parent.mkdir(parents=True)
         shutil.move(str(self.root), assets)
         shutil.copyfile(ASSETS.REPOSITORY / ".gitattributes", repository / ".gitattributes")
@@ -53,8 +54,9 @@ class RainyCreekAssetTests(unittest.TestCase):
             ["git", "-c", "core.autocrlf=true", "-c", "core.eol=crlf",
              "checkout-index", "--all", f"--prefix={checkout.as_posix()}/"],
         )
+        isolated = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         for command in commands:
-            subprocess.run(command, cwd=repository, capture_output=True, check=True)
+            subprocess.run(command, cwd=repository, env=isolated, capture_output=True, check=True)
         result = subprocess.run(
             [sys.executable, "-S", str(checkout / "tools" / SCRIPT.name), "--verify"],
             capture_output=True, text=True, check=False,
