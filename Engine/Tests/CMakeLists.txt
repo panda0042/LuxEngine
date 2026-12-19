@@ -1,4 +1,5 @@
-add_executable(LuxEngineTests MainTest.cpp)
+add_executable(LuxEngineTests MainTest.cpp EngineCoreTest.cpp EngineAssetTest.cpp
+    EngineWindowTest.cpp EngineDeviceTest.cpp EngineRenderTest.cpp EngineTestSupport.hpp)
 add_executable(LuxFbxImportTests FbxImportTest.cpp)
 target_link_libraries(LuxFbxImportTests PRIVATE LuxEngine::Engine)
 lux_set_target_warnings(LuxFbxImportTests)
@@ -180,7 +181,9 @@ add_test(NAME Engine_csharp COMMAND LuxScriptRuntimeTests "${_lux_test_scripts}/
 set_tests_properties(Engine_csharp PROPERTIES LABELS "headless;scripting" TIMEOUT 60
     ENVIRONMENT "DOTNET_ROOT=${LUX_DOTNET_ROOT};DOTNET_ROOT_X64=${LUX_DOTNET_ROOT}")
 
-add_executable(LuxForgeBackendTests ForgeBackendTest.cpp)
+add_executable(LuxForgeBackendTests ForgeBackendTest.cpp ForgeBasicsTest.cpp ForgeStressTest.cpp
+    ForgeSceneTest.cpp ForgeSubmissionTest.cpp ForgeEffectsTest.cpp ForgeLightingTest.cpp
+    ForgeEnvironmentQualityTest.cpp ForgeLensOpticsTest.cpp ForgeTestSupport.hpp)
 target_link_libraries(LuxForgeBackendTests PRIVATE LuxEngine::Engine)
 target_include_directories(LuxForgeBackendTests PRIVATE "${PROJECT_SOURCE_DIR}/Engine/Renderer/Private")
 target_compile_definitions(LuxForgeBackendTests PRIVATE

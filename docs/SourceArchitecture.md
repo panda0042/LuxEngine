@@ -37,6 +37,8 @@ Engine/Scene/
 
 엔진 테스트는 `Engine/Tests/`, 활성 셰이더는 `Engine/Renderer/Private/Forge/Shaders/`, 브랜드·기본 리소스는 `Engine/Resources/`가 소유한다.
 
+`LuxEngineTests`는 `MainTest.cpp`의 `main()`이 명령줄의 묶음 이름으로 하나를 실행하고, 묶음은 `EngineCoreTest.cpp`, `EngineAssetTest.cpp`, `EngineWindowTest.cpp`, `EngineDeviceTest.cpp`, `EngineRenderTest.cpp`에 주제별로 있다. `LuxForgeBackendTests`도 `ForgeBackendTest.cpp`의 `main()`이 구역을 고르고, 구역은 `Forge*Test.cpp`에 있다. 새 테스트는 주제가 맞는 파일에 추가한다. 둘 이상의 파일이 쓰는 도우미만 `EngineTestSupport.hpp` 또는 `ForgeTestSupport.hpp`에 `inline`으로 두고, 한 파일에서만 쓰는 도우미는 그 파일에 둔다. CTest 항목 이름과 실행 인자는 파일 구성과 무관하다.
+
 ## 에디터
 
 에디터는 설치된 엔진 SDK만으로도 빌드할 수 있다. 엔진 모듈은 Qt와 에디터 코드를 참조하지 않는다. 에디터는 기능별 디렉터리와 CMake 소스 목록을 소유한다. Qt 헤더와 네이티브 위젯 바인딩은 `Editor/LuxUI`가 소유하며 나머지 에디터는 `<LuxUI/...>`를 사용한다. 공통 창·애플리케이션·콘솔·프로파일러·명령 서비스는 [LuxUI.md](LuxUI.md)에 정리했다.
