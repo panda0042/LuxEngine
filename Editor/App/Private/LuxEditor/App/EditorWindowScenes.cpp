@@ -8,6 +8,7 @@
 #include <LuxEditor/Viewport/EngineSceneRenderer.hpp>
 #include <LuxEditor/Viewport/SceneViewport2D.hpp>
 #include <LuxEditor/Viewport/SceneViewport3D.hpp>
+#include <LuxEngine/Runtime/ScenePlayer.hpp>
 #include <LuxUI/Widgets.hpp>
 #include <algorithm>
 #include <chrono>
@@ -154,6 +155,30 @@ void EditorWindow::BuildSceneMenus() {
         [this] { ChooseMoveDestination(); });
     menu->addSeparator();
     add(LUX_UI_TEXT("씬 설정..."), "sceneSettings", [this] { EditSceneSettings(); });
+    auto* qualityMenu = menu->addMenu(LUX_UI_TEXT("렌더링 품질"));
+    using LuxEngine::SceneRenderQuality;
+    const auto qualityAction = [&](const LuxUI::String& label, const char* name,
+                                   SceneRenderQuality quality) {
+        auto* action = qualityMenu->addAction(label);
+        action->setObjectName(LuxUI::String::fromLatin1(name));
+        connect(action, &LuxUI::Action::triggered, this, [this, quality] {
+            if (preview_.IsActive())
+                return;
+            RecordEdit(LUX_UI_TEXT("렌더링 품질"), [this, quality] {
+                auto& scene = document_.GetScene();
+                auto settings = scene.GetSettings();
+                if (!ApplySceneRenderQuality(settings.render3D, quality) ||
+                    !scene.SetSettings(settings))
+                    throw std::runtime_error("렌더링 품질을 적용할 수 없습니다.");
+            });
+            RefreshAll();
+        });
+    };
+    qualityAction(LUX_UI_TEXT("균형 · TAA"), "sceneQualityBalanced", SceneRenderQuality::Balanced);
+    qualityAction(LUX_UI_TEXT("높음 · DLSS Quality + RT"), "sceneQualityHigh",
+                  SceneRenderQuality::High);
+    qualityAction(LUX_UI_TEXT("시네마틱 · DLAA + RT 간접광"), "sceneQualityCinematic",
+                  SceneRenderQuality::Cinematic);
     auto* transitions = add(LUX_UI_TEXT("씬 전환 효과"), "sceneTransitions", [] {});
     transitions->setCheckable(true);
     sceneTransitions_ = LuxUI::Settings().value(LUX_UI_TEXT("sceneTransitions"), true).toBool();
@@ -364,6 +389,16 @@ void EditorWindow::PollSceneLoads() {
             ++index;
             continue;
         }
+        const auto& pending = pendingSceneLoads_[index];
+        std::error_code autosaveError;
+        if (LuxUI::Application::activeModalWidget() && !pending.preload &&
+            pending.generation == sceneLoadGeneration_ && pending.project &&
+            !document_.FindTabByPath(PathUtf8(pending.path)) &&
+            std::filesystem::is_regular_file(pending.project->GetAutosaveFile(pending.path),
+                                             autosaveError)) {
+            ++index;
+            continue;
+        }
         auto request = std::move(pendingSceneLoads_[index]);
         pendingSceneLoads_.erase(pendingSceneLoads_.begin() + static_cast<std::ptrdiff_t>(index));
         LuxEngine::SceneLoadResult result;
@@ -381,14 +416,16 @@ void EditorWindow::PollSceneLoads() {
             if (result.scene)
                 warning = originalError;
         }
-        if (!result) {
+        const bool brokenOriginal = !result;
+        if (brokenOriginal && (request.preload || !request.project ||
+                               !request.project->ContainsScene(request.path))) {
             Log(LUX_UI_TEXT("씬 로드 실패: %1").arg(Q(result.error)), true);
             continue;
         }
         if (request.preload)
             continue;
         if (request.project) {
-            if (!OwnsLoadedScene(*request.project, *result.scene)) {
+            if (result && !OwnsLoadedScene(*request.project, *result.scene)) {
                 request.project.reset();
             } else if (project_ && project_->GetFile() == request.project->GetFile()) {
                 request.project = project_;
@@ -409,6 +446,44 @@ void EditorWindow::PollSceneLoads() {
                 SwitchSceneDocument(existing);
             continue;
         }
+        bool recovered = false;
+        if (request.project &&
+            (brokenOriginal || request.project->HasNewerAutosave(request.path))) {
+            if (brokenOriginal) {
+                const auto autosave = request.project->GetAutosaveFile(request.path);
+                LuxEngine::Scene validation;
+                if (autosave.empty() || !validation.Deserialize(PathUtf8(autosave))) {
+                    Log(LUX_UI_TEXT("씬 로드 실패: %1").arg(Q(result.error)), true);
+                    continue;
+                }
+            }
+            using Box = LuxUI::MessageBox;
+            const auto text =
+                brokenOriginal
+                    ? LUX_UI_TEXT("%1 원본을 읽을 수 없습니다. 자동 저장본으로 복구하시겠습니까?")
+                    : LUX_UI_TEXT("%1의 최신 자동 저장본을 복구하시겠습니까?\n"
+                                  "아니요를 선택하면 원본을 엽니다.");
+            const auto answer = Box::question(
+                this, LUX_UI_TEXT("씬 자동 저장 복구"), text.arg(Q(request.path)),
+                brokenOriginal ? Box::Yes | Box::Cancel : Box::Yes | Box::No | Box::Cancel,
+                brokenOriginal ? Box::Cancel : Box::Yes);
+            if (request.generation != sceneLoadGeneration_ ||
+                document_.FindTabByPath(PathUtf8(request.path)) ||
+                (answer != Box::Yes && (brokenOriginal || answer != Box::No)))
+                continue;
+            if (answer == Box::Yes) {
+                const auto autosave = request.project->GetAutosaveFile(request.path);
+                warning.clear();
+                result.scene = sceneManager_.Load(autosave, warning);
+                if (!result.scene)
+                    result.scene = ReadAuthoredScene(autosave, result.error);
+                if (!result.scene) {
+                    Log(LUX_UI_TEXT("자동 저장 복구 실패: %1").arg(Q(result.error)), true);
+                    continue;
+                }
+                recovered = true;
+            }
+        }
         const bool foreground = document_.GetActiveTabId() == request.origin &&
                                 !LuxUI::Application::activeModalWidget();
         if (foreground) {
@@ -418,8 +493,9 @@ void EditorWindow::PollSceneLoads() {
         }
         tabSessions_[document_.GetActiveTabId()].project = project_;
         const auto previous = document_.GetActiveTabId();
-        const auto id = document_.AdoptTab(PathUtf8(request.path), std::move(result.scene), false,
-                                           std::move(warning), std::move(request.diskRevision));
+        const auto id =
+            document_.AdoptTab(PathUtf8(request.path), std::move(result.scene), recovered,
+                               std::move(warning), std::move(request.diskRevision));
         if (!id) {
             Log(Q(document_.GetLastError()), true);
             continue;
@@ -428,7 +504,7 @@ void EditorWindow::PollSceneLoads() {
         tabSessions_[id].project = project_;
         if (!document_.GetLoadWarning().empty())
             Log(Q(document_.GetLoadWarning()), true);
-        RememberSceneBaseline();
+        RememberSceneBaseline(!recovered);
         if (!foreground) {
             document_.ActivateTab(previous);
             project_ = tabSessions_[previous].project;

@@ -98,6 +98,17 @@ struct ScriptComponent {
     ScriptFieldMap fields;
 };
 
+struct PointLightComponent {
+    Vec3 color{1, 1, 1};
+    float intensity = 1;
+    float radius = 10;
+    bool castsShadow = false;
+    bool enabled = true;
+
+    LUX_API bool IsValid() const;
+    bool operator==(const PointLightComponent&) const = default;
+};
+
 struct CameraComponent {
     bool isPrimary = true;
     bool isPerspective = false;

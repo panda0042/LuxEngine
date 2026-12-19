@@ -22,7 +22,16 @@ find_dependency(SDL3 3.2 CONFIG HINTS
     "${PACKAGE_PREFIX_DIR}/lib/cmake/SDL3"
     "${PACKAGE_PREFIX_DIR}/share/sdl3"
 )
-find_dependency(Jolt CONFIG HINTS "@Jolt_DIR@" "${PACKAGE_PREFIX_DIR}" "$ENV{LUX_JOLT_ROOT}" "$ENV{HOME}/.local")
+set(_lux_jolt_hints "@Jolt_DIR@" "${PACKAGE_PREFIX_DIR}" "$ENV{LUX_JOLT_ROOT}")
+if(NOT "$ENV{HOME}" STREQUAL "")
+    list(APPEND _lux_jolt_hints "$ENV{HOME}/.local")
+endif()
+if(CMAKE_HOST_WIN32)
+    # Older find_dependency macros re-evaluate backslashes as escape sequences.
+    string(REPLACE "\\" "/" _lux_jolt_hints "${_lux_jolt_hints}")
+endif()
+find_dependency(Jolt CONFIG HINTS ${_lux_jolt_hints})
+unset(_lux_jolt_hints)
 include("${CMAKE_CURRENT_LIST_DIR}/LuxEngineTargets.cmake")
 
 # Map configurations for multi-config generators (Visual Studio, Xcode)
@@ -37,12 +46,31 @@ foreach(_lux_target LuxEngine::Engine LuxEngine::Runtime Jolt::Jolt)
         )
     endif()
 endforeach()
+
+function(_lux_stage target operation source destination)
+    set_property(TARGET ${target} APPEND_STRING PROPERTY LUX_STAGE_FILES
+        "${operation}\n${source}\n${destination}\n")
+endfunction()
+
+function(_lux_finish_stage target)
+    get_property(files TARGET ${target} PROPERTY LUX_STAGE_FILES)
+    if(NOT files)
+        return()
+    endif()
+    set(manifest "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/LuxStage/${target}-$<CONFIG>.txt")
+    file(GENERATE OUTPUT "${manifest}" CONTENT "${files}" TARGET ${target})
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} "-Dlock_dir=${CMAKE_BINARY_DIR}/CMakeFiles/LuxStage"
+            "-Dmanifest=${manifest}"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/LuxStage.cmake"
+        VERBATIM)
+endfunction()
+
 function(lux_copy_shaders target)
     if(EXISTS "${LuxEngine_SHADER_DIR}" AND NOT TARGET ${target}_LuxShaders)
-        add_custom_target(${target}_LuxShaders
-            COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${LuxEngine_SHADER_DIR}" "$<TARGET_FILE_DIR:${target}>"
-            VERBATIM)
+        add_custom_target(${target}_LuxShaders)
+        _lux_stage(${target}_LuxShaders copy_directory "${LuxEngine_SHADER_DIR}" "$<TARGET_FILE_DIR:${target}>")
+        _lux_finish_stage(${target}_LuxShaders)
         add_dependencies(${target} ${target}_LuxShaders)
     endif()
 endfunction()
@@ -52,22 +80,15 @@ function(lux_copy_runtime target)
     if(TARGET ${target}_LuxRuntime)
         return()
     endif()
-    add_custom_target(${target}_LuxRuntime
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>"
-        VERBATIM)
+    add_custom_target(${target}_LuxRuntime)
+    set(_out "$<TARGET_FILE_DIR:${target}>")
     add_dependencies(${target} ${target}_LuxRuntime)
     get_target_property(_lux_jolt_library_type Jolt::Jolt TYPE)
     if(_lux_jolt_library_type STREQUAL "SHARED_LIBRARY")
-        add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:Jolt::Jolt>" "$<TARGET_FILE_DIR:${target}>"
-            VERBATIM)
+        _lux_stage(${target}_LuxRuntime copy_if_different "$<TARGET_FILE:Jolt::Jolt>" "${_out}")
     endif()
     if(EXISTS "${LuxEngine_MODELS_DIR}")
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory "${LuxEngine_MODELS_DIR}"
-                "$<TARGET_FILE_DIR:${target}>/Resources/Models"
-            VERBATIM)
+        _lux_stage(${target} copy_directory "${LuxEngine_MODELS_DIR}" "${_out}/Resources/Models")
     endif()
     if(WIN32)
         set(_lux_nethost "nethost.dll")
@@ -76,9 +97,8 @@ function(lux_copy_runtime target)
     else()
         set(_lux_nethost "libnethost.so")
     endif()
-    add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory "${LuxEngine_MANAGED_DIR}" "$<TARGET_FILE_DIR:${target}>/managed"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LuxEngine_RUNTIME_DIR}/${_lux_nethost}" "$<TARGET_FILE_DIR:${target}>")
+    _lux_stage(${target}_LuxRuntime copy_directory "${LuxEngine_MANAGED_DIR}" "${_out}/managed")
+    _lux_stage(${target}_LuxRuntime copy_if_different "${LuxEngine_RUNTIME_DIR}/${_lux_nethost}" "${_out}")
     if(WIN32)
         set(_lux_renderer_name "LuxForge.dll")
     elseif(APPLE)
@@ -86,16 +106,12 @@ function(lux_copy_runtime target)
     else()
         set(_lux_renderer_name "libLuxForge.so")
     endif()
-    add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${LuxEngine_RUNTIME_DIR}/${_lux_renderer_name}" "$<TARGET_FILE_DIR:${target}>"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory "${LuxEngine_RENDERER_DATA_DIR}" "$<TARGET_FILE_DIR:${target}>")
+    _lux_stage(${target}_LuxRuntime copy_if_different "${LuxEngine_RUNTIME_DIR}/${_lux_renderer_name}" "${_out}")
+    _lux_stage(${target}_LuxRuntime copy_directory "${LuxEngine_RENDERER_DATA_DIR}" "${_out}")
     if(WIN32)
         foreach(_lux_renderer_dependency IN ITEMS @LUX_FORGE_RUNTIME_DLL_NAMES@)
             if(EXISTS "${LuxEngine_RUNTIME_DIR}/${_lux_renderer_dependency}")
-                add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        "${LuxEngine_RUNTIME_DIR}/${_lux_renderer_dependency}" "$<TARGET_FILE_DIR:${target}>"
-                    VERBATIM)
+                _lux_stage(${target}_LuxRuntime copy_if_different "${LuxEngine_RUNTIME_DIR}/${_lux_renderer_dependency}" "${_out}")
             endif()
         endforeach()
     endif()
@@ -113,6 +129,7 @@ function(lux_copy_runtime target)
             "${CMAKE_CURRENT_SOURCE_DIR}/*.[jJ][pP][eE][gG]"
             "${CMAKE_CURRENT_SOURCE_DIR}/*.[bB][mM][pP]"
             "${CMAKE_CURRENT_SOURCE_DIR}/*.[tT][gG][aA]"
+            "${CMAKE_CURRENT_SOURCE_DIR}/*.[cC][uU][bB][eE]"
             "${CMAKE_CURRENT_SOURCE_DIR}/*.[hH][dD][rR]")
         file(GLOB_RECURSE _lux_gltf_files CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
             "${CMAKE_CURRENT_SOURCE_DIR}/*.[gG][lL][tT][fF]"
@@ -147,36 +164,22 @@ function(lux_copy_runtime target)
     endif()
     if(WIN32)
         if(TARGET SDL3::SDL3-shared)
-            add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    $<TARGET_FILE:SDL3::SDL3-shared>
-                    "$<TARGET_FILE_DIR:${target}>"
-            )
+            _lux_stage(${target}_LuxRuntime copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>" "${_out}")
         elseif(EXISTS "${LuxEngine_RUNTIME_DIR}/SDL3.dll")
-            add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${LuxEngine_RUNTIME_DIR}/SDL3.dll"
-                    "$<TARGET_FILE_DIR:${target}>"
-            )
+            _lux_stage(${target}_LuxRuntime copy_if_different "${LuxEngine_RUNTIME_DIR}/SDL3.dll" "${_out}")
         endif()
         if(TARGET LuxEngine::Engine)
             get_target_property(_lux_type LuxEngine::Engine TYPE)
             if(_lux_type STREQUAL "SHARED_LIBRARY")
-                add_custom_command(TARGET ${target}_LuxRuntime POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        $<TARGET_FILE:LuxEngine::Engine>
-                        "$<TARGET_FILE_DIR:${target}>"
-                )
+                _lux_stage(${target}_LuxRuntime copy_if_different "$<TARGET_FILE:LuxEngine::Engine>" "${_out}")
             endif()
         endif()
         if(EXISTS "${LuxEngine_LICENSES_DIR}")
-            add_custom_command(TARGET ${target} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_directory
-                    "${LuxEngine_LICENSES_DIR}"
-                    "$<TARGET_FILE_DIR:${target}>/licenses"
-            )
+            _lux_stage(${target} copy_directory "${LuxEngine_LICENSES_DIR}" "${_out}/licenses")
         endif()
     endif()
+    _lux_finish_stage(${target}_LuxRuntime)
+    _lux_finish_stage(${target})
 endfunction()
 
 check_required_components(LuxEngine)

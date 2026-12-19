@@ -5,14 +5,14 @@ on:
     branches: [main]
     paths:
       - 'doc/**'
-      - 'samples/FirstCSharpGame/**'
+      - 'doc/FirstCSharpGame/**'
       - 'Engine/Scripting/Managed/**'
       - '.github/workflows/documentation.yml'
   push:
     branches: [main]
     paths:
       - 'doc/**'
-      - 'samples/FirstCSharpGame/**'
+      - 'doc/FirstCSharpGame/**'
       - 'Engine/Scripting/Managed/**'
       - '.github/workflows/documentation.yml'
   workflow_dispatch:
@@ -44,7 +44,7 @@ jobs:
           dotnet build Engine/Scripting/Managed/LuxEngine.ScriptCore/LuxEngine.ScriptCore.csproj \
             -c Release -o "$RUNNER_TEMP/tutorial-core" --warnaserror \
             --artifacts-path "$RUNNER_TEMP/tutorial-core-build" -p:RestoreConfigFile="$config"
-          dotnet build samples/FirstCSharpGame/Scripts/GameScripts.csproj \
+          dotnet build doc/FirstCSharpGame/Scripts/GameScripts.csproj \
             -c Release --warnaserror --artifacts-path "$RUNNER_TEMP/tutorial-build" \
             -p:RestoreConfigFile="$config" \
             -p:LuxEngineScriptCore="$RUNNER_TEMP/tutorial-core/LuxEngine.ScriptCore.dll"

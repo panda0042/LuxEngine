@@ -78,6 +78,8 @@ set(LUX_FORGE_ROOT "${CMAKE_SOURCE_DIR}/Engine/ThirdParty/TheForge" CACHE PATH "
 add_subdirectory(Engine)
 if(LUX_BUILD_SAMPLES)
     add_subdirectory(samples)
+else()
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/LuxSampleContent.txt" CONTENT "")
 endif()
 if(LUX_BUILD_TOOLS)
     add_subdirectory(tools)
@@ -130,17 +132,19 @@ if(_lux_jolt_library_type STREQUAL "SHARED_LIBRARY")
 endif()
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/docs/licenses/" DESTINATION share/LuxEngine/licenses)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/docs/licenses/" DESTINATION licenses)
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/samples/MinimalGame/" DESTINATION share/LuxEngine/examples/MinimalGame)
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/samples/MinimalGame/" DESTINATION examples/MinimalGame)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Tests/Fixtures/MinimalGame/" DESTINATION share/LuxEngine/examples/MinimalGame)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Tests/Fixtures/MinimalGame/" DESTINATION examples/MinimalGame)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/README.md" DESTINATION .)
 install(EXPORT LuxEngineTargets NAMESPACE LuxEngine:: DESTINATION lib/cmake/LuxEngine)
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/LuxEngineConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/LuxEngineConfigVersion.cmake"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/LuxStage.cmake"
     DESTINATION lib/cmake/LuxEngine
 )
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/LuxEngineConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/LuxEngineConfigVersion.cmake"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/LuxStage.cmake"
     DESTINATION cmake/LuxEngine
 )

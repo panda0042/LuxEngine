@@ -18,6 +18,27 @@ function Expect-PackagingFailure {
 
 try {
     New-Item -ItemType Directory -Path $testDirectory -Force | Out-Null
+    if ($IsWindows) {
+        . (Join-Path $repository "tools/WindowsRuntime.ps1")
+        $locked = New-Item -ItemType Directory -Path (Join-Path $testDirectory "locked")
+        $file = Join-Path $locked.FullName "runtime.dll"
+        $handle = [IO.File]::Open($file, 'CreateNew', 'ReadWrite', 'None')
+        $worker = [PowerShell]::Create()
+        try {
+            $null = $worker.AddScript({
+                param($stream)
+                Start-Sleep -Milliseconds 200
+                $stream.Dispose()
+            }).AddArgument($handle)
+            $completion = $worker.BeginInvoke()
+            Remove-LuxPackageDirectory -Path $locked.FullName -OutputDir $testDirectory
+            $worker.EndInvoke($completion)
+            if (Test-Path -LiteralPath $locked.FullName) { throw "Temporary runtime still exists" }
+        } finally {
+            $handle.Dispose()
+            $worker.Dispose()
+        }
+    }
     $outputDirectory = Join-Path $testDirectory "packages"
     foreach ($script in @("PackageRuntime.ps1", "PackageEditor.ps1")) {
         Expect-PackagingFailure -Script $script -Arguments @(
@@ -50,6 +71,42 @@ try {
         }
     }
     . (Join-Path $repository "tools/WindowsRuntime.ps1")
+    $contentSource = Join-Path $testDirectory "content-source"
+    $contentDestination = Join-Path $testDirectory "콘텐츠 검증"
+    $manifest = Join-Path $testDirectory "LuxSampleContent.txt"
+    New-Item -ItemType Directory -Path "$contentSource/assets/test", $contentDestination | Out-Null
+    [IO.File]::WriteAllText("$contentSource/assets/test/present.fbx", "asset")
+    [IO.File]::WriteAllText("$contentDestination/previous.txt", "keep")
+    $previousHash = (Get-FileHash -LiteralPath "$contentDestination/previous.txt").Hash
+    foreach ($badPath in @("assets/test/missing.png", "assets/test/empty.png",
+                           "assets/../outside.txt", "assets/test/CON.txt",
+                           "assets/test/PRESENT.fbx", "C:/outside.txt")) {
+        [IO.File]::WriteAllText("$contentSource/assets/test/empty.png", "")
+        Set-Content -LiteralPath $manifest -Value @("assets/test/present.fbx", $badPath)
+        $rejected = $false
+        try {
+            Copy-LuxSampleContent -Manifest $manifest -Source $contentSource -Destination $contentDestination
+        } catch {
+            if ($_.Exception.Message -notmatch "Packaging integrity failure: .*sample content") { throw }
+            $rejected = $true
+        }
+        if (-not $rejected -or (Test-Path -LiteralPath "$contentDestination/assets") -or
+            (Get-FileHash -LiteralPath "$contentDestination/previous.txt").Hash -ne $previousHash) {
+            throw "Invalid sample content changed the destination: $badPath"
+        }
+    }
+    Set-Content -LiteralPath $manifest -Value @("assets/test/present.fbx", "assets/test/missing.png")
+    [IO.File]::WriteAllText("$contentSource/assets/test/missing.png", "restored")
+    Copy-LuxSampleContent -Manifest $manifest -Source $contentSource -Destination $contentDestination
+    Copy-LuxSampleContent -Manifest $manifest -Source $contentSource -Destination $contentDestination
+    if ([IO.File]::ReadAllText("$contentDestination/assets/test/missing.png") -ne "restored" -or
+        (Get-ChildItem -LiteralPath "$contentDestination/assets/test" -File).Count -ne 2 -or
+        (Get-FileHash -LiteralPath "$contentDestination/previous.txt").Hash -ne $previousHash) {
+        throw "Sample content retry failed to preserve the destination"
+    }
+    Clear-Content -LiteralPath $manifest
+    Copy-LuxSampleContent -Manifest $manifest -Source $contentSource -Destination $contentDestination
+
     $first = New-LuxPackageOutput -OutputDir $outputDirectory -Name "Atomic-Package"
     [IO.File]::WriteAllText((Join-Path $first.Staging "file.txt"), "original")
     Compress-Archive -Path "$($first.Staging)/*" -DestinationPath $first.Zip

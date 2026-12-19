@@ -122,7 +122,7 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             prefix_path="$prefix_path;$(brew --prefix)"
           fi
-          cmake -S samples/MinimalGame -B sdk-consumer -G Ninja \
+          cmake -S Engine/Tests/Fixtures/MinimalGame -B sdk-consumer -G Ninja \
             -DCMAKE_BUILD_TYPE="${{ matrix.configuration }}" \
             -DCMAKE_PREFIX_PATH="$prefix_path"
           cmake --build sdk-consumer --parallel 2

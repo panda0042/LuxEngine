@@ -1,6 +1,5 @@
 #include "CoastalWaveContact.hpp"
-#include "Swimmer.hpp"
-#include "TropicalShore.hpp"
+#include "Northlight.hpp"
 #include <Common/SampleApplication.hpp>
 #include <LuxEngine/Application.hpp>
 #include <LuxEngine/Assets/AssetManager.hpp>
@@ -40,13 +39,13 @@ constexpr double BuoyRadius = .21;
 constexpr double Tau = 2 * std::numbers::pi;
 constexpr int FirstWaterRow = -2, LastCoastalWaterRow = 1;
 constexpr double CoastHorizon = 1800;
-constexpr double CoastalSeaLevel = .16;
+constexpr double CoastalSeaLevel = Northlight::SeaLevel;
 constexpr Vec3 BreakersEye{-7.4, 1.27, 11.0};
 constexpr Vec3 BreakersTarget{4.5, .64, -18.4};
 constexpr Vec3 ShallowsEye{2.4, 3.1, 7.8};
 constexpr Vec3 ShallowsTarget{5.2, .12, 4.15};
 
-enum class CameraView { Default, Shore, Waterline, Breakers, Aerial, Swimmer };
+enum class CameraView { Default, Shore, Waterline, Breakers, Aerial, Beacon };
 
 struct Options {
     bool smoke = false;
@@ -55,7 +54,7 @@ struct Options {
     bool uncapped = false;
     bool rayTracing = true;
     bool fixedWindow = false;
-    bool beach = false;
+    bool squall = false;
     bool cinematic = false;
     bool showcase = false;
     bool shallowInspection = false;
@@ -67,70 +66,11 @@ struct Options {
     std::optional<bool> temporalAntialiasing;
     std::filesystem::path capture;
     std::filesystem::path sequence;
-    std::filesystem::path swimmer;
-    std::optional<double> capturePitch;
     unsigned tick = 120;
     unsigned sequenceLength = 180;
     uint32 width = 1440, height = 810, oceanGrid = 256;
     CameraView view = CameraView::Default;
 };
-
-double Shore(double z) {
-    return -12 + 4 * std::sin(z * .071) + 2.5 * std::sin(z * .148);
-}
-
-double FarShore(double x) {
-    return -89 + 5 * std::sin(x * .048) - 2 * std::cos(x * .13);
-}
-
-double Relief(double x, double z) {
-    return .54 * std::sin(x * .29 + z * .18) + .3 * std::cos(z * .49 - x * .23) +
-           .16 * std::sin(x * 1.08 + z * .88);
-}
-
-double LakeBed(double x, double z) {
-    const double inland = std::max(Shore(z) - x, FarShore(x) - z);
-    const double slope =
-        inland < 0 ? std::max(-7.5, .25 * inland) : inland * (.10 + .025 * std::sin(z * .057));
-    const double hills = std::clamp((inland - 4) * .12, 0., 6.);
-    const double ridge =
-        .6 + .52 * std::sin(x * .069 + z * .041) + .19 * std::cos(x * .16 - z * .08);
-    return slope + Relief(x, z) * .21 + hills * ridge;
-}
-
-void MakeTerrain(GpuDevice& device, Mesh3D& mesh) {
-    constexpr uint32 Width = 193, Depth = 169;
-    std::vector<Vertex3D> vertices;
-    std::vector<uint32> indices;
-    vertices.reserve(Width * Depth);
-    indices.reserve((Width - 1) * (Depth - 1) * 6);
-    for (uint32 row = 0; row < Depth; ++row)
-        for (uint32 column = 0; column < Width; ++column) {
-            const double x = -128 + 4. * column / 3, z = -168 + 4. * row / 3;
-            const double y = LakeBed(x, z);
-            const auto normal = Vec3{LakeBed(x - .2, z) - LakeBed(x + .2, z), .4,
-                                     LakeBed(x, z - .2) - LakeBed(x, z + .2)}
-                                    .Normalized();
-            const double noise = .5 + .5 * Relief(x * 1.7, z * 1.7);
-            const double grass = std::clamp((y - .15) * 1.1 + noise * .27, 0., 1.);
-            const double rock = std::clamp((.9 - normal.y) * 5, 0., 1.);
-            const Vec3 sand{.89, .91, .85};
-            const Vec3 moss{.30, .49, .22}, stone{.66, .67, .63};
-            const auto ground = (sand * (1 - grass) + moss * grass) * (1 - rock) + stone * rock;
-            const auto color = ground * (.72 + .48 * noise);
-            vertices.push_back({{x, y, z},
-                                normal,
-                                {x / 1.8, z / 1.8},
-                                {float(color.x), float(color.y), float(color.z), 1}});
-            if (column + 1 < Width && row + 1 < Depth) {
-                const auto first = row * Width + column;
-                const auto next = first + Width;
-                indices.insert(indices.end(), {first, next, first + 1, first + 1, next, next + 1});
-            }
-        }
-    if (!mesh.Upload(&device, vertices, indices))
-        throw std::runtime_error("Could not upload the lakeshore");
-}
 
 void MakeHorizon(GpuDevice& device, Mesh3D& mesh) {
     constexpr double left = -Patch - HalfPatch, right = Patch + HalfPatch;
@@ -152,78 +92,6 @@ void MakeHorizon(GpuDevice& device, Mesh3D& mesh) {
     strip(right - overlap, back + overlap, CoastHorizon, front - overlap);
     if (!mesh.Upload(&device, vertices, indices))
         throw std::runtime_error("Could not upload the ocean horizon");
-}
-
-struct Ring {
-    double height, radius;
-    Vec4 color;
-};
-
-void MakeLathe(GpuDevice& device, Mesh3D& mesh, std::span<const Ring> profile, uint32 segments,
-               double irregularity) {
-    const uint32 stride = segments + 1;
-    std::vector<Vertex3D> vertices;
-    std::vector<uint32> indices;
-    for (uint32 row = 0; row < profile.size(); ++row) {
-        const auto& ring = profile[row];
-        const auto& lower = profile[row ? row - 1 : row];
-        const auto& upper = profile[std::min<size_t>(row + 1, profile.size() - 1)];
-        const double slope = (lower.radius - upper.radius) / (upper.height - lower.height);
-        for (uint32 i = 0; i < stride; ++i) {
-            const double u = double(i) / segments, angle = Tau * u;
-            const double x = std::cos(angle), z = std::sin(angle);
-            const double shape = 1 + irregularity * (.55 * std::sin(3 * angle + .65 * row) +
-                                                     .45 * std::cos(5 * angle - .4 * row));
-            const auto normal = Vec3{x, slope, z}.Normalized();
-            vertices.push_back({{x * ring.radius * shape, ring.height, z * ring.radius * shape},
-                                normal,
-                                {u, ring.height},
-                                ring.color});
-            if (i < segments && row + 1 < profile.size()) {
-                const auto a = row * stride + i, b = a + stride;
-                indices.insert(indices.end(), {a, b, a + 1, a + 1, b, b + 1});
-            }
-        }
-    }
-    if (!mesh.Upload(&device, vertices, indices))
-        throw std::runtime_error("Could not upload the lakeshore props");
-}
-
-void MakeConifer(GpuDevice& device, Mesh3D& mesh) {
-    std::vector<Vertex3D> vertices;
-    std::vector<uint32> indices;
-    constexpr uint32 Rings = 7, Branches = 7;
-    for (uint32 level = 0; level < Rings; ++level) {
-        const double h = .29 + level * .16;
-        for (uint32 branch = 0; branch < Branches; ++branch) {
-            const double seed = 41.9 * branch + level * 19.47;
-            const double angle = Tau * branch / Branches + .736 * level + .34 * std::sin(seed);
-            const Vec3 direction{std::cos(angle), 0, std::sin(angle)};
-            const Vec3 across{-direction.z, 0, direction.x};
-            const double reach = (.57 - .068 * level) * (.8 + .28 * std::cos(seed));
-            const double width = reach * .25;
-            const Vec3 start{.022 * h, h, 0};
-            const auto a = static_cast<uint32>(vertices.size());
-            const float green = .062f + static_cast<float>(.017 * std::sin(seed));
-            const Vec4 dark{green * .52f, green * .73f, green * .31f, 1};
-            const Vec4 lit{green * .77f, green, green * .44f, 1};
-            vertices.push_back({start - direction * .03, {0, 1, 0}, {}, dark});
-            vertices.push_back(
-                {start + direction * (reach * .46) + across * width, Vec3{0, 1, 0}, {}, dark});
-            vertices.push_back({start + direction * (reach * .41) + Vec3{0, .13, 0},
-                                (direction * .4 + Vec3{0, 1, 0}).Normalized(),
-                                {},
-                                lit});
-            vertices.push_back({start + direction * reach - Vec3{0, .05, 0}, direction, {}, lit});
-            vertices.push_back(
-                {start + direction * (reach * .56) - across * width, Vec3{0, 1, 0}, {}, dark});
-            indices.insert(indices.end(),
-                           {a, a + 2, a + 1, a + 1, a + 2, a + 3, a + 3, a + 2, a + 4, a + 4, a + 2,
-                            a, a, a + 1, a + 3, a, a + 3, a + 4});
-        }
-    }
-    if (!mesh.Upload(&device, vertices, indices))
-        throw std::runtime_error("Could not upload the conifer canopy");
 }
 
 double WaterTextureNoise(double u, double v, uint32 width, uint32 depth, uint32 seed) {
@@ -304,12 +172,9 @@ std::vector<uint8> MakeBubbleCoverage(uint32 size) {
     return coverage;
 }
 
-void MakeCapillaryNormal(GpuDevice& device, GpuTexture& texture, bool coast) {
-    const uint32 size = coast ? 2048 : 256;
-    const auto foamPattern = coast ? MakeBubbleCoverage(size) : std::vector<uint8>{};
-    constexpr std::array waves{Vec3{6, 17, .012},   Vec3{13, -11, .016}, Vec3{21, 8, .010},
-                               Vec3{-24, 16, .006}, Vec3{37, 73, .0031}, Vec3{81, -51, .0023},
-                               Vec3{-93, 61, .0018}};
+void MakeCapillaryNormal(GpuDevice& device, GpuTexture& texture) {
+    constexpr uint32 size = 2048;
+    const auto foamPattern = MakeBubbleCoverage(size);
 
     struct Ripple {
         double x, z, steepness, phase;
@@ -329,32 +194,24 @@ void MakeCapillaryNormal(GpuDevice& device, GpuTexture& texture, bool coast) {
         for (uint32 x = 0; x < size; ++x) {
             const double u = Tau * x / size, v = Tau * y / size;
             Vec3 n{0, 0, 1};
-            if (coast) {
-                const double warpX = .022 * std::sin(13 * u + 9 * v);
-                const double warpZ = .019 * std::cos(7 * u - 15 * v);
-                for (const auto& ripple : ripples) {
-                    const double slope =
-                        ripple.steepness *
-                        std::cos(ripple.x * (u + warpX) + ripple.z * (v + warpZ) + ripple.phase);
-                    n.x += ripple.x * slope;
-                    n.y += ripple.z * slope;
-                }
-            } else {
-                for (const auto& wave : waves) {
-                    const double slope = wave.z * std::cos(wave.x * u + wave.y * v + wave.z * 47);
-                    n.x += wave.x * slope;
-                    n.y += wave.y * slope;
-                }
+            const double warpX = .022 * std::sin(13 * u + 9 * v);
+            const double warpZ = .019 * std::cos(7 * u - 15 * v);
+            for (const auto& ripple : ripples) {
+                const double slope =
+                    ripple.steepness *
+                    std::cos(ripple.x * (u + warpX) + ripple.z * (v + warpZ) + ripple.phase);
+                n.x += ripple.x * slope;
+                n.y += ripple.z * slope;
             }
             n = n.Normalized();
             const size_t index = (y * size + x) * 4;
             pixels[index] = encode(n.x);
             pixels[index + 1] = encode(n.y);
             pixels[index + 2] = encode(n.z);
-            pixels[index + 3] = coast ? foamPattern[index / 4] : 255;
+            pixels[index + 3] = foamPattern[index / 4];
         }
     TextureSampling sampling{true, TextureAddressMode::Repeat, true, true,
-                             coast ? TextureMipSemantic::NormalMean : TextureMipSemantic::Default};
+                             TextureMipSemantic::NormalMean};
     if (!texture.Initialize(&device, size, size, pixels.data(), TextureFilter::Linear,
                             TextureColorSpace::Linear, sampling))
         throw std::runtime_error("Could not upload capillary wave normals");
@@ -363,7 +220,7 @@ void MakeCapillaryNormal(GpuDevice& device, GpuTexture& texture, bool coast) {
 std::string AssetPath(const char* group, const char* filename) {
     const char* executable = SDL_GetBasePath();
     if (!executable)
-        throw std::runtime_error("Could not locate the lakeside reflection asset");
+        throw std::runtime_error("Could not locate the coastal reflection asset");
     const auto directory =
         std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(executable)));
     const auto path = (directory / "assets" / group / filename).u8string();
@@ -414,22 +271,18 @@ private:
     size_t active_ = 0;
 };
 
-class LakesideDemo final : public Application {
+class NorthlightDemo final : public Application {
 public:
-    explicit LakesideDemo(Options options)
-        : Application({options.showcase          ? "LuxEngine · Twilight Coast"
-                       : options.cinematic       ? "LuxEngine · Surf Inspection"
-                       : options.beach           ? "LuxEngine · Turquoise Coast"
-                       : options.swimmer.empty() ? "LuxEngine · Lakeside at Noon"
-                                                 : "LuxEngine · Haerang Swim",
-                       options.width, options.height, !options.fixedWindow && !options.benchmark}),
+    explicit NorthlightDemo(Options options)
+        : Application({"LuxEngine · Northlight Cape", options.width, options.height,
+                       !options.fixedWindow && !options.benchmark}),
           options_(std::move(options)) {}
 
     int Run() {
         try {
             const int result = Application::Run();
             if (result == 0 && IsScripted() && !runFinished_) {
-                std::cerr << "Lakeside run ended before collecting its results.\n";
+                std::cerr << "Northlight run ended before collecting its results.\n";
                 return 1;
             }
             return result;
@@ -440,10 +293,6 @@ public:
     }
 
 private:
-    bool IsOpenOcean() const {
-        return options_.beach || !options_.swimmer.empty();
-    }
-
     bool IsCapturing() const {
         return !options_.capture.empty() || !options_.sequence.empty();
     }
@@ -462,8 +311,7 @@ private:
             std::cout << "Frame limit off | VSync off" << '\n';
             return;
         }
-        if (!IsOpenOcean() || IsCapturing() || options_.smoke ||
-            (options_.benchmark && !options_.pacedBenchmark))
+        if (IsCapturing() || options_.smoke || (options_.benchmark && !options_.pacedBenchmark))
             return;
         const auto display = SDL_GetDisplayForWindow(GetWindow().GetNativeHandle());
         const auto* mode = SDL_GetCurrentDisplayMode(display);
@@ -476,7 +324,7 @@ private:
         const bool nativePacing = interval <= gpu.GetInfo().maxVSyncInterval;
         if (nativePacing) {
             if (!gpu.SetVSyncInterval(interval))
-                throw std::runtime_error("Could not set the lakeside VSync interval");
+                throw std::runtime_error("Could not set the coastal VSync interval");
         } else {
             framePeriod_ = static_cast<uint64>(std::lround(1e9 / target));
         }
@@ -497,9 +345,6 @@ private:
     }
 
     void ResetOrbit() {
-        orbitYaw_ = -1.07;
-        orbitPitch_ = .23;
-        orbitDistance_ = 4.35;
         beachEye_ = {-13.8, 2.70, 12.5};
         beachYaw_ = .71;
         beachPitch_ = -.10;
@@ -509,7 +354,7 @@ private:
             beachPitch_ = -.065;
         }
         if (options_.showcase) {
-            beachEye_ = {-8.2, 2.15 + TropicalBed(-8.2, 12.9), 12.9};
+            beachEye_ = {-8.2, 2.15 + Northlight::Bed(-8.2, 12.9), 12.9};
             beachYaw_ = .24;
             beachPitch_ = -.087;
         }
@@ -537,7 +382,7 @@ private:
         for (uint32 row = 0; row < depth; ++row) {
             for (uint32 column = 0; column < width; ++column) {
                 const double x = -25 + 1.4 * column, z = -46 + 1.4 * row;
-                mesh->vertices.push_back({x, TropicalBed(x, z), z});
+                mesh->vertices.push_back({x, Northlight::Bed(x, z), z});
                 if (row + 1 < depth && column + 1 < width) {
                     const uint32 a = row * width + column, b = a + width;
                     mesh->indices.insert(mesh->indices.end(), {a, b, a + 1, a + 1, b, b + 1});
@@ -551,24 +396,37 @@ private:
         RaycastHit3D hit;
         if (!scene_.Raycast3D({-12, 6, 4}, {0, -1, 0}, 12, hit) || hit.entityId != shore.GetId())
             throw std::runtime_error("Beach collider was not queryable after initialization");
-        beachColliderError_ = std::abs(hit.point.y - TropicalBed(-12, 4));
+        beachColliderError_ = std::abs(hit.point.y - Northlight::Bed(-12, 4));
         if (beachColliderError_ > .13)
             throw std::runtime_error("Beach rendering and collision heights differ");
+    }
+
+    void SetLighting(bool enabled) {
+        const auto& caps = GetGpuDevice().GetInfo();
+        const bool compute = enabled && options_.showcase && caps.rayTracingCompute;
+        auto& ray = settings_.rayTracing;
+        ray.shadows = ray.refractions = ray.waterReflections = enabled;
+        ray.reflections = enabled && options_.cinematic;
+        ray.indirectDiffuse = enabled && options_.showcase;
+        ray.indirectStrength = .19f;
+        ray.denoiser = ray.indirectDiffuse && caps.rayTracing;
+        ray.restirDirect = ray.restirIndirect = compute;
+        settings_.radianceCascades = {compute ? .23f : 0.f, 5};
+        settings_.fog.rayTracedShadows = compute;
+        settings_.waterReflection.temporalAntialiasing = enabled && options_.cinematic;
+        settings_.hierarchicalReflections = !enabled || !caps.rayTracing;
     }
 
     void OnInit() override {
         auto& gpu = GetGpuDevice();
         if (options_.benchmark &&
             (!gpu.GetInfo().gpuTimestamps || !gpu.SetVSync(options_.pacedBenchmark)))
-            throw std::runtime_error("Could not configure the lakeside benchmark");
+            throw std::runtime_error("Could not configure the coastal benchmark");
         ConfigureFramePacing();
         renderer_.Init(&gpu);
-        if (!options_.swimmer.empty())
-            swimmer_.Load(gpu, options_.swimmer, !options_.sequence.empty());
         const auto detailStart = std::chrono::steady_clock::now();
         const auto detailMap = AssetPath("LakesideOcean", "coastal-capillary.png");
-        const bool baked =
-            options_.beach && std::filesystem::is_regular_file(PathFromUtf8(detailMap));
+        const bool baked = std::filesystem::is_regular_file(PathFromUtf8(detailMap));
         if (baked) {
             int width = 0, height = 0;
             std::vector<uint8> rgba;
@@ -581,7 +439,7 @@ private:
                 throw std::runtime_error(
                     "Could not load the coastal capillary normal and foam map");
         } else {
-            MakeCapillaryNormal(gpu, capillary_, IsOpenOcean());
+            MakeCapillaryNormal(gpu, capillary_);
         }
         if (options_.benchmark) {
             const std::chrono::duration<double, std::milli> elapsed =
@@ -589,120 +447,69 @@ private:
             std::cout << "capillary_source=" << (baked ? "baked" : "procedural")
                       << " prepare_ms=" << elapsed.count() << '\n';
         }
-        if (IsOpenOcean()) {
-            MakeHorizon(gpu, horizon_);
-            MakeSurfEffects(gpu);
-            if (options_.beach) {
-                tropicalShore_.Upload(gpu, options_.cinematic);
-                AddBeachCollider();
-            }
-        } else {
-            MakeTerrain(gpu, terrain_);
-            const std::array stones{
-                Ring{-.32, .18, {.12f, .11f, .09f, 1}}, Ring{-.09, .52, {.19f, .17f, .15f, 1}},
-                Ring{.14, .48, {.25f, .22f, .19f, 1}}, Ring{.33, .25, {.29f, .26f, .22f, 1}},
-                Ring{.37, .03, {.23f, .20f, .17f, 1}}};
-            const Vec4 bark{.13f, .084f, .047f, 1};
-            const std::array trunk{Ring{0, .061, bark}, Ring{.5, .039, bark},
-                                   Ring{1.4, .009, bark}};
-            MakeLathe(gpu, rock_, stones, 13, .24);
-            MakeLathe(gpu, trunk_, trunk, 9, .13);
-            MakeConifer(gpu, tree_);
-        }
-        const std::array marker{
-            Ring{-.20, .035, {.026f, .033f, .037f, 1}}, Ring{-.15, .18, {.034f, .042f, .046f, 1}},
-            Ring{-.03, .22, {.058f, .062f, .052f, 1}},  Ring{.01, .225, {.72f, .255f, .036f, 1}},
-            Ring{.13, .196, {.84f, .35f, .064f, 1}},    Ring{.22, .12, {.83f, .51f, .19f, 1}},
-            Ring{.265, .04, {.12f, .11f, .075f, 1}},    Ring{.34, .035, {.44f, .34f, .18f, 1}}};
-        MakeLathe(gpu, buoy_, marker, 28, .01);
+        MakeHorizon(gpu, horizon_);
+        MakeSurfEffects(gpu);
+        cape_.Upload(gpu);
+        AddBeachCollider();
 
         OceanSpectrumSettings spectrum;
-        spectrum.resolution = 128;
         spectrum.patchLength = Patch;
-        spectrum.windDirection = {-.2, -1};
-        spectrum.windSpeed = 6.8;
-        spectrum.spectrumAmplitude = .0009;
-        spectrum.choppiness = .8;
-        spectrum.foamThreshold = .96;
         spectrum.seed = 48;
-        if (IsOpenOcean()) {
-            spectrum.resolution = 256;
-            spectrum.windDirection = {-.91, -.4};
-            spectrum.windSpeed = 7.4;
-            spectrum.spectrumAmplitude = .00011;
-            spectrum.choppiness = 1.22;
-            spectrum.foamThreshold = .947;
-            spectrum.foamSoftness = .105;
-            spectrum.swells = {{{4, 1, .37, .85}, {6, -2, .19, 2.2}, {8, 2, .082, -.65}}};
-            if (options_.beach) {
-                spectrum.resolution = options_.oceanGrid;
-                spectrum.windSpeed = options_.cinematic ? 7.1 : 6.6;
-                spectrum.swells = {{{4, 1, .215, .85},
-                                    {6, -2, .105, 2.2},
-                                    {8, 2, options_.cinematic ? .074 : .045, -.65}}};
-            }
+        spectrum.resolution = options_.oceanGrid;
+        spectrum.windDirection = {-.91, -.4};
+        spectrum.spectrumAmplitude = .00011;
+        spectrum.choppiness = 1.22;
+        spectrum.foamThreshold = .947;
+        spectrum.foamSoftness = .105;
+        spectrum.windSpeed = options_.cinematic ? 7.1 : 6.6;
+        spectrum.swells = {{{4, 1, .215, .85},
+                            {6, -2, .105, 2.2},
+                            {8, 2, options_.cinematic ? .074 : .045, -.65}}};
+        if (options_.showcase) {
+            spectrum.windSpeed = 8.9;
+            spectrum.spectrumAmplitude = .00021;
+            spectrum.choppiness = 1.32;
+            spectrum.swells = {{{3, 1, .29, .7}, {5, -2, .135, 2.2}, {11, 4, .067, -.65}}};
+        }
+        if (options_.squall) {
+            spectrum.windSpeed = 11.4;
+            spectrum.choppiness = 1.41;
+            spectrum.spectrumAmplitude = .00026;
         }
         spectrum.foamHalfLifeSeconds =
             options_.foamHalfLife.value_or(options_.cinematic ? 1.35 : 0.);
         if (!ocean_.Initialize(spectrum) || !water_.UploadOcean(&gpu, ocean_))
-            throw std::runtime_error("Could not create the GPU FFT lake");
+            throw std::runtime_error("Could not create the GPU FFT ocean");
 
-        const auto positions =
-            options_.beach
-                ? std::array{Vec3{4.8, 2.6, -4.2}, Vec3{8.1, .24, -14.9}, Vec3{13.8, .22, -24.1}}
-                : std::array{Vec3{-1.9, .2, 4.6}, Vec3{3.3, .2, -5.4}, Vec3{10.5, .2, -18.8}};
+        const std::array positions{Vec3{4.8, 2.6, -4.2}, Vec3{8.1, .24, -14.9},
+                                   Vec3{13.8, .22, -24.1}};
         for (const auto& p : positions) {
             auto buoy = scene_.CreateEntity("Buoy");
-            if (options_.beach && !beachProbe_)
+            if (!beachProbe_)
                 beachProbe_ = buoy.GetId();
-            buoy.GetComponent<TransformComponent>().position =
-                p + Vec3{0, IsOpenOcean() ? CoastalSeaLevel : 0, 0};
+            buoy.GetComponent<TransformComponent>().position = p + Vec3{0, CoastalSeaLevel, 0};
             buoy.AddComponent<Rigidbody3DComponent>().mass = 12;
             buoy.AddComponent<BoxCollider3DComponent>().size = {BuoyRadius * 2, .3, BuoyRadius * 2};
         }
         settings_.showSkybox = true;
-        settings_.sun = {{-.451, -.618, .644}, {1, .98, .94}, 3.2f};
-        settings_.environmentPath = AssetPath("LakesideOcean", "lakeside_physical_noon.hdr");
-        settings_.environmentIntensity = 1;
-        settings_.environmentColor = {.23, .29, .38};
-        settings_.shadowRange = 110;
         settings_.shadowNormalBias = .05f;
         settings_.virtualShadows = true;
-        settings_.waterReflection = {AssetPath("RadkowLake", "radkow_lake_water.hdr"), -91, 4, 256};
-        settings_.fog = {{.76, .85, .96}, .0025f, 155, .095f, .1, .35f, false};
-        if (IsOpenOcean()) {
-            settings_.environmentRotation = 145;
-            settings_.environmentPath = AssetPath("LakesideOcean", "coastal_clouds.hdr");
-            settings_.waterReflection = {settings_.environmentPath, 145, 1, 512};
-            coastalBreakerHeight_ = 3.60f;
-            settings_.sun = {{0, -.618, -.786}, {1, .98, .94}, 3.2f};
-            settings_.environmentColor = {.25, .31, .40};
-            settings_.fog = {{.66, .79, .90}, .0035f, 650, .16f, .1 + CoastalSeaLevel, .27f, false};
-            if (options_.beach) {
-                coastalBreakerHeight_ = 1.48f;
-                settings_.fog = {{.72, .84, .91}, .00086f, 650, .11f, CoastalSeaLevel, .28f, false};
-                settings_.environmentIntensity = .86f;
-                settings_.environmentColor = {.23, .32, .37};
-                settings_.sun.color = {1, .955, .84};
-                settings_.sun.intensity = 2.95f;
-                settings_.shadowRange = 78;
-                settings_.shadowResolution = 4096;
-                settings_.bloomIntensity = .11f;
-                settings_.bloomThreshold = 1.3f;
-            }
-        } else {
-            shore_.alphaMode = MaterialAlphaMode::Opaque;
-            shore_.roughness = 1;
-            shore_.normalScale = .65f;
-            shore_.baseColorTexture = AssetPath("RockyGravel", "albedo.jpg");
-            shore_.normalTexture = AssetPath("RockyGravel", "normal.png");
-            shore_.roughnessTexture = AssetPath("RockyGravel", "roughness.png");
-        }
+        settings_.cascadedShadows = options_.showcase;
+        settings_.environmentRotation = 145;
+        settings_.environmentPath = AssetPath("LakesideOcean", "coastal_clouds.hdr");
+        settings_.waterReflection = {settings_.environmentPath, 145, 1, 512};
+        settings_.sun.direction = {0, -.618, -.786};
+        settings_.fog = {{.72, .84, .91}, .00086f, 650, .11f, CoastalSeaLevel, .28f, false};
+        settings_.environmentIntensity = .86f;
+        settings_.environmentColor = {.23, .32, .37};
+        settings_.sun.color = {1, .955, .84};
+        settings_.sun.intensity = 2.95f;
+        settings_.shadowRange = 78;
+        settings_.shadowResolution = 4096;
+        settings_.bloomIntensity = .11f;
+        settings_.bloomThreshold = 1.3f;
         settings_.screenSpaceAntialiasing = true;
-        settings_.temporalAntialiasing = options_.temporalAntialiasing.value_or(IsOpenOcean());
-        settings_.rayTracing.waterReflections = settings_.rayTracing.refractions =
-            options_.rayTracing;
-        settings_.rayTracing.shadows = options_.beach && options_.rayTracing && !options_.showcase;
+        settings_.temporalAntialiasing = options_.temporalAntialiasing.value_or(true);
         settings_.rayTracing.maxDistance = 48;
         settings_.rayTracing.maxBounces = 1;
         if (options_.cinematic) {
@@ -717,7 +524,6 @@ private:
             settings_.shadowResolution = 4096;
             settings_.shadowRange = 92;
             settings_.shadowNormalBias = .012f;
-            settings_.rayTracing.reflections = options_.rayTracing && !options_.showcase;
             settings_.rayTracing.maxDistance = 76;
             settings_.bloomIntensity = .14f;
             settings_.bloomThreshold = 1.24f;
@@ -725,39 +531,59 @@ private:
             settings_.colorGrade.contrast = 1.15f;
             settings_.colorGrade.temperatureK = 6850.f;
             settings_.vignette = .12f;
-            coastalBreakerHeight_ = 1.48f;
         }
         if (options_.showcase) {
-            settings_.environmentIntensity = .27f;
+            settings_.environmentIntensity = .42f;
             settings_.environmentColor = {.25, .34, .45};
-            settings_.waterReflection.intensity = .19f;
-            settings_.sun.color = {1, .69, .46};
-            settings_.sun.intensity = 1.75f;
-            settings_.fog = {{.36, .53, .69}, .00105f, 900, .09f, CoastalSeaLevel, .40f, false};
+            settings_.waterReflection.intensity = .24f;
+            settings_.sun.color = {1, .62, .37};
+            settings_.sun.intensity = 2.35f;
+            settings_.fog = {{.32, .53, .72}, .00255f, 900, .056f, CoastalSeaLevel, .38f, false};
             settings_.fog.densityVariation = .12f;
             settings_.fog.multipleScattering = .13f;
             settings_.fog.historyWeight = .16f;
             settings_.gtaoRadius = 1.2f;
             settings_.contactShadowDistance = 2.f;
+            settings_.gpuFrustumCulling = true;
+            settings_.lensFlareStrength = options_.postProcessing && !options_.squall ? .008f : 0.f;
             settings_.shadowLightAngularRadius = .013f;
             settings_.textureLodBias = -.25f;
             settings_.bloomIntensity = .10f;
             settings_.physicallyBasedBloom = true;
             settings_.bloomFireflySuppression = .22f;
             settings_.localExposure = .14f;
-            settings_.colorGrade.saturation = 1.14f;
-            settings_.colorGrade.contrast = 1.06f;
-            settings_.colorGrade.temperatureK = 6200;
+            settings_.colorGrade.saturation = 1.19f;
+            settings_.colorGrade.contrast = 1.12f;
+            settings_.colorGrade.temperatureK = 5900;
             settings_.vignette = .08f;
             if (!IsScripted() && AudioEngine::Init())
                 ToggleSurfAudio();
         }
+        settings_.windVelocity = spectrum.windDirection * spectrum.windSpeed;
+        if (options_.squall) {
+            settings_.dynamicAtmosphere = settings_.dynamicSkyLighting = true;
+            settings_.cloudCoverage = .72f;
+            settings_.cloudShadowStrength = .68f;
+            settings_.rainfall = .62f;
+            settings_.surfaceWetness = .86f;
+            settings_.aerosolDensity = 1.65f;
+            settings_.sun.color = {.83, .91, 1.};
+            settings_.sun.direction = {-.7, -.42, .58};
+            settings_.fog.density = .006f;
+            settings_.fog.color = {.46, .55, .63};
+            settings_.environmentPath = AssetPath("LakesideOcean", "coastal_clouds.hdr");
+            settings_.environmentRotation = 145;
+            settings_.waterReflection = {settings_.environmentPath, 145, .47f, 512};
+            settings_.colorGrade.temperatureK = 7400;
+        }
+        SetLighting(options_.rayTracing);
         const bool supportsDlss = gpu.GetInfo().dlss;
         if (options_.dlss.value_or(false) && !supportsDlss)
             throw std::runtime_error("DLSS was requested but the D3D12 device could not enable it");
-        settings_.dlss = options_.dlss.value_or(options_.cinematic && !options_.showcase &&
+        settings_.dlss = options_.dlss.value_or(options_.cinematic &&
                                                 settings_.temporalAntialiasing && supportsDlss);
-        settings_.dlssQuality = settings_.dlss && options_.dlssQuality;
+        settings_.dlssQuality =
+            settings_.dlss && (options_.dlss ? options_.dlssQuality : options_.showcase);
         settings_.temporalAntialiasing |= settings_.dlss;
         if (!options_.postProcessing) {
             settings_.bloomIntensity = 0;
@@ -767,20 +593,9 @@ private:
         }
         fogDensity_ = settings_.fog.density;
         ResetOrbit();
-        if (options_.capturePitch)
-            orbitPitch_ = *options_.capturePitch;
-        if (swimmer_.IsLoaded()) {
-            if (options_.benchmark)
-                swimmerYaw_ = 1.85;
-            StepSwimmer(0);
-            previousSwimmerPosition_ = swimmerPosition_;
-            MakeWake(gpu);
-        }
-        if (!options_.sequence.empty())
-            std::filesystem::create_directories(options_.sequence);
         if (IsCapturing())
             for (unsigned tick = 0; tick < options_.tick; ++tick)
-                StepLake(GetFixedUpdateStep());
+                StepOcean(GetFixedUpdateStep());
         start_ = std::chrono::steady_clock::now();
     }
 
@@ -791,9 +606,9 @@ private:
             StopLooking();
             return false;
         });
-        const bool freeBeachView = options_.beach && (options_.view == CameraView::Default ||
-                                                      options_.view == CameraView::Breakers);
-        if ((options_.view == CameraView::Swimmer || freeBeachView) && !IsScripted()) {
+        const bool freeBeachView =
+            (options_.view == CameraView::Default || options_.view == CameraView::Breakers);
+        if (freeBeachView && !IsScripted()) {
             dispatcher.Dispatch<MouseButtonPressedEvent>([&](const MouseButtonPressedEvent& mouse) {
                 if (mouse.GetMouseButton() != static_cast<int32>(LuxMouseButton::Right))
                     return false;
@@ -809,13 +624,6 @@ private:
                     StopLooking();
                     return true;
                 });
-            dispatcher.Dispatch<MouseScrolledEvent>([&](const MouseScrolledEvent& wheel) {
-                if (options_.beach)
-                    return false;
-                orbitDistance_ =
-                    std::clamp(orbitDistance_ * std::exp(-.14 * wheel.GetYOffset()), 2.15, 14.);
-                return true;
-            });
         }
         dispatcher.Dispatch<KeyPressedEvent>([&](KeyPressedEvent& key) {
             if (key.IsRepeat())
@@ -840,28 +648,23 @@ private:
             case LuxKey::Home:
                 StopLooking();
                 ResetOrbit();
-                if (IsOpenOcean() && options_.view != CameraView::Breakers)
-                    options_.view = options_.beach ? CameraView::Default : CameraView::Swimmer;
+                options_.view = options_.showcase ? CameraView::Breakers : CameraView::Default;
                 break;
             case LuxKey::V:
-                if (!IsOpenOcean())
-                    return false;
                 StopLooking();
-                if (options_.beach) {
-                    if (options_.view == CameraView::Shore)
-                        options_.view = CameraView::Breakers;
-                    else if (options_.view == CameraView::Breakers)
-                        options_.view = CameraView::Aerial;
-                    else
-                        options_.view = options_.view == CameraView::Aerial ? CameraView::Default
-                                                                            : CameraView::Shore;
-                } else {
-                    options_.view = options_.view == CameraView::Shore ? CameraView::Swimmer
-                                                                       : CameraView::Shore;
-                }
+                if (options_.view == CameraView::Breakers)
+                    options_.view = CameraView::Beacon;
+                else if (options_.view == CameraView::Beacon)
+                    options_.view = CameraView::Aerial;
+                else if (options_.view == CameraView::Aerial)
+                    options_.view = CameraView::Default;
+                else if (options_.view == CameraView::Default)
+                    options_.view = CameraView::Shore;
+                else
+                    options_.view = CameraView::Breakers;
                 break;
             case LuxKey::P:
-                if (!options_.beach || !beachProbe_)
+                if (!beachProbe_)
                     return false;
                 return scene_.AddImpulse3D(beachProbe_, {0, 64, 0});
             case LuxKey::N:
@@ -870,14 +673,7 @@ private:
                 ToggleSurfAudio();
                 break;
             case LuxKey::R: {
-                auto& ray = settings_.rayTracing;
-                ray.refractions = ray.waterReflections = !ray.waterReflections;
-                if (options_.beach && !options_.showcase)
-                    ray.shadows = ray.waterReflections;
-                if (options_.cinematic) {
-                    ray.reflections = ray.waterReflections && !options_.showcase;
-                    settings_.waterReflection.temporalAntialiasing = ray.waterReflections;
-                }
+                SetLighting(!settings_.rayTracing.waterReflections);
                 break;
             }
             case LuxKey::C:
@@ -894,9 +690,9 @@ private:
     }
 
     void OnUpdate(double dt) override {
-        if (options_.beach && !IsScripted() && options_.view == CameraView::Breakers) {
+        if (!IsScripted() && options_.view == CameraView::Breakers) {
             UpdateBreakersCamera(dt);
-        } else if (options_.beach && !IsScripted() && GetWindow().HasFocus() &&
+        } else if (!IsScripted() && GetWindow().HasFocus() &&
                    options_.view == CameraView::Default) {
             const auto [dx, dy] = Input::ConsumeMouseDelta();
             if (looking_) {
@@ -911,12 +707,13 @@ private:
             beachEye_ += walking * (3.6 * dt / std::max(1., std::sqrt(walking.Dot(walking))));
             beachEye_.x = std::clamp(beachEye_.x, -24., .5);
             beachEye_.z = std::clamp(beachEye_.z, -34., 23.);
-            const double height = (options_.showcase ? 2.15 : 1.68) +
-                                  std::max(CoastalSeaLevel, TropicalBed(beachEye_.x, beachEye_.z));
+            const double height =
+                (options_.showcase ? 2.15 : 1.68) +
+                std::max(CoastalSeaLevel, Northlight::Bed(beachEye_.x, beachEye_.z));
             beachEye_.y = std::lerp(beachEye_.y, height, 1 - std::exp(-6 * dt));
         }
         if (!paused_ && !options_.benchmark && !IsCapturing())
-            StepLake(dt);
+            StepOcean(dt);
     }
 
     void UpdateBreakersCamera(double dt) {
@@ -940,19 +737,19 @@ private:
         breakersEye_ += movement * (speed * dt / std::max(1., std::sqrt(movement.Dot(movement))));
         breakersEye_.y = std::clamp(
             breakersEye_.y,
-            std::max(TropicalBed(breakersEye_.x, breakersEye_.z), CoastalSeaLevel) + .18, 60.);
+            std::max(Northlight::Bed(breakersEye_.x, breakersEye_.z), CoastalSeaLevel) + .18, 60.);
     }
 
     bool IsScripted() const {
         return options_.benchmark || options_.smoke || IsCapturing();
     }
 
-    void StepLake(double dt) {
+    void StepOcean(double dt) {
         time_ += dt;
         if (time_ - waveSampleTime_ >= 1.0 / 30.0 - 1e-8) {
             const auto start = std::chrono::steady_clock::now();
             if (!ocean_.Update(static_cast<float>(time_)))
-                throw std::runtime_error("Could not sample the animated lake");
+                throw std::runtime_error("Could not sample the animated ocean");
             if (options_.benchmark)
                 benchmarkFftMs_ = std::chrono::duration<double, std::milli>(
                                       std::chrono::steady_clock::now() - start)
@@ -965,31 +762,25 @@ private:
             const auto& body = entity.GetComponent<Rigidbody3DComponent>();
             if (body.type != BodyType::Dynamic)
                 continue;
-            auto sample = LakeSurface(position);
+            auto sample = OceanSurface(position);
             if (!sample)
                 continue;
-            if (IsOpenOcean())
-                sample->velocity.y = std::clamp(sample->velocity.y, -2.4, 2.4);
+            sample->velocity.y = std::clamp(sample->velocity.y, -2.4, 2.4);
             auto impulse =
                 OceanBuoyancyImpulse(*sample, position.y, body.velocity, body.mass, dt, buoyancy);
-            if (IsOpenOcean()) {
-                const double liftBudget =
-                    body.mass * std::max(0., 2.7 - body.velocity.y + 9.81 * dt);
-                impulse.y = std::min(impulse.y, liftBudget);
-            }
+            const double liftBudget = body.mass * std::max(0., 2.7 - body.velocity.y + 9.81 * dt);
+            impulse.y = std::min(impulse.y, liftBudget);
             if (!scene_.AddImpulse3D(entity.GetId(), impulse))
                 throw std::runtime_error("Could not apply buoyancy");
         }
         scene_.OnUpdate(dt);
-        if (swimmer_.IsLoaded())
-            StepSwimmer(dt);
-        if (options_.beach && beachProbe_) {
+        if (beachProbe_) {
             for (auto entity : scene_.GetEntities()) {
                 if (entity.GetId() != beachProbe_)
                     continue;
                 const auto& position = entity.GetComponent<TransformComponent>().position;
                 const auto& body = entity.GetComponent<Rigidbody3DComponent>();
-                const auto surface = LakeSurface(position);
+                const auto surface = OceanSurface(position);
                 const auto sample = surface ? std::optional{LakesideOcean::CoastalWaveBodySample{
                                                   position, body.velocity, *surface}}
                                             : std::nullopt;
@@ -1023,137 +814,46 @@ private:
                 break;
             }
         }
-        if (IsOpenOcean())
-            StepSurfEffects(dt);
+        StepSurfEffects(dt);
     }
 
     OceanSample BreakerAtSurface(Vec3 point) const {
         const float height = coastalBreakerHeight_;
         if (height <= 0 || point.x < -14 - 1.1 * height || point.x > 16 || std::abs(point.z) >= 31)
             return {};
-        if (options_.beach) {
-            double left = point.x;
-            double right = point.x + 1.1 * height;
-            const auto residual = [&](double x) {
-                return x + SampleCoastalSpillingBreakerHorizontal({x, point.z}, time_, height) -
-                       point.x;
-            };
-            if (std::abs(residual(left)) < 1e-5)
-                return SampleCoastalSpillingBreaker({left, point.z}, time_, height);
-            for (int step = 0; step < 10; ++step) {
-                const double middle = (left + right) * .5;
-                if (residual(middle) < 0)
-                    left = middle;
-                else
-                    right = middle;
-            }
-            return SampleCoastalSpillingBreaker({(left + right) * .5, point.z}, time_, height);
-        }
-        const auto separation = [&](double x) {
-            return x + SampleCoastalBreakerHorizontal({x, point.z}, time_, height) - point.x;
+        double left = point.x;
+        double right = point.x + 1.1 * height;
+        const auto residual = [&](double x) {
+            return x + SampleCoastalSpillingBreakerHorizontal({x, point.z}, time_, height) -
+                   point.x;
         };
-        constexpr int intervals = 7;
-        double bestHeight = -1;
-        OceanSample best;
-        double previousResidual = separation(point.x);
-        for (int i = 0; i < intervals; ++i) {
-            double left = point.x + 1.1 * height * i / intervals;
-            double right = point.x + 1.1 * height * (i + 1) / intervals;
-            const double a = previousResidual, b = separation(right);
-            previousResidual = b;
-            if ((a < 0) != (b < 0)) {
-                for (int step = 0; step < 10; ++step) {
-                    const double middle = (left + right) * .5;
-                    if ((separation(middle) < 0) == (a < 0))
-                        left = middle;
-                    else
-                        right = middle;
-                }
-            } else if (a == 0) {
-                right = left;
-            } else if (b == 0) {
-                left = right;
-            } else {
-                continue;
-            }
-            const auto wave = SampleCoastalBreaker({(left + right) * .5, point.z}, time_, height);
-            if (wave.displacement.y > bestHeight) {
-                bestHeight = wave.displacement.y;
-                best = wave;
-            }
+        if (std::abs(residual(left)) < 1e-5)
+            return SampleCoastalSpillingBreaker({left, point.z}, time_, height);
+        for (int step = 0; step < 10; ++step) {
+            const double middle = (left + right) * .5;
+            if (residual(middle) < 0)
+                left = middle;
+            else
+                right = middle;
         }
-        return best;
+        return SampleCoastalSpillingBreaker({(left + right) * .5, point.z}, time_, height);
     }
 
-    std::optional<OceanSample> LakeSurface(Vec3 point) const {
+    std::optional<OceanSample> OceanSurface(Vec3 point) const {
         const auto breaker = BreakerAtSurface(point);
         auto wave = ocean_.SampleAtSurface(
             {point.x - breaker.displacement.x + HalfPatch, point.z + HalfPatch});
         if (wave) {
             wave->displacement.y += wave->velocity.y * (time_ - waveSampleTime_);
-            if (IsOpenOcean()) {
-                wave->displacement.y += CoastalSeaLevel;
-                wave->displacement += breaker.displacement;
-                wave->velocity += breaker.velocity;
-                wave->normal = (wave->normal + breaker.normal - Vec3{0, 1, 0}).Normalized();
-                wave->foam = std::max(wave->foam, breaker.foam);
-            }
-            if (options_.beach && wave->displacement.y <= TropicalBed(point.x, point.z))
+            wave->displacement.y += CoastalSeaLevel;
+            wave->displacement += breaker.displacement;
+            wave->velocity += breaker.velocity;
+            wave->normal = (wave->normal + breaker.normal - Vec3{0, 1, 0}).Normalized();
+            wave->foam = std::max(wave->foam, breaker.foam);
+            if (wave->displacement.y <= Northlight::Bed(point.x, point.z))
                 return std::nullopt;
         }
         return wave;
-    }
-
-    void StepSwimmer(double dt) {
-        previousSwimmerPosition_ = swimmerPosition_;
-        previousSwimmerYaw_ = swimmerYaw_;
-        const bool scripted = IsScripted();
-        Vec3 direction;
-        if (scripted) {
-            direction = {std::sin(swimmerYaw_), 0, std::cos(swimmerYaw_)};
-        } else {
-            const auto key = [](LuxKey code) { return int(Input::IsKeyPressed(code)); };
-            const Vec3 forward{-std::sin(orbitYaw_), 0, -std::cos(orbitYaw_)};
-            const Vec3 right{-forward.z, 0, forward.x};
-            direction = forward * double(key(LuxKey::W) - key(LuxKey::S)) +
-                        right * double(key(LuxKey::D) - key(LuxKey::A));
-        }
-        const bool moving = direction.Dot(direction) > 0;
-        const auto wave = LakeSurface(swimmerPosition_).value_or(OceanSample{});
-        const double stroke = .88 + .16 * std::sin(time_ * Tau / 1.4);
-        if (moving) {
-            direction = direction.Normalized();
-            if (!scripted) {
-                const auto target = std::atan2(direction.x, direction.z);
-                swimmerYaw_ += std::remainder(target - swimmerYaw_, Tau) * (1 - std::exp(-11 * dt));
-            }
-            swimmerPosition_ += direction * (stroke * dt);
-        }
-        swimmerPosition_ += Vec3{wave.velocity.x, 0, wave.velocity.z} * (.22 * dt);
-        const auto surface = LakeSurface(swimmerPosition_).value_or(OceanSample{});
-        const double height = surface.displacement.y - (moving ? .18 : .55);
-        const double weight = dt > 0 ? 1 - std::exp(-10 * dt) : 1;
-        swimmerPosition_.y = std::lerp(swimmerPosition_.y, height, weight);
-        const auto motion = moving ? Swimmer::Motion::Swim : Swimmer::Motion::Tread;
-        swimmer_.Advance(motion, dt, 1);
-        swimmingSpeed_ = moving ? stroke : 0;
-    }
-
-    void MakeWake(GpuDevice& gpu) {
-        std::vector<uint32> indices;
-        for (uint32 band = 0; band < WakeBands; ++band) {
-            for (uint32 segment = 0; segment < WakeSegments; ++segment) {
-                const uint32 a = WakeRows * (band * (WakeSegments + 1) + segment);
-                for (uint32 row = 0; row + 1 < WakeRows; ++row) {
-                    const uint32 start = a + row, next = start + WakeRows;
-                    indices.insert(indices.end(),
-                                   {start, start + 1, next, start + 1, next + 1, next});
-                }
-            }
-        }
-        UpdateWakeVertices();
-        if (!wake_.Initialize(gpu, wakeVertices_, indices))
-            throw std::runtime_error("Could not upload the water wake");
     }
 
     static void MakeSurfTexture(GpuDevice& gpu, GpuTexture& texture, bool surfaceFoam) {
@@ -1207,41 +907,16 @@ private:
 
     std::optional<Vec3> FindBreakerTip(double z) const {
         const float height = coastalBreakerHeight_;
-        if (options_.beach) {
-            const auto x = CoastalSpillingCrestX(z, time_, height);
-            if (!x)
-                return std::nullopt;
-            const auto crest = SampleCoastalSpillingBreaker({*x, z}, time_, height);
-            const auto wave = ocean_.SampleAtSurface({*x + HalfPatch, z + HalfPatch});
-            if (!wave)
-                return std::nullopt;
-            const double surface = CoastalSeaLevel + crest.displacement.y + wave->displacement.y +
-                                   wave->velocity.y * (time_ - waveSampleTime_);
-            return Vec3{*x + crest.displacement.x, surface, z};
-        }
-        constexpr double start = -14, stride = .42;
-        const auto displacedX = [&](double x) {
-            return x + SampleCoastalBreakerHorizontal({x, z}, time_, height);
-        };
-        double before = start, middle = displacedX(start + stride);
-        for (double x = start + 2 * stride; x <= 9; x += stride) {
-            const double after = displacedX(x);
-            if (middle < before && middle <= after) {
-                const double adjust = (before - after) / (2 * (before - 2 * middle + after));
-                const double tipX = x - stride + std::clamp(adjust, -.5, .5) * stride;
-                const auto lip = SampleCoastalBreaker({tipX, z}, time_, height);
-                const auto wave = ocean_.SampleAtSurface({tipX + HalfPatch, z + HalfPatch});
-                if (!wave || lip.foam < .28)
-                    break;
-                return Vec3{tipX + lip.displacement.x,
-                            CoastalSeaLevel + lip.displacement.y + wave->displacement.y +
-                                wave->velocity.y * (time_ - waveSampleTime_),
-                            z};
-            }
-            before = middle;
-            middle = after;
-        }
-        return std::nullopt;
+        const auto x = CoastalSpillingCrestX(z, time_, height);
+        if (!x)
+            return std::nullopt;
+        const auto crest = SampleCoastalSpillingBreaker({*x, z}, time_, height);
+        const auto wave = ocean_.SampleAtSurface({*x + HalfPatch, z + HalfPatch});
+        if (!wave)
+            return std::nullopt;
+        const double surface = CoastalSeaLevel + crest.displacement.y + wave->displacement.y +
+                               wave->velocity.y * (time_ - waveSampleTime_);
+        return Vec3{*x + crest.displacement.x, surface, z};
     }
 
     void EmitBeachSpill(double dt) {
@@ -1249,7 +924,7 @@ private:
             auto& emitter = breakerSites_[site];
             const double z = -23.5 + site * 2.12 + .38 * std::sin(3.73 * site);
             const auto tip = FindBreakerTip(z);
-            if (!tip || tip->y <= TropicalBed(tip->x, tip->z) + .05) {
+            if (!tip || tip->y <= Northlight::Bed(tip->x, tip->z) + .05) {
                 emitter.tipHeight.reset();
                 continue;
             }
@@ -1299,73 +974,16 @@ private:
                  gust + 1.75 * (SurfRandom() - .5)},
                 0,
                 mist ? .46 + .53 * SurfRandom() : .34 + .39 * SurfRandom(),
-                mist ? .55 + 1.06 * size : .026 + .16 * size * size,
+                mist ? .55 + 1.06 * size
+                     : (.026 + .16 * size * size) * (options_.showcase ? .42 : 1.),
                 mist ? .18 + .38 * (size + impact) : .68 + .31 * size,
                 mist};
-    }
-
-    void EmitSurfSpray(double dt) {
-        if (options_.beach) {
-            EmitBeachSpill(dt);
-            return;
-        }
-        for (size_t site = 0; site < breakerSites_.size(); ++site) {
-            auto& emitter = breakerSites_[site];
-            const double z = -23.5 + site * 2.12 + .38 * std::sin(3.73 * site);
-            const auto tip = FindBreakerTip(z);
-            const double fall = tip && emitter.tipHeight
-                                    ? std::clamp((*emitter.tipHeight - tip->y) / (3 * dt), 0., 1.)
-                                    : 0.;
-            emitter.tipHeight = tip ? std::optional{tip->y} : std::nullopt;
-            emitter.contact += emitter.drift * dt;
-            emitter.impact *= std::exp(-6.2 * dt);
-            if (tip && fall > .12) {
-                const Vec3 front = *tip - Vec3{.24, 0, 0};
-                if (const auto water = LakeSurface(front)) {
-                    const double gap = tip->y - water->displacement.y;
-                    emitter.lip += dt * 28. * fall * std::clamp(gap * 1.7, 0., 1.);
-                    while (emitter.lip >= 1) {
-                        emitter.lip -= 1;
-                        SpawnSurfDrop(*tip, false);
-                    }
-                    const double impact = fall * std::max(0., 1. - std::abs(gap - .035) / .43);
-                    if (impact > .25 && impact >= emitter.impact) {
-                        emitter.impact = impact;
-                        emitter.contact = {front.x, water->displacement.y, front.z};
-                        emitter.drift = {-.8 + .22 * water->velocity.x, 0, .24 * water->velocity.z};
-                    }
-                }
-            }
-            if (emitter.impact < .06)
-                continue;
-            if (const auto water = LakeSurface(emitter.contact))
-                emitter.contact.y = water->displacement.y;
-            emitter.splash += dt * 165. * emitter.impact;
-            emitter.foam += dt * 48. * emitter.impact;
-            while (emitter.splash >= 1) {
-                emitter.splash -= 1;
-                SpawnSurfDrop(emitter.contact, true);
-            }
-            while (emitter.foam >= 1) {
-                emitter.foam -= 1;
-                const Vec3 origin = emitter.contact +
-                                    Vec3{-.10 - .34 * SurfRandom(), 0, 1.70 * (SurfRandom() - .5)};
-                auto& patch = foamPatches_[nextFoam_++ % foamPatches_.size()];
-                patch = {origin,
-                         emitter.drift + Vec3{-.65 * SurfRandom(), 0, .68 * (SurfRandom() - .5)},
-                         0,
-                         2.4 + 1.7 * SurfRandom(),
-                         .75 + 1.05 * SurfRandom(),
-                         Tau * .25 + .95 * (SurfRandom() - .5),
-                         .83 + .16 * SurfRandom()};
-            }
-        }
     }
 
     void SpawnSurfDrop(Vec3 source, bool splash) {
         const double size = SurfRandom();
         const bool plume = splash && size > .70;
-        const double lift = options_.beach ? .48 : 1.;
+        const double lift = .48;
         auto& drop = surfDrops_[nextDrop_++ % surfDrops_.size()];
         drop = {source + Vec3{-.16 - (splash ? .50 : .18) * SurfRandom(),
                               .07 + (plume ? .28 : .12) * SurfRandom(),
@@ -1386,10 +1004,8 @@ private:
             patch.age += dt;
             patch.position += patch.velocity * dt;
             patch.velocity = patch.velocity * std::exp(-.82 * dt);
-            if (options_.beach) {
-                const double backwash = std::clamp(patch.age * 1.5 - .28, 0., 1.);
-                patch.velocity.x += dt * .77 * backwash;
-            }
+            const double backwash = std::clamp(patch.age * 1.5 - .28, 0., 1.);
+            patch.velocity.x += dt * .77 * backwash;
         }
         for (auto& drop : surfDrops_) {
             if (drop.age >= drop.lifetime)
@@ -1402,15 +1018,15 @@ private:
             }
             drop.velocity.y -= 9.81 * dt;
             drop.position += drop.velocity * dt;
-            if (options_.beach && drop.velocity.y < 0 &&
-                drop.position.y < TropicalBed(drop.position.x, drop.position.z)) {
+            if (drop.velocity.y < 0 &&
+                drop.position.y < Northlight::Bed(drop.position.x, drop.position.z)) {
                 drop.age = drop.lifetime;
                 continue;
             }
             if (drop.velocity.y >= 0 ||
                 drop.position.y > CoastalSeaLevel + coastalBreakerHeight_ * 1.6)
                 continue;
-            const auto surface = LakeSurface(drop.position);
+            const auto surface = OceanSurface(drop.position);
             if (!surface || drop.position.y > surface->displacement.y)
                 continue;
 
@@ -1430,7 +1046,7 @@ private:
         }
         sprayStep_ += dt;
         if (sprayStep_ >= 1. / 30. - 1e-8) {
-            EmitSurfSpray(sprayStep_);
+            EmitBeachSpill(sprayStep_);
             sprayStep_ = 0.;
         }
     }
@@ -1475,7 +1091,8 @@ private:
                              2.4 * std::sqrt(std::max(.06, moment.y - center.y * center.y)),
                              2.4 * std::sqrt(std::max(.16, moment.z - center.z * center.z))};
             const auto extinction =
-                std::min(.23, .19 * cloud.weight / (radii.x * radii.y * radii.z));
+                std::min(.23, .19 * cloud.weight / (radii.x * radii.y * radii.z)) *
+                (options_.showcase ? .42 : 1.);
             if (renderer_.DrawFogVolume({{center.x, center.y, center.z},
                                          1.f,
                                          static_cast<float>(extinction),
@@ -1506,6 +1123,8 @@ private:
                 if (options_.cinematic) {
                     const double depth = (camera.GetPosition() - drop.position).Dot(face);
                     nearFade = std::clamp((depth - .35) / (drop.mist ? 2.0 : .62), 0., 1.);
+                    if (options_.showcase && !drop.mist)
+                        nearFade *= std::clamp((depth - 1.) / 2., 0., 1.);
                 }
                 const double spriteFraction = drop.mist && options_.cinematic ? .52 : 1.;
                 const float alpha = static_cast<float>(drop.opacity * fadeIn * (1 - amount) *
@@ -1523,7 +1142,7 @@ private:
                 const auto& patch = foamPatches_[i];
                 const bool alive = patch.age < patch.lifetime;
                 const double amount = alive ? patch.age / patch.lifetime : 1;
-                const auto wave = alive ? LakeSurface(patch.position) : std::nullopt;
+                const auto wave = alive ? OceanSurface(patch.position) : std::nullopt;
                 const Vec3 normal = wave ? wave->normal : Vec3{0, 1, 0};
                 const double layFlat = std::clamp((normal.y - .25) * 2.2, 0., 1.);
                 const double alpha =
@@ -1539,10 +1158,9 @@ private:
                     if (wave)
                         p.y = wave->displacement.y + .016 -
                               offset.Dot(normal) / std::max(.48, normal.y);
-                    double wet = 1.;
-                    if (options_.beach)
-                        wet = wave ? std::clamp((p.y - TropicalBed(p.x, p.z) - .014) / .07, 0., 1.)
-                                   : 0.;
+                    const double wet =
+                        wave ? std::clamp((p.y - Northlight::Bed(p.x, p.z) - .014) / .07, 0., 1.)
+                             : 0.;
                     surfaceFoamVertices_[i * 4 + c] = {
                         p, normal, uv, {.83f, .90f, .96f, static_cast<float>(alpha * wet)}};
                 }
@@ -1572,44 +1190,6 @@ private:
         return entity == beachProbe_ ? Vec3{1, .48, .12} : Vec3{.22, .85, .64};
     }
 
-    void UpdateWakeVertices() {
-        const Vec3 front{std::sin(swimmerYaw_), 0, std::cos(swimmerYaw_)};
-        const Vec3 side{front.z, 0, -front.x};
-        for (uint32 band = 0; band < WakeBands; ++band) {
-            const double travel = std::fmod(time_ * .9 + double(band) / WakeBands, 1.);
-            const double flow = std::clamp(swimmingSpeed_, 0., 1.);
-            const double reach = .40 + travel * (.63 + flow * .59);
-            for (uint32 segment = 0; segment <= WakeSegments; ++segment) {
-                const double fraction = double(segment) / WakeSegments;
-                const double angle = (fraction - .5) * (Tau * .88);
-                const Vec3 direction = (front * std::cos(angle) + side * std::sin(angle));
-                const double ripple = .072 * std::sin(5 * angle - 5 * travel + band) +
-                                      .027 * std::sin(11 * angle + 3 * travel);
-                const double width =
-                    (.063 + .055 * travel) * (.78 + .22 * std::sin(4 * angle + band * 1.7));
-                auto center =
-                    swimmerPosition_ + direction * (reach + ripple) - front * (flow * travel * .95);
-                const auto surface = LakeSurface(center);
-                const Vec3 normal = surface ? surface->normal : Vec3{0, 1, 0};
-                center.y = (surface ? surface->displacement.y : CoastalSeaLevel) + .018;
-                const double breakup = std::clamp(.62 + .31 * std::sin(6 * angle + 7 * travel) +
-                                                      .18 * std::sin(13 * angle - band),
-                                                  .14, 1.);
-                const double opacity = (1 - travel) * std::sin(fraction * std::numbers::pi) *
-                                       breakup * (.16 + flow * .36) *
-                                       std::clamp((normal.y - .32) * 2.1, 0., 1.);
-                for (uint32 row = 0; row < WakeRows; ++row) {
-                    const auto offset = direction * (width * (double(row) / (WakeRows - 1) - .5));
-                    auto point = center + offset;
-                    point.y -= offset.Dot(normal) / std::max(.48, normal.y);
-                    const auto index = WakeRows * (band * (WakeSegments + 1) + segment) + row;
-                    wakeVertices_[index] = {
-                        point, normal, {}, {.74f, .86f, .90f, row == 1 ? float(opacity) : 0.f}};
-                }
-            }
-        }
-    }
-
     void OnRender(float) override {
         auto& gpu = GetGpuDevice();
         if (options_.benchmark)
@@ -1617,18 +1197,19 @@ private:
         if (options_.benchmark && benchmarkFrames_) {
             benchmarkFftMs_ = 0;
             const auto start = std::chrono::steady_clock::now();
-            StepLake(GetFixedUpdateStep());
+            StepOcean(GetFixedUpdateStep());
             benchmarkSimulationMs_ =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
                     .count();
         }
         const double blend = IsScripted() || paused_ ? 1. : GetRenderInterpolationAlpha();
         const double renderTime = std::max(0., time_ - (1 - blend) * GetFixedUpdateStep());
-        const auto actorPosition =
-            previousSwimmerPosition_ + (swimmerPosition_ - previousSwimmerPosition_) * blend;
-        const double actorYaw = std::lerp(previousSwimmerYaw_, swimmerYaw_, blend);
+        settings_.weatherTime = renderTime;
+        const auto beforeOcean = gpu.GetFrameStats().computeDispatches;
         if (!water_.UpdateOcean(static_cast<float>(renderTime)))
             throw std::runtime_error("GPU FFT dispatch failed: " + gpu.GetLastError());
+        if (gpu.GetFrameStats().computeDispatches == beforeOcean + 3)
+            ++waveUpdates_;
         uint32 width = 0, height = 0;
         GetWindow().GetFramebufferSize(width, height);
         if (options_.benchmark) {
@@ -1640,101 +1221,75 @@ private:
                 throw std::runtime_error("Framebuffer size changed during the benchmark");
             }
         }
-        const double sceneFov = options_.cinematic                     ? 51
-                                : options_.view == CameraView::Swimmer ? 49
-                                                                       : 58;
+        const double sceneFov = options_.cinematic ? 51 : 58;
         const double fov = options_.view == CameraView::Aerial     ? 47
                            : options_.view == CameraView::Breakers ? 43
                                                                    : sceneFov;
         PerspectiveCamera camera(ToRadians(fov), double(std::max(1u, width)) / std::max(1u, height),
-                                 .08, IsOpenOcean() ? CoastHorizon : 240);
-        const double drift = .35 * std::sin(.11 * time_);
-        camera.SetPosition({3.9 + drift, 1.53 + .09 * std::sin(.23 * time_), 12.7});
-        camera.SetTarget({-4, 1.25, -47});
-        if (options_.beach) {
-            if (options_.view == CameraView::Aerial) {
-                constexpr double z = 12;
-                const double x = TropicalShoreline(z) + 1.4;
-                camera.SetUp({0, 0, 1});
-                camera.SetPosition({x, 37, z});
-                camera.SetTarget({x, CoastalSeaLevel, z});
-            } else if (options_.view == CameraView::Breakers) {
-                const bool scripted = IsScripted();
-                Vec3 eye = scripted ? (options_.shallowInspection ? ShallowsEye : BreakersEye)
-                                    : previousBreakersEye_ + (breakersEye_ - previousBreakersEye_) *
-                                                                 GetRenderInterpolationAlpha();
-                if (options_.benchmark && !options_.shallowInspection)
-                    eye += Vec3{1.2 * std::sin(.55 * time_), .22 * std::sin(.38 * time_),
-                                3 * (std::cos(.35 * time_) - 1)};
-                if (const auto surface = LakeSurface(eye))
-                    eye.y = std::max(eye.y, surface->displacement.y + (scripted ? .38 : .18));
-                camera.SetPosition(eye);
-                const double cosPitch = std::cos(breakersPitch_);
-                camera.SetTarget(
-                    scripted
-                        ? (options_.shallowInspection ? ShallowsTarget : BreakersTarget)
-                        : eye + Vec3{std::sin(breakersYaw_) * cosPitch, std::sin(breakersPitch_),
-                                     -std::cos(breakersYaw_) * cosPitch});
-            } else if (options_.view == CameraView::Shore) {
-                camera.SetPosition({-10.8, 1.65, 3.2});
-                camera.SetTarget({10, .48, -23});
-            } else if (options_.view == CameraView::Waterline) {
-                Vec3 eye = options_.cinematic ? Vec3{-12.2, 1.36, 10.1} : Vec3{-7.2, .79, 5.0};
-                if (const auto surface = LakeSurface(eye))
-                    eye.y = std::max(eye.y, surface->displacement.y + .24);
-                camera.SetPosition(eye);
-                camera.SetTarget(options_.cinematic ? Vec3{11, eye.y - .34, -21}
-                                                    : Vec3{18, eye.y - .23, -18});
-            } else {
-                camera.SetPosition(beachEye_);
-                const double yaw = beachYaw_ + (options_.benchmark ? .07 * std::sin(time_) : 0);
-                camera.SetTarget(beachEye_ + Vec3{std::sin(yaw) * std::cos(beachPitch_),
-                                                  std::sin(beachPitch_),
-                                                  -std::cos(yaw) * std::cos(beachPitch_)});
-            }
-        } else if (options_.view == CameraView::Shore) {
-            camera.SetPosition(IsOpenOcean() ? Vec3{-13.2, 1.85 + CoastalSeaLevel, -16.5}
-                                             : Vec3{-7, 2.2, 7});
-            camera.SetTarget(IsOpenOcean() ? Vec3{-9.95, .38, 7.5} : Vec3{-15, -.15, -12});
-        } else if (options_.view == CameraView::Waterline) {
-            camera.SetPosition({4, .48, 12.7});
-            camera.SetTarget({-4, .60, -47});
-        } else if (options_.view == CameraView::Swimmer) {
-            if (looking_) {
-                const auto [dx, dy] = Input::ConsumeMouseDelta();
-                orbitYaw_ = std::remainder(orbitYaw_ - dx * .005, Tau);
-                orbitPitch_ = std::clamp(orbitPitch_ + dy * .004, -.04, 1.15);
-            }
-            const double followHeight =
-                .42 + CoastalSeaLevel + .74 * std::max(0., actorPosition.y - CoastalSeaLevel - .06);
-            const Vec3 center{actorPosition.x, followHeight, actorPosition.z};
-            const double shotYaw = orbitYaw_ + .0045 * sequenceFrame_;
-            const auto radius = orbitDistance_ * std::cos(orbitPitch_);
-            auto eye =
-                center + Vec3{std::sin(shotYaw) * radius, std::sin(orbitPitch_) * orbitDistance_,
-                              std::cos(shotYaw) * radius};
-            const double surface = LakeSurface(eye).value_or(OceanSample{}).displacement.y;
-            eye.y = std::max(eye.y, surface + .20);
+                                 .08, CoastHorizon);
+        camera.SetHistoryId(1 + static_cast<uint64>(options_.view));
+        if (options_.view == CameraView::Beacon) {
+            const double a = .47 + .48 * std::sin(renderTime * .12);
+            const Vec3 offset{43 * std::sin(a), 7 + 2.1 * std::sin(.19 * renderTime),
+                              43 * std::cos(a)};
+            camera.SetPosition(Northlight::Tower + offset);
+            camera.SetTarget(Northlight::Tower + Vec3{6, 1.4, -3});
+        } else if (options_.view == CameraView::Aerial) {
+            constexpr double z = 12;
+            const double x = Northlight::Shoreline(z) + 1.4;
+            camera.SetUp({0, 0, 1});
+            camera.SetPosition({x, 37, z});
+            camera.SetTarget({x, CoastalSeaLevel, z});
+        } else if (options_.view == CameraView::Breakers) {
+            const bool scripted = IsScripted();
+            Vec3 eye = scripted ? (options_.shallowInspection ? ShallowsEye : BreakersEye)
+                                : previousBreakersEye_ + (breakersEye_ - previousBreakersEye_) *
+                                                             GetRenderInterpolationAlpha();
+            if (options_.benchmark && !options_.shallowInspection)
+                eye += Vec3{1.2 * std::sin(.55 * time_), .22 * std::sin(.38 * time_),
+                            3 * (std::cos(.35 * time_) - 1)};
+            if (const auto surface = OceanSurface(eye))
+                eye.y = std::max(eye.y, surface->displacement.y + (scripted ? .38 : .18));
             camera.SetPosition(eye);
-            camera.SetTarget(center);
+            const double cosPitch = std::cos(breakersPitch_);
+            camera.SetTarget(
+                scripted ? (options_.shallowInspection ? ShallowsTarget : BreakersTarget)
+                         : eye + Vec3{std::sin(breakersYaw_) * cosPitch, std::sin(breakersPitch_),
+                                      -std::cos(breakersYaw_) * cosPitch});
+        } else if (options_.view == CameraView::Shore) {
+            camera.SetPosition({-9.15, 2.1, 9.5});
+            camera.SetTarget({11, 1.4, -28});
+        } else if (options_.view == CameraView::Waterline) {
+            Vec3 eye = options_.cinematic ? Vec3{-12.2, 1.36, 10.1} : Vec3{-7.2, .79, 5.0};
+            if (const auto surface = OceanSurface(eye))
+                eye.y = std::max(eye.y, surface->displacement.y + .24);
+            camera.SetPosition(eye);
+            camera.SetTarget(options_.cinematic ? Vec3{11, eye.y - .34, -21}
+                                                : Vec3{18, eye.y - .23, -18});
+        } else {
+            camera.SetPosition(beachEye_);
+            const double yaw = beachYaw_ + (options_.benchmark ? .07 * std::sin(time_) : 0);
+            camera.SetTarget(beachEye_ + Vec3{std::sin(yaw) * std::cos(beachPitch_),
+                                              std::sin(beachPitch_),
+                                              -std::cos(yaw) * std::cos(beachPitch_)});
         }
         if (!gpu.Clear(.22f, .31f, .40f, 1))
-            throw std::runtime_error("Could not clear the lakeside frame: " + gpu.GetLastError());
-        std::optional<CoastalWaterFrame> coastalWater;
-        if (IsOpenOcean())
-            coastalWater = CoastalWaterFrame{static_cast<float>(std::fmod(renderTime, 256.)),
-                                             coastalBreakerHeight_, options_.beach ? 1.f : 0.f};
+            throw std::runtime_error("Could not clear the coastal frame: " + gpu.GetLastError());
+        const CoastalWaterFrame coastalWater{static_cast<float>(std::fmod(renderTime, 256.)),
+                                             coastalBreakerHeight_, 1.f};
         const auto entities = scene_.GetEntities();
-        std::array<PointLight, 3> signals{};
+        std::array<PointLight, 4> signals{};
         size_t signalCount = 0;
+        signals[signalCount++] = Northlight::Beacon(renderTime);
         if (options_.showcase)
             for (auto entity : entities) {
                 if (entity.GetComponent<Rigidbody3DComponent>().type != BodyType::Dynamic ||
                     signalCount == signals.size())
                     continue;
                 const auto& p = entity.GetComponent<TransformComponent>().position;
-                signals[signalCount++] = {p + Vec3{0, .47, 0}, BuoySignalColor(entity.GetId()),
-                                          6.5f, 6.f};
+                const auto wave = OceanSurface(p);
+                const Vec3 up = wave ? wave->normal.Normalized() : Vec3{0, 1, 0};
+                signals[signalCount++] = {p + up * .47, BuoySignalColor(entity.GetId()), 6.5f, 6.f};
             }
         renderer_.BeginScene(camera, settings_, options_.cinematic ? .96f : .9f,
                              std::span(signals).first(signalCount), coastalWater);
@@ -1742,125 +1297,48 @@ private:
                            ? SubmitSeaMist()
                            : 0;
         const auto shoreStart = options_.benchmark ? SDL_GetTicksNS() : 0;
-        if (options_.beach)
-            tropicalShore_.Draw(renderer_, options_.showcase);
+        cape_.Draw(renderer_, renderTime);
         if (options_.benchmark)
             benchmarkShoreMs_ = double(SDL_GetTicksNS() - shoreStart) / 1e6;
-        if (!IsOpenOcean()) {
-            Material3D earth;
-            earth.alphaMode = MaterialAlphaMode::Opaque;
-            earth.roughness = .83f;
-            renderer_.DrawMesh(terrain_, Mat4::Identity(), shore_);
-            for (int i = 0; i < 35; ++i) {
-                const double z = 2.5 - i * 2.8;
-                const double x = Shore(z) + 1.3 * std::sin(2.4 * i);
-                const double size = .55 + .8 * (.5 + .5 * std::sin(i * 2.283));
-                renderer_.DrawMesh(rock_,
-                                   Mat4::Translate({x, LakeBed(x, z), z}) *
-                                       Mat4::RotateY(i * 2.399) *
-                                       Mat4::Scale({size * 1.35, size, size}),
-                                   earth);
-            }
-            for (int i = 0; i < 55; ++i) {
-                const double scatter = .5 + .5 * std::sin(i * 2.399);
-                const double z =
-                    i < 27 ? 5 - (i * 3.8) : FarShore(i * 3.5 - 115) - 5 - scatter * 24;
-                const double x = i < 27 ? Shore(z) - 5 - scatter * 13 : i * 3.5 - 115;
-                const double h = 2.15 + 2.9 * scatter;
-                const auto transform = Mat4::Translate({x, LakeBed(x, z), z}) *
-                                       Mat4::RotateY(i * 1.89) * Mat4::Scale({.75 * h, h, .75 * h});
-                renderer_.DrawMesh(trunk_, transform, earth);
-                renderer_.DrawMesh(tree_, transform, earth);
-            }
-        }
-        Material3D marker;
-        marker.alphaMode = MaterialAlphaMode::Opaque;
-        marker.roughness = .33f;
         for (auto entity : entities) {
             if (entity.GetComponent<Rigidbody3DComponent>().type != BodyType::Dynamic)
                 continue;
             const auto& p = entity.GetComponent<TransformComponent>().position;
-            const auto sample = LakeSurface(p);
-            const Vec3 n = sample ? sample->normal : Vec3{0, 1, 0};
-            renderer_.DrawMesh(buoy_,
-                               Mat4::Translate(p) * Mat4::RotateX(std::atan2(n.z, n.y)) *
-                                   Mat4::RotateZ(-std::atan2(n.x, n.y)),
-                               marker);
-            if (options_.showcase) {
-                Material3D housing;
-                housing.albedoColor = {.09, .11, .12, 1};
-                housing.metallic = .7f;
-                housing.roughness = .43f;
-                renderer_.DrawCube(p + Vec3{0, .40, 0}, {.09, .15, .09}, housing);
-                renderer_.DrawCube(p + Vec3{0, .53, 0}, {.16, .034, .16}, housing);
-                Material3D lens;
-                lens.albedoColor = {.10, .10, .10, 1};
-                lens.emissive = BuoySignalColor(entity.GetId()) * 5.5;
-                renderer_.DrawCube(p + Vec3{0, .482, 0}, {.115, .078, .115}, lens);
-            }
+            const auto wave = OceanSurface(p);
+            cape_.DrawBuoy(renderer_, p, wave ? wave->normal : Vec3{0, 1, 0},
+                           BuoySignalColor(entity.GetId()));
         }
-        if (swimmer_.IsLoaded())
-            swimmer_.Draw(renderer_, actorPosition, actorYaw);
         auto water = WaterSurface::MakeMaterial();
-        water.water->absorption = {.42, .145, .086};
-        water.roughness = .055f;
-        water.normalScale = .22f;
         Vec3 waterCenter;
-        if (IsOpenOcean()) {
-            const auto snap = [](double value) { return std::floor(value / Patch + .5) * Patch; };
-            waterCenter = {snap(camera.GetPosition().x), CoastalSeaLevel,
-                           snap(camera.GetPosition().z)};
-            water.albedoColor = {.034f, .22f, .40f, .12f};
-            water.water->absorption = {.64, .23, .15};
-            water.roughness = .096f;
-            water.normalScale = .34f;
-            if (options_.beach) {
-                water.albedoColor = {.035f, .365f, .345f, .93f};
-                water.water->absorption = {.53f, .101f, .088f};
-                water.roughness = .085f;
-                water.normalScale = .29f;
-                water.specularAntialiasing = true;
-            }
-            if (options_.cinematic) {
-                water.albedoColor = {.026f, .214f, .289f, .95f};
-                water.water->absorption = {.48, .103, .087};
-                water.roughness = .077f;
-                water.normalScale = .36f;
-            }
-            if (options_.showcase) {
-                water.albedoColor = {.019, .245, .305, .95};
-                water.water->absorption = {.54, .108, .076};
-                water.roughness = .095f;
-                water.normalScale = .32f;
-            }
-            auto distant = water;
-            distant.roughness = .10f;
-            renderer_.DrawMesh(horizon_, Mat4::Translate(waterCenter), distant);
-            water.doubleSided = true;
+        const auto snap = [](double value) { return std::floor(value / Patch + .5) * Patch; };
+        waterCenter = {snap(camera.GetPosition().x), CoastalSeaLevel, snap(camera.GetPosition().z)};
+        water.albedoColor = {.035f, .365f, .345f, .93f};
+        water.water->absorption = {.53f, .101f, .088f};
+        water.roughness = .085f;
+        water.normalScale = .29f;
+        water.specularAntialiasing = true;
+        if (options_.cinematic) {
+            water.albedoColor = {.026f, .214f, .289f, .95f};
+            water.water->absorption = {.48, .103, .087};
+            water.roughness = .077f;
+            water.normalScale = .36f;
         }
-        for (int row = FirstWaterRow; row <= (IsOpenOcean() ? LastCoastalWaterRow : 0); ++row)
+        if (options_.showcase) {
+            water.albedoColor = {.015f, .30f, .37f, .94f};
+            water.water->absorption = {.61, .132, .087};
+            water.roughness = .09f;
+            water.normalScale = .47f;
+        }
+        auto distant = water;
+        distant.roughness = .10f;
+        renderer_.DrawMesh(horizon_, Mat4::Translate(waterCenter), distant);
+        water.doubleSided = true;
+        for (int row = FirstWaterRow; row <= LastCoastalWaterRow; ++row)
             for (int column = -1; column <= 1; ++column)
                 renderer_.DrawMeshWithTextures(
                     water_, Mat4::Translate(waterCenter + Vec3{column * Patch, 0, row * Patch}),
                     water, {.normal = &capillary_});
-        if (swimmer_.IsLoaded()) {
-            const double tick = std::floor(time_ * 30);
-            if (tick != wakeTick_) {
-                UpdateWakeVertices();
-                if (wake_.Stage(wakeVertices_)) {
-                    wake_.Publish();
-                    wakeTick_ = tick;
-                } else if (!gpu.IsReady()) {
-                    throw std::runtime_error("Could not update the water wake");
-                }
-            }
-            Material3D foam;
-            foam.alphaMode = MaterialAlphaMode::Blend;
-            foam.roughness = .82f;
-            renderer_.DrawMesh(wake_.Current(), Mat4::Identity(), foam);
-        }
-        if (IsOpenOcean())
-            DrawSurfEffects(camera, renderTime);
+        DrawSurfEffects(camera, renderTime);
         const auto sceneSubmitStart = options_.benchmark ? SDL_GetTicksNS() : 0;
         renderer_.EndScene();
         if (options_.benchmark) {
@@ -1868,18 +1346,22 @@ private:
             benchmarkSceneSubmitMs_ = double(benchmarkRenderEnd_ - sceneSubmitStart) / 1e6;
         }
         const auto stats = gpu.GetFrameStats();
-        if (IsCapturing() && renderer_.IsEnvironmentReady() && stats.waterReflectionPasses == 1 &&
-            (!options_.cinematic || renderer_.IsWaterReflectionReady())) {
+        if (IsCapturing() && SceneReady(stats)) {
             const unsigned stableFrames = options_.cinematic ? 24 : 10;
-            if (options_.beach && settings_.temporalAntialiasing &&
-                beachStableFrames_ < stableFrames &&
+            if (settings_.temporalAntialiasing && beachStableFrames_ < stableFrames &&
                 ((!stats.temporalHistoryPasses && !stats.dlssPasses) ||
                  ++beachStableFrames_ < stableFrames))
                 return;
             if (!gpu.RequestFrameCapture())
-                throw std::runtime_error("Could not request a lakeside capture");
+                throw std::runtime_error("Could not request a coastal capture");
             captureRequested_ = true;
         }
+    }
+
+    bool SceneReady(const GpuFrameStats& stats) const {
+        return stats.waterReflectionPasses == 1 && renderer_.IsEnvironmentReady() &&
+               (!options_.cinematic || renderer_.IsWaterReflectionReady()) &&
+               !renderer_.HasPendingMaterialTextures();
     }
 
     void OnFramePresented() override {
@@ -1897,30 +1379,27 @@ private:
         }
         auto& gpu = GetGpuDevice();
         const auto stats = gpu.GetFrameStats();
-        const bool environmentReady = stats.waterReflectionPasses == 1 &&
-                                      renderer_.IsEnvironmentReady() &&
-                                      (!options_.cinematic || renderer_.IsWaterReflectionReady());
-        if (options_.benchmark && environmentReady) {
+        const bool ready = SceneReady(stats);
+        if (options_.benchmark && ready) {
             RecordBenchmark(stats, now);
             PaceFrame(now);
             return;
         }
-        if (stats.computeDispatches == 3 + stats.volumetricFogPasses)
-            ++waveUpdates_;
         ++frames_;
-        const bool smokeReady = options_.smoke && frames_ >= 5 && waveUpdates_ >= 2 &&
-                                environmentReady && (!options_.beach || beachImpacts_ > 0);
+        const bool smokeReady =
+            options_.smoke && frames_ >= 5 && waveUpdates_ >= 2 && ready && beachImpacts_ > 0;
         if (captureRequested_ || smokeReady) {
             if (stats.volumetricFogPasses != 1 || gpu.GetCounters().validationErrors)
-                throw std::runtime_error("Lakeside frame did not render the expected passes");
+                throw std::runtime_error("Northlight frame did not render the expected passes");
             if (stats.rayTracedPasses != unsigned(options_.rayTracing && gpu.GetInfo().rayTracing))
                 throw std::runtime_error(
-                    "Lakeside water ray tracing did not match the requested mode");
+                    "Northlight water ray tracing did not match the requested mode");
             if (!renderer_.GetLastAssetError().empty())
-                throw std::runtime_error("Lakeside asset error: " + renderer_.GetLastAssetError());
-            if (options_.dlss.value_or(false) && !stats.dlssPasses)
+                throw std::runtime_error("Northlight asset error: " +
+                                         renderer_.GetLastAssetError());
+            if (settings_.dlss && !stats.dlssPasses)
                 throw std::runtime_error("DLSS was requested but did not render this frame");
-            if (options_.showcase && !options_.dlss.value_or(false) && stats.dlssPasses)
+            if (!settings_.dlss && stats.dlssPasses)
                 throw std::runtime_error("The native showcase rendered a DLSS pass");
             if (captureRequested_) {
                 if (!options_.sequence.empty()) {
@@ -1929,13 +1408,13 @@ private:
                     LuxSamples::WritePpmCapture(gpu, options_.sequence / filename);
                     captureRequested_ = false;
                     if (++sequenceFrame_ < options_.sequenceLength) {
-                        StepLake(1.0 / 60.0);
+                        StepOcean(1.0 / 60.0);
                         return;
                     }
                 } else {
                     LuxSamples::WritePpmCapture(gpu, options_.capture);
                 }
-                std::cout << gpu.GetInfo().deviceName << " | Lakeside tick " << options_.tick
+                std::cout << gpu.GetInfo().deviceName << " | Northlight tick " << options_.tick
                           << " | virtual shadow pages " << stats.virtualShadowPages
                           << " | ray-traced passes " << stats.rayTracedPasses << " | AS builds "
                           << stats.accelerationStructureBuilds << " | temporal resolve "
@@ -1943,7 +1422,7 @@ private:
                           << stats.temporalHistoryPasses << " | DLSS passes " << stats.dlssPasses
                           << " | DLSS render size " << stats.dlssRenderWidth << 'x'
                           << stats.dlssRenderHeight << " | water history "
-                          << stats.waterTemporalHistoryPasses << " | beach " << options_.beach
+                          << stats.waterTemporalHistoryPasses << " | beach 1"
                           << " | cinematic " << options_.cinematic << " | post "
                           << options_.postProcessing << " | mist volumes " << mistVolumes_
                           << " | foam half-life "
@@ -1951,9 +1430,16 @@ private:
                           << " | wave impacts " << beachImpacts_;
                 if (options_.showcase)
                     std::cout << " | showcase 1 | fog passes " << stats.volumetricFogPasses
-                              << " | draw calls " << stats.drawCalls;
+                              << " | draw calls " << stats.drawCalls << " | ReSTIR "
+                              << stats.restirPasses << " history " << stats.temporalRestirPasses
+                              << " | denoiser " << stats.rayDenoiserPasses << " | GI "
+                              << stats.rayDiffuseResolvePasses << " GI history "
+                              << stats.rayDiffuseHistoryPasses << " | cascades "
+                              << stats.radianceCascadePasses << " | ray fog "
+                              << stats.rayVolumetricFogPasses << " | water motion "
+                              << stats.waterMotionDraws << " | squall " << options_.squall;
                 std::cout << '\n';
-            } else if (options_.beach) {
+            } else {
                 std::cout << gpu.GetInfo().deviceName << " | beach smoke | wave impacts "
                           << beachImpacts_ << " | ray-traced passes " << stats.rayTracedPasses
                           << " | first impact s " << firstBeachImpact_ << " | relative impact m/s "
@@ -1966,11 +1452,12 @@ private:
         } else if (std::chrono::steady_clock::now() - start_ >
                    std::chrono::seconds(options_.cinematic ? 80 : 20)) {
             throw std::runtime_error(
-                "Lakeside validation timed out after " + std::to_string(frames_) + " frames and " +
-                std::to_string(waveUpdates_) + " FFT updates (environment " +
+                "Northlight validation timed out after " + std::to_string(frames_) +
+                " frames and " + std::to_string(waveUpdates_) + " FFT updates (environment " +
                 (renderer_.IsEnvironmentReady() ? "ready" : "pending") +
                 ", reflection environment " +
-                (renderer_.IsWaterReflectionReady() ? "ready" : "pending") +
+                (renderer_.IsWaterReflectionReady() ? "ready" : "pending") + ", materials " +
+                (renderer_.HasPendingMaterialTextures() ? "pending" : "ready") +
                 ", water reflection passes " + std::to_string(stats.waterReflectionPasses) +
                 ", TAA history " + std::to_string(stats.temporalHistoryPasses) + ", DLSS passes " +
                 std::to_string(stats.dlssPasses) + ", dispatches " +
@@ -1985,10 +1472,10 @@ private:
         if (gpu.GetCounters().validationErrors || !renderer_.GetLastAssetError().empty() ||
             stats.volumetricFogPasses != 1 ||
             stats.rayTracedPasses != unsigned(options_.rayTracing && gpu.GetInfo().rayTracing))
-            throw std::runtime_error("Lakeside benchmark did not render the expected frame");
-        if (options_.dlss.value_or(false) && !stats.dlssPasses)
+            throw std::runtime_error("Northlight benchmark did not render the expected frame");
+        if (settings_.dlss && !stats.dlssPasses)
             throw std::runtime_error("DLSS was requested but did not render the benchmark frame");
-        if (options_.showcase && !options_.dlss.value_or(false) && stats.dlssPasses)
+        if (!settings_.dlss && stats.dlssPasses)
             throw std::runtime_error("The native benchmark rendered a DLSS pass");
         if (++benchmarkFrames_ < WarmupFrames)
             return;
@@ -2029,8 +1516,8 @@ private:
             };
             uint32 width = 0, height = 0;
             GetWindow().GetFramebufferSize(width, height);
-            std::cout << "Lakeside " << gpu.GetInfo().deviceName << " | " << width << 'x' << height
-                      << " | " << Samples << " GPU frames | " << (Samples - 1) / seconds
+            std::cout << "Northlight " << gpu.GetInfo().deviceName << " | " << width << 'x'
+                      << height << " | " << Samples << " GPU frames | " << (Samples - 1) / seconds
                       << " frames/s | GPU frame ms p50 " << frameTimes_[Samples / 2 - 1] << " p95 "
                       << frameTimes_[Samples * 95 / 100 - 1] << " | shadow ms p50 "
                       << shadowTimes_[Samples / 2 - 1] << " p95 "
@@ -2052,26 +1539,21 @@ private:
                       << " | CPU render ms p95 " << p95(renderCpuTimes_) << " | shore CPU ms p95 "
                       << p95(shoreCpuTimes_) << " | scene recording ms p95 "
                       << p95(sceneSubmitTimes_) << " | submit and present ms p95 "
-                      << p95(submitAndPresentTimes_) << " | beach " << options_.beach
-                      << " | ocean grid "
-                      << (options_.beach  ? options_.oceanGrid
-                          : IsOpenOcean() ? 256
-                                          : 128)
-                      << " | wave impacts " << beachImpacts_ << '\n';
+                      << p95(submitAndPresentTimes_) << " | beach 1"
+                      << " | ocean grid " << options_.oceanGrid << " | wave impacts "
+                      << beachImpacts_ << '\n';
             runFinished_ = true;
             Close();
         } else if (std::chrono::steady_clock::now() - start_ >
                    std::chrono::seconds(options_.cinematic ? 120 : 60)) {
-            throw std::runtime_error("Lakeside GPU timestamp benchmark timed out");
+            throw std::runtime_error("Northlight GPU timestamp benchmark timed out");
         }
     }
 
     void OnShutdown() override {
         StopLooking();
         renderer_.Shutdown();
-        swimmer_.Release();
-        tropicalShore_.Release();
-        wake_.Release();
+        cape_.Release();
         capillary_.Release();
         spray_.Release();
         sprayTexture_.Release();
@@ -2079,11 +1561,6 @@ private:
         surfaceFoamTexture_.Release();
         horizon_.Release();
         water_.Release();
-        buoy_.Release();
-        trunk_.Release();
-        tree_.Release();
-        rock_.Release();
-        terrain_.Release();
     }
 
     Options options_;
@@ -2099,14 +1576,13 @@ private:
     double benchmarkSimulationMs_ = 0, benchmarkFftMs_ = 0;
     double benchmarkShoreMs_ = 0, benchmarkSceneSubmitMs_ = 0;
     double time_ = 0, waveSampleTime_ = 0;
-    float coastalBreakerHeight_ = 0;
+    static constexpr float coastalBreakerHeight_ = 1.48f;
     std::chrono::steady_clock::time_point start_, firstTimingSample_;
     Render3DSettings settings_;
-    Material3D shore_;
     Renderer3D::Context renderer_;
     Scene scene_;
     OceanSpectrum ocean_;
-    TropicalShore tropicalShore_;
+    Northlight::Cape cape_;
     LakesideOcean::CoastalWaveContact beachContact_;
     uint32 beachProbe_ = 0, beachImpacts_ = 0;
     uint32 beachStableFrames_ = 0;
@@ -2115,10 +1591,6 @@ private:
     double breakersYaw_ = 0, breakersPitch_ = 0;
     double firstBeachImpact_ = 0, firstBeachImpactSpeed_ = 0, beachColliderError_ = 0;
     double beachYaw_ = 0, beachPitch_ = 0;
-    Swimmer swimmer_;
-    static constexpr uint32 WakeBands = 3, WakeSegments = 24, WakeRows = 3;
-    std::array<Vertex3D, WakeRows * WakeBands*(WakeSegments + 1)> wakeVertices_;
-    FrameBufferedMesh wake_;
 
     struct SurfDrop {
         Vec3 position, velocity;
@@ -2133,8 +1605,7 @@ private:
 
     struct BreakerSite {
         std::optional<double> tipHeight;
-        Vec3 contact, drift;
-        double impact = 0, lip = 0, splash = 0, foam = 0;
+        double impact = 0, splash = 0, foam = 0;
     };
 
     static constexpr size_t SprayCapacity = 1024, FoamCapacity = 144;
@@ -2150,15 +1621,9 @@ private:
     double sprayTick_ = -1;
     Vec3 sprayFacing_;
     FrameBufferedMesh spray_, surfaceFoam_;
-    Vec3 swimmerPosition_{-2.85, 0, 2.7};
-    Vec3 previousSwimmerPosition_ = swimmerPosition_;
-    double swimmerYaw_ = -1.36;
-    double previousSwimmerYaw_ = swimmerYaw_;
-    double orbitYaw_ = 0, orbitPitch_ = 0, orbitDistance_ = 0;
     float fogDensity_ = 0;
     unsigned sequenceFrame_ = 0;
-    double swimmingSpeed_ = 0, wakeTick_ = -1;
-    Mesh3D water_, horizon_, terrain_, rock_, tree_, trunk_, buoy_;
+    Mesh3D water_, horizon_;
     GpuTexture capillary_, sprayTexture_, surfaceFoamTexture_;
 };
 
@@ -2166,16 +1631,16 @@ int Run(int argc, char** argv) {
     constexpr auto usage =
         "SampleLakesideOcean [--smoke-test | --benchmark | --benchmark-paced | "
         "--capture PATH.ppm | --sequence DIRECTORY [--frames COUNT]] "
-        "[--tick 0..600] [--view default|shore|waterline|breakers|shallows|aerial|swimmer] "
-        "[--pitch RADIANS] "
+        "[--tick 0..600] [--view default|shore|waterline|breakers|shallows|aerial|beacon] "
+        "[--weather sunset|squall] "
         "[--rt on|off] [--taa on|off] [--dlss on|off|quality] [--post on|off] "
-        "[--uncapped] [--fixed-window] [--swimmer PATH.fbx] [--sea-mist on|off] "
+        "[--uncapped] [--fixed-window] [--sea-mist on|off] "
         "[--foam-half-life SECONDS] "
         "[--beach | --cinematic | --showcase] [--ocean-grid 128|256] [--size WIDTHxHEIGHT]\n";
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << usage
-                  << "WASD: swim and walk. Right drag: orbit. Wheel: zoom. Home: reset camera. "
-                     "V: wave camera. Space: pause. F: fog. R: water rays. "
+                  << "WASD: move. Right drag: look. Q/E: altitude. Home: reset camera. "
+                     "V: cycle coast and beacon cameras. Space: pause. F: fog. R: water rays. "
                      "C: radiance cascades. P: launch the beach buoy. "
                      "N: showcase surf audio. Escape: quit.\n";
         return 0;
@@ -2185,8 +1650,7 @@ int Run(int argc, char** argv) {
         return 2;
     };
     Options options;
-    bool explicitView = false, explicitSize = false, explicitGrid = false;
-    bool explicitRayTracing = false;
+    bool explicitView = false, explicitSize = false, explicitPreset = false;
     for (int index = 1; index < argc; ++index) {
         const std::string_view name(argv[index]);
         if (name == "--fixed-window") {
@@ -2198,7 +1662,7 @@ int Run(int argc, char** argv) {
             continue;
         }
         if (name == "--beach" || name == "--cinematic" || name == "--showcase") {
-            options.beach = true;
+            explicitPreset = true;
             options.cinematic |= name != "--beach";
             options.showcase |= name == "--showcase";
             continue;
@@ -2223,7 +1687,7 @@ int Run(int argc, char** argv) {
             if (error != std::errc{} || end != value.data() + value.size() ||
                 options.sequenceLength == 0 || options.sequenceLength > 600)
                 return invalidOptions();
-        } else if (name == "--pitch" || name == "--foam-half-life") {
+        } else if (name == "--foam-half-life") {
             double number = 0;
             std::istringstream input{std::string(value)};
             input.imbue(std::locale::classic());
@@ -2232,15 +1696,9 @@ int Run(int argc, char** argv) {
                 value.find_first_not_of("0123456789.eE+-") != std::string_view::npos ||
                 input.fail() || !input.eof() || !std::isfinite(number))
                 return invalidOptions();
-            if (name == "--pitch") {
-                if (number < -.04 || number > 1.15)
-                    return invalidOptions();
-                options.capturePitch = number;
-            } else {
-                if (number < 0 || number > 60)
-                    return invalidOptions();
-                options.foamHalfLife = number;
-            }
+            if (number < 0 || number > 60)
+                return invalidOptions();
+            options.foamHalfLife = number;
         } else if (name == "--view") {
             explicitView = true;
             options.shallowInspection = value == "shallows";
@@ -2254,8 +1712,8 @@ int Run(int argc, char** argv) {
                 options.view = CameraView::Breakers;
             else if (value == "aerial")
                 options.view = CameraView::Aerial;
-            else if (value == "swimmer")
-                options.view = CameraView::Swimmer;
+            else if (value == "beacon")
+                options.view = CameraView::Beacon;
             else
                 return invalidOptions();
         } else if (name == "--capture") {
@@ -2266,10 +1724,8 @@ int Run(int argc, char** argv) {
             options.sequence = PathFromUtf8(value);
             if (options.sequence.empty())
                 return invalidOptions();
-        } else if (name == "--swimmer") {
-            options.swimmer = PathFromUtf8(value);
-            if (options.swimmer.extension() != ".fbx")
-                return invalidOptions();
+        } else if (name == "--weather" && (value == "sunset" || value == "squall")) {
+            options.squall = value == "squall";
         } else if (name == "--size") {
             const auto split = value.find('x');
             const auto dimension = [](std::string_view text, uint32& size, uint32 maximum) {
@@ -2285,10 +1741,8 @@ int Run(int argc, char** argv) {
             explicitSize = true;
         } else if (name == "--ocean-grid" && (value == "128" || value == "256")) {
             options.oceanGrid = value == "128" ? 128 : 256;
-            explicitGrid = true;
         } else if (name == "--rt" && (value == "on" || value == "off")) {
             options.rayTracing = value == "on";
-            explicitRayTracing = true;
         } else if (name == "--taa" && (value == "on" || value == "off")) {
             options.temporalAntialiasing = value == "on";
         } else if (name == "--dlss" && (value == "on" || value == "off" || value == "quality")) {
@@ -2308,14 +1762,10 @@ int Run(int argc, char** argv) {
             unsigned(!options.sequence.empty()) >
         1)
         return invalidOptions();
-    if ((options.beach && (!options.swimmer.empty() || options.view == CameraView::Swimmer)) ||
-        (!options.beach && (explicitGrid || options.view == CameraView::Aerial ||
-                            options.view == CameraView::Breakers)))
-        return invalidOptions();
-    if (options.showcase && !explicitGrid)
-        options.oceanGrid = 128;
-    if (options.showcase && !explicitRayTracing)
-        options.rayTracing = false;
+    if (!explicitPreset)
+        options.cinematic = options.showcase = true;
+    if (!explicitView && options.showcase)
+        options.view = CameraView::Breakers;
     if (options.smoke && !explicitSize) {
         options.width = 640;
         options.height = 360;
@@ -2323,26 +1773,19 @@ int Run(int argc, char** argv) {
         options.width = 1080;
         options.height = 1920;
     } else if (options.showcase && !explicitSize) {
-        options.width = 1280;
-        options.height = 720;
+        options.width = 1920;
+        options.height = 1080;
     }
-    if (options.swimmer.empty() && !options.beach) {
-        const auto bundled = PathFromUtf8(AssetPath("HaerangSwim", "swimmer.fbx"));
-        if (std::filesystem::is_regular_file(bundled))
-            options.swimmer = bundled;
-    }
-    if (!options.swimmer.empty() && !explicitView)
-        options.view = CameraView::Swimmer;
-    if (options.capturePitch && (options.view != CameraView::Swimmer ||
-                                 (options.capture.empty() && options.sequence.empty())))
-        return invalidOptions();
     if (options.sequence.empty() && options.sequenceLength != 180)
         return invalidOptions();
-    if (options.view == CameraView::Swimmer && options.swimmer.empty()) {
-        std::cerr << "The swimmer camera requires the bundled model or --swimmer PATH.fbx.\n";
-        return 2;
+    if (!options.sequence.empty()) {
+        std::filesystem::create_directories(options.sequence);
+        if (!std::filesystem::is_empty(options.sequence)) {
+            std::cerr << "Sequence output requires an empty directory.\n";
+            return 2;
+        }
     }
-    LakesideDemo app(std::move(options));
+    NorthlightDemo app(std::move(options));
     return app.Initialize() ? app.Run() : 1;
 }
 } // namespace

@@ -8,11 +8,10 @@ void PrepareWaterTemporalFrame(LuxForgeDevice* device, const LuxForgeScene& scen
                                uint32_t effects, uint8_t* constants, WaterTemporalFrame& result) {
     const auto& temporal = device->waterTemporal;
     std::array<double, 3> displacement{};
-    double distanceSquared = 0, alignment = 0;
+    double distanceSquared = 0;
     for (unsigned axis = 0; axis < 3; ++axis) {
         displacement[axis] = scene.temporalOrigin[axis] - temporal.origin[axis];
         distanceSquared += displacement[axis] * displacement[axis];
-        alignment += scene.forward[axis] * temporal.forward[axis];
     }
 
     result.output = temporal.index ^ 1u;
@@ -23,7 +22,7 @@ void PrepareWaterTemporalFrame(LuxForgeDevice* device, const LuxForgeScene& scen
                           temporal.environment == scene.environmentMap &&
                           temporal.waterEnvironment == scene.waterEnvironmentMap &&
                           temporal.effects == effects && distanceSquared < 6.0 * 6.0 &&
-                          alignment > .9;
+                          temporal.basis.Compatible(scene, .9);
 
     const float options[4] = {result.historyValid ? 1.f : 0.f, 0, 0, 0};
     std::memcpy(constants + offsetof(LuxSceneData, waterTemporal), options, sizeof(options));
@@ -64,6 +63,6 @@ void RecordWaterTemporal(LuxForgeDevice* device, const LuxForgeScene& scene, uin
     temporal.waterEnvironment = scene.waterEnvironmentMap;
     std::copy_n(scene.viewProjection, 16, temporal.matrix.begin());
     std::copy_n(scene.temporalOrigin, 3, temporal.origin.begin());
-    std::copy_n(scene.forward, 3, temporal.forward.begin());
+    temporal.basis.Save(scene);
     ++device->frameStats.waterTemporalResolvePasses;
 }

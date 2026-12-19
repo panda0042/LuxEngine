@@ -451,11 +451,23 @@ AnimationFrame AnimatorPlayer::Update(double dt, bool emitEvents,
     AnimationFrame result;
     if (!impl_->controller || !std::isfinite(dt) || dt < 0)
         return result;
-    std::vector<Impl::LayerState> previousLayers;
-    if (apply && std::ranges::any_of(impl_->clips, [](const auto& entry) {
-            return !entry.second->modelPath.empty();
+
+    struct LayerRollback {
+        std::vector<Impl::LayerState>& layers;
+        std::vector<Impl::LayerState> saved;
+
+        ~LayerRollback() {
+            if (!saved.empty())
+                layers.swap(saved);
+        }
+    } rollback{impl_->layers, {}};
+
+    const bool dispatch = impl_->playing && emitEvents && dt > 0;
+    if ((apply || dispatch) && std::ranges::any_of(impl_->clips, [&](const auto& entry) {
+            return (apply && !entry.second->modelPath.empty()) ||
+                   (dispatch && !entry.second->events.empty());
         }))
-        previousLayers = impl_->layers;
+        rollback.saved = impl_->layers;
     std::vector<std::string> consumed;
     for (size_t layerIndex = 0; layerIndex < impl_->layers.size(); ++layerIndex) {
         const auto& layer = impl_->controller->layers[layerIndex];
@@ -592,13 +604,11 @@ AnimationFrame AnimatorPlayer::Update(double dt, bool emitEvents,
         }
         Merge(result, frame, layer.weight, layer.additive, layer.mask);
     }
-    if (apply && !apply(result)) {
-        if (!previousLayers.empty())
-            impl_->layers.swap(previousLayers);
+    if (apply && !apply(result))
         return {};
-    }
     for (const auto& name : consumed)
         impl_->parameters[name] = 0;
+    rollback.saved.clear();
     return result;
 }
 

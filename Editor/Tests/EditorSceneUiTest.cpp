@@ -1,6 +1,7 @@
 #include <LuxEditor/App/EditorWindow.hpp>
 #include <LuxEditor/Build/BuildOutput.hpp>
 #include <LuxEditor/Project/PathEncoding.hpp>
+#include <LuxEditor/Scene/SceneAuthoringIO.hpp>
 #include <LuxEditor/Scene/SceneTabSession.hpp>
 #include <LuxEditor/Viewport/EngineSceneRenderer.hpp>
 #include <LuxEditor/Viewport/SceneViewport2D.hpp>
@@ -343,6 +344,37 @@ void NormalMapEditingAndReload() {
               std::filesystem::equivalent(PathFromUtf8(field->text().toUtf8().toStdString()),
                                           texture),
           "the inspector restores the saved normal map field");
+}
+
+void DamagedSceneOpen() {
+    Fixture fixture;
+    auto& window = *fixture.window;
+    auto& document = window.GetDocument();
+    Scene scene;
+    scene.CreateEntity("Saved");
+    const auto active = fixture.Open(scene, "original.lux");
+    document.CreateEntity("Unsaved");
+    const auto snapshot = Data(document.GetScene());
+    const auto selected = document.GetSelectedId(active);
+    const auto file = fixture.Path("incoming.lux");
+    std::ofstream(file, std::ios::binary) << Data(scene) << '\0' << "trailing bytes";
+    LuxUI::Timer dismiss;
+    LuxUI::Object::connect(&dismiss, &LuxUI::Timer::timeout, [] {
+        if (auto* dialog =
+                qobject_cast<LuxUI::MessageBox*>(LuxUI::Application::activeModalWidget()))
+            dialog->accept();
+    });
+    dismiss.start(5);
+    const bool opened = window.OpenSceneDocument(file);
+    dismiss.stop();
+    Check(!opened && document.GetActiveTabId() == active && document.ListTabs().size() == 1 &&
+              document.IsDirty(active) && document.GetSelectedId(active) == selected &&
+              Data(document.GetScene()) == snapshot,
+          "a damaged scene must preserve the active tab, edits and selection");
+    Check(scene.Serialize(PathUtf8(file)) && window.OpenSceneDocument(file) &&
+              document.ListTabs().size() == 2 && document.GetScene().GetEntityCount() == 1 &&
+              document.IsDirty(active) && Data(*document.GetScene(active)) == snapshot,
+          "a corrected scene must open once with the edited document intact");
 }
 
 void TabsAndGlobalUndo() {
@@ -1097,6 +1129,20 @@ void SettingsPrecisionAndHistoryBound() {
     History(window)->undo();
     Check(Data(document.GetScene()) == before && !document.IsDirty(),
           "settings undo restores the exact clean state");
+    Action(window, "sceneQualityHigh")->trigger();
+    const auto& high = document.GetScene().GetSettings();
+    Check(high.render3D.dlss && high.render3D.dlssQuality && high.render3D.rayTracing.shadows &&
+              high.fixedStep == settings.fixedStep &&
+              high.physicsSubsteps == settings.physicsSubsteps &&
+              high.exposure == settings.exposure && document.IsDirty(),
+          "quality menu applies a profile without changing physics or exposure");
+    const auto quality = Data(document.GetScene());
+    History(window)->undo();
+    Check(Data(document.GetScene()) == before && !document.IsDirty(),
+          "undo quality restores all authored values");
+    History(window)->redo();
+    Check(Data(document.GetScene()) == quality, "redo quality is deterministic");
+    History(window)->undo();
 
     const auto entity = document.GetScene().GetEntities().front().GetId();
     document.Select(entity);
@@ -1207,6 +1253,86 @@ void InactiveSessionRecoversAutosave() {
               window.GetDocument().GetScene(restored)->GetEntityCount() == 2 &&
               window.GetDocument().GetActiveTabId() != restored,
           "inactive session autosave is offered once and recovered without stealing focus");
+}
+
+enum class OriginalScene { Valid, Corrupt, Missing };
+
+void CheckAsyncAutosaveRecovery(OriginalScene original) {
+    ProjectSessionFixture fixture;
+    EditorWindow window;
+    const auto secondary = fixture.project.GetSceneFile().parent_path() / "Secondary.lux";
+    Scene source;
+    source.CreateEntity("Original");
+    Check(source.Serialize(PathUtf8(secondary)), "async scene saves");
+    source.CreateEntity("Recovered");
+    std::string error;
+    Check(fixture.project.SaveAutosave(secondary, source, error), "async autosave exists");
+    if (original == OriginalScene::Missing)
+        std::filesystem::remove(secondary);
+    else if (original == OriginalScene::Corrupt)
+        std::ofstream(secondary, std::ios::binary | std::ios::trunc) << "broken scene";
+    else
+        std::filesystem::last_write_time(secondary, std::filesystem::file_time_type::clock::now() -
+                                                        std::chrono::minutes(5));
+    const auto autosave = fixture.project.GetAutosaveFile(secondary);
+    const auto disk = ReadSceneFileRevision(secondary, error);
+    const auto backup = ReadSceneFileRevision(autosave, error);
+    const auto preserved = [&] {
+        return disk && backup && !backup->empty() &&
+               ReadSceneFileRevision(secondary, error) == disk &&
+               ReadSceneFileRevision(autosave, error) == backup;
+    };
+    auto& document = window.GetDocument();
+    const auto previous = document.GetActiveTabId();
+    int prompts = 0;
+    LuxUI::Timer recovery;
+    LuxUI::Object::connect(&recovery, &LuxUI::Timer::timeout, [&] {
+        if (auto* dialog =
+                qobject_cast<LuxUI::MessageBox*>(LuxUI::Application::activeModalWidget())) {
+            ++prompts;
+            if (prompts == 1)
+                dialog->reject();
+            else if (auto* yes = dialog->button(LuxUI::MessageBox::Yes))
+                yes->click();
+            else
+                dialog->reject();
+        }
+    });
+    recovery.start(5);
+    const auto open = [&](bool defer) {
+        LuxUI::Dialog modal(&window);
+        if (defer) {
+            modal.setModal(true);
+            modal.show();
+        }
+        Check(window.OpenSceneDocument(secondary, true), "async open requested");
+        if (defer) {
+            Pump(100);
+            Check(prompts == 0 && window.PendingSceneLoadCount() == 1 && preserved() &&
+                      LuxUI::Application::activeModalWidget() == &modal,
+                  "recovery waits for the active dialog without changing either file");
+            modal.hide();
+        }
+        Wait([&] { return window.PendingSceneLoadCount() == 0; }, "async recovery finishes");
+    };
+    open(true);
+    Check(prompts == 1 && document.GetActiveTabId() == previous &&
+              !document.FindTabByPath(PathUtf8(secondary)) && preserved(),
+          "cancelling async recovery leaves the previous tab and autosave intact");
+    open(false);
+    const auto restored = document.FindTabByPath(PathUtf8(secondary));
+    Check(prompts == 2 && restored && document.IsDirty(restored) &&
+              document.GetScene(restored)->GetEntityCount() == 2 &&
+              document.GetScene(restored)->GetSourcePath() ==
+                  GenericPathUtf8(std::filesystem::weakly_canonical(secondary)) &&
+              preserved(),
+          "retry restores the autosave once as unsaved work");
+    Action(window, "saveScene")->trigger();
+    recovery.stop();
+    Scene repaired;
+    Check(prompts == 2 && !document.IsDirty(restored) && !std::filesystem::exists(autosave) &&
+              repaired.Deserialize(PathUtf8(secondary)) && repaired.GetEntityCount() == 2,
+          "explicit save repairs the original before removing its autosave");
 }
 
 void AsyncOwnerUsesLatestStartup() {
@@ -1424,12 +1550,13 @@ int main(int argc, char** argv) {
         }
         const std::string_view suite = argc > 1 ? argv[1] : "all";
         bool found = suite == "all";
-        for (const auto& [name, run] : std::array<std::pair<std::string_view, void (*)()>, 16>{
+        for (const auto& [name, run] : std::array<std::pair<std::string_view, void (*)()>, 20>{
                  {{"base-color", BaseColorEditingAndReload},
                   {"normal-map", NormalMapEditingAndReload},
                   {"mesh-assets", MeshAssetEditing},
                   {"animation-workspace", AnimationWorkspace},
                   {"tabs", TabsAndGlobalUndo},
+                  {"damaged-scene", DamagedSceneOpen},
                   {"move", CrossSceneMove},
                   {"hierarchy", HierarchyActions},
                   {"clipboard", GroupClipboard},
@@ -1440,6 +1567,9 @@ int main(int argc, char** argv) {
                   {"settings", SettingsPrecisionAndHistoryBound},
                   {"duplicate-preview", DuplicateRestoresPreviewSource},
                   {"session-recovery", InactiveSessionRecoversAutosave},
+                  {"async-recovery", [] { CheckAsyncAutosaveRecovery(OriginalScene::Valid); }},
+                  {"async-corrupt", [] { CheckAsyncAutosaveRecovery(OriginalScene::Corrupt); }},
+                  {"async-missing", [] { CheckAsyncAutosaveRecovery(OriginalScene::Missing); }},
                   {"async-startup", AsyncOwnerUsesLatestStartup}}})
             if (suite == "all" || suite == name) {
                 found = true;

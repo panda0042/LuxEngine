@@ -1,0 +1,153 @@
+{
+  "format": "LuxEngine.Scene",
+  "version": 1,
+  "settings": {
+    "clear_color": [
+      0.11999999731779099,
+      0.14000000059604645,
+      0.1599999964237213,
+      1.0
+    ],
+    "exposure": 1.0499999523162842,
+    "render_layer": "lux.tidal-cove-field",
+    "gravity2d": [
+      0.0,
+      -9.8100004196167
+    ],
+    "gravity3d": [
+      0.0,
+      -9.8100004196167,
+      0.0
+    ],
+    "override_gravity": false,
+    "fixed_step": 0.01666666753590107,
+    "physics_substeps": 1,
+    "render3d": {
+      "mode": 1,
+      "sun_direction": [
+        0.78,
+        -0.67,
+        0.94
+      ],
+      "sun_color": [
+        1.0,
+        0.879,
+        0.737
+      ],
+      "sun_intensity": 6.599999904632568,
+      "environment_color": [
+        0.34,
+        0.46,
+        0.63
+      ],
+      "environment_intensity": 0.28999999165534973,
+      "environment_rotation": -58.0,
+      "environment": "",
+      "image_based_lighting": true,
+      "skybox": true,
+      "tone_mapping": true,
+      "temporal_antialiasing": true,
+      "temporal_sharpness": 0.3199999928474426,
+      "gtao_radius": 0.4000000059604645,
+      "contact_shadow_distance": 0.2199999988079071,
+      "shadow_light_angular_radius": 0.008999999612569809,
+      "bloom_intensity": 0.08500000089406967,
+      "physical_bloom": true,
+      "local_exposure": 0.09000000357627869,
+      "color_grade": {
+        "temperature_kelvin": 6500.0,
+        "tint": 0.0,
+        "saturation": 0.9700000286102295,
+        "vibrance": 0.0,
+        "contrast": 1.0779999494552612,
+        "lift": [
+          0.003000000026077032,
+          0.004000000189989805,
+          0.007000000216066837
+        ],
+        "gamma": [
+          1.065000057220459,
+          1.0640000104904175,
+          1.0829999446868896
+        ],
+        "gain": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shadows": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "midtones": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "highlights": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "bloom_radius": 1.1399999856948853,
+      "bloom_scatter": 0.699999988079071,
+      "bloom_firefly_suppression": 0.1599999964237213,
+      "dynamic_atmosphere": true,
+      "atmosphere_solar_irradiance": 5.099999904632568,
+      "aerosol_density": 1.2400000095367432,
+      "vignette": 0.08799999952316284,
+      "wind_velocity": [
+        1.2,
+        0.5
+      ],
+      "shadows": true,
+      "shadow_resolution": 2048,
+      "shadow_range": 16.0,
+      "shadow_depth_bias": 4.999999873689376e-05,
+      "shadow_normal_bias": 0.0010000000474974513,
+      "water_reflection": {
+        "environment": "",
+        "rotation": 0.0,
+        "intensity": 0.5299999713897705,
+        "face_size": 512
+      }
+    }
+  },
+  "entities": [
+    {
+      "id": 1,
+      "components": {
+        "tag": {
+          "name": "모래밭"
+        },
+        "transform": {
+          "position": [
+            -0.32,
+            0.858,
+            1.412
+          ],
+          "rotation": [
+            -0.8738999187536312,
+            -0.2651703838074965,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": true,
+          "perspective": true,
+          "fov": 28.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.023,
+          "far_clip": 900.0
+        }
+      }
+    }
+  ]
+}

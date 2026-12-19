@@ -210,7 +210,7 @@ void Window::ProcessEvent(const SDL_Event& event) {
             (*callback)(e);
         }
     } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
-        if (callback) {
+        if (callback && std::isfinite(event.motion.x) && std::isfinite(event.motion.y)) {
             MouseMovedEvent e(event.motion.x, event.motion.y);
             (*callback)(e);
         }

@@ -5,9 +5,16 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <fstream>
+#include <chrono>
+#include <cstdio>
 #include <stdexcept>
 #include <utility>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace LuxSamples {
 namespace le = LuxEngine;
@@ -170,10 +177,6 @@ void WritePpmCapture(le::GpuDevice& device, const std::filesystem::path& path) {
         image.rgba.size() % 4 != 0 ||
         image.rgba.size() / 4 != static_cast<le::uint64>(image.width) * image.height)
         throw std::runtime_error("화면 캡처를 읽지 못했습니다.");
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    if (!output)
-        throw std::runtime_error("캡처 파일을 열지 못했습니다.");
-    output << "P6\n" << image.width << ' ' << image.height << "\n255\n";
     auto* pixels = image.rgba.data();
     size_t packed = 0;
     for (size_t index = 0; index < image.rgba.size(); index += 4) {
@@ -181,11 +184,37 @@ void WritePpmCapture(le::GpuDevice& device, const std::filesystem::path& path) {
         pixels[packed++] = pixels[index + 1];
         pixels[packed++] = pixels[index + 2];
     }
-    output.write(reinterpret_cast<const char*>(pixels), static_cast<std::streamsize>(packed));
-    // Final buffered writes can fail at close even when every preceding write succeeded.
-    output.close();
-    if (!output)
-        throw std::runtime_error("화면 캡처를 저장하지 못했습니다.");
+    const auto header =
+        "P6\n" + std::to_string(image.width) + " " + std::to_string(image.height) + "\n255\n";
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto temp = path.parent_path() / ("lux-capture-" + std::to_string(stamp) + ".tmp");
+#ifdef _WIN32
+    std::FILE* file = nullptr;
+    _wfopen_s(&file, temp.c_str(), L"wbx");
+#else
+    auto* file = std::fopen(temp.c_str(), "wbx");
+#endif
+    if (!file)
+        throw std::runtime_error("캡처 임시 파일을 만들지 못했습니다.");
+    const bool written = std::fwrite(header.data(), 1, header.size(), file) == header.size() &&
+                         std::fwrite(pixels, 1, packed, file) == packed;
+    const bool closed = std::fclose(file) == 0;
+    std::error_code ec;
+    if (written && closed) {
+        // 사전 검사 후 다른 프로세스가 만든 파일도 교체하지 않는다.
+#ifdef _WIN32
+        if (MoveFileW(temp.c_str(), path.c_str()))
+            return;
+#else
+        std::filesystem::create_hard_link(temp, path, ec);
+        if (!ec) {
+            std::filesystem::remove(temp, ec);
+            return;
+        }
+#endif
+    }
+    std::filesystem::remove(temp, ec);
+    throw std::runtime_error("캡처를 저장하지 못했습니다. 기존 파일은 덮어쓰지 않습니다.");
 }
 
 void SampleApplication::OnShutdown() {

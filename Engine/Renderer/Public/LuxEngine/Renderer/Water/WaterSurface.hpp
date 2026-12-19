@@ -35,6 +35,35 @@ struct WaterSample {
     double foam = 0;
 };
 
+struct BeachSwellSettings {
+    double period = 3.6;
+    double waveHeight = .64;
+    double beachSlope = .17;
+};
+
+struct BeachWave {
+    double height = 0;
+    double speed = 0;
+    double foam = 0;
+    double spray = 0;
+    bool operator==(const BeachWave&) const = default;
+};
+
+class LUX_API BeachSwell {
+public:
+    bool Configure(BeachSwellSettings settings);
+    std::optional<BeachWave> Sample(double alongShore, double distanceOffshore,
+                                    double seconds) const;
+    bool SampleGrid(std::span<const double> alongShore, std::span<const double> distanceOffshore,
+                    double seconds, std::span<BeachWave> output) const;
+
+private:
+    BeachSwellSettings settings_{};
+    double frequency_ = 0;
+    double deepSpeed_ = 0;
+    double breakDepth_ = 0;
+};
+
 // A finite XZ water grid deformed by Gerstner waves with a stable index buffer.
 class LUX_API WaterSurface {
 public:

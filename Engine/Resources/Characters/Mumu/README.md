@@ -53,23 +53,9 @@ LOD1·LOD2 GLB에는 뼈대와 애니메이션이 없습니다. 애니메이션�
 
 30fps로 작성했습니다. Root·Body·Foot.L·Foot.R의 4개 뼈를 사용하며, 각 정점은 하나의 뼈에 100% 연결됩니다. 걷기는 제자리 동작이므로 이동 속도는 게임 코드에서 제어합니다. Hop에는 루트의 수직 이동이 들어 있으므로 게임의 점프 높이와 중복 적용하지 않도록 설정합니다. Hop 재생 시 반복을 끄는 설정은 사용하는 엔진에서 지정합니다.
 
-## LuxEngine에서 실행
+## LuxEngine에서 사용
 
-OBJ는 위치·삼각형과 스무딩 그룹(`s 1`)만 담고, 엔진이 이를 바탕으로 부드러운 정점 법선을 생성합니다. GLB·스켈레탈 애니메이션·OBJ의 MTL과 노멀·거칠기 텍스처 가져오기는 지원하지 않습니다. 에디터의 메시 컴포넌트에는 사용자 모델 경로가 없어 파일을 끌어 넣어 배치하는 방식은 아직 사용할 수 없습니다.
-
-함께 제공한 `examples/MumuPreview`는 실제 엔진의 `AssetManager::LoadMesh`, `Mesh3D::Upload`, `Renderer3D::DrawMesh`로 부위별 OBJ를 그립니다. 부위별 단색 재질과 변환 행렬을 적용하고, 대기·걷기·점프를 C++ 절차 애니메이션으로 재생합니다. 모델은 초기화 때 GPU에 올리고 버퍼를 재사용합니다.
-
-저장소 루트의 PowerShell에서 실행합니다.
-
-```powershell
-cmake -S examples/MumuPreview -B build/mumu-preview -G "Visual Studio 18 2026" -A x64
-cmake --build build/mumu-preview --config Release
-& .\build\mumu-preview\Release\MumuPreview.exe
-```
-
-기본 SDK는 저장소의 `dist/LuxEngine-SDK-0.1.0-x64`를 사용합니다. 다른 SDK는 `-DLuxEngine_DIR=SDK/lib/cmake/LuxEngine`로 지정합니다. SDK는 현재 엔진 소스로 설치한 것이어야 합니다. 오래된 SDK면 CMake 구성 단계에서 재설치 방법을 안내하며 중단합니다. 별도로 제공하는 `dist/MumuPreview-Portable.zip`은 압축을 풀고 `MumuPreview.exe`를 실행하면 됩니다.
-
-조작은 `1` 대기, `2` 걷기, `3` 점프, `A/D` 회전, `W/S` 확대·축소, `Tab` LOD 변경, `Space` 일시정지, `R` 초기화, `Esc` 종료입니다. 엔진 렌더는 부드러운 정점 법선을 쓰지만 노멀·거칠기 텍스처와 SSS가 없어 Blender 미리보기와 표면 질감이 다릅니다.
+각 단계의 OBJ는 위치·삼각형과 스무딩 그룹(`s 1`)을 포함합니다. `AssetManager::LoadMesh`가 생성한 정점 법선을 `Mesh3D::Upload`에 전달해 부드러운 조명을 유지합니다.
 
 ## 재생성과 검증
 
@@ -85,9 +71,6 @@ cmake --build build/mumu-preview --config Release
 
 ```powershell
 python Tools/ValidateMumu.py
-& .\build\mumu-preview\Release\MumuPreview.exe --validate-assets
-& .\build\mumu-preview\Release\MumuPreview.exe --smoke-test
-& .\build\mumu-preview\Release\MumuPreview.exe --capture build/mumu-preview/mumu.png --frames 60
 ```
 
 충돌체는 게임의 이동 방식에 맞춰 별도로 생성합니다. 메타데이터의 캡슐 값은 제안일 뿐 실제 물리 객체가 포함돼 있지는 않습니다.

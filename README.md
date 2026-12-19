@@ -71,7 +71,7 @@ LuxEngine/
 1. Visual Studio 2026에서 최상위 프로젝트 폴더를 엽니다.
 2. [The Forge 문서](docs/TheForge.md)에 따라 고정 소스와 의존성을 준비합니다.
 3. Debug 또는 Release 프리셋을 선택합니다.
-4. `SampleBasic2D`를 빌드하고 실행합니다. 에디터는 구성 시 `LUX_BUILD_EDITOR=ON`을 지정하고 `LuxEditor`를 실행합니다.
+4. `SampleAsterRidge`를 빌드하고 실행합니다. 에디터는 구성 시 `LUX_BUILD_EDITOR=ON`을 지정하고 `LuxEditor`를 실행합니다.
 
 ### 방법 B: PowerShell 스크립트
 
@@ -89,7 +89,7 @@ Ninja는 컴파일러 환경이 설정된 개발자 셸에서 `.\tools\Build.ps1
 cmake --preset vs2026-x64-debug -DLUX_BUILD_EDITOR=ON
 cmake --build --preset vs2026-debug
 ctest --test-dir build/vs2026 -C Debug -L headless --output-on-failure
-.\build\vs2026\bin\Debug\SampleBasic2D.exe
+.\build\vs2026\bin\Debug\SampleAsterRidge.exe
 ```
 
 Release 빌드는 `cmake --build --preset vs2026-release`를 사용합니다. `LUX_BUILD_TESTS=OFF`로 테스트 빌드를 제외할 수 있습니다. 에디터는 `LUX_BUILD_EDITOR=OFF`, 실행 샘플은 `LUX_BUILD_SAMPLES=OFF`로 제외할 수 있습니다.
@@ -102,7 +102,7 @@ cmake --build build/desktop
 ctest --test-dir build/desktop -L headless --output-on-failure
 ```
 
-주요 실행 타깃은 `LuxEditor`, `LuxPlayer`, `SampleBasic2D`, `SamplePhysics2D`, `SampleInputBindings`, `SampleForestSurvivor`, `SamplePandaGarden`, `SampleRainyCreek`, [`SampleHaeundae`](samples/Haeundae/README.md)입니다. 샘플 조작과 에셋 출처는 [샘플 문서](docs/Samples.md)를 참고하세요.
+주요 실행 타깃은 `LuxEditor`, `LuxPlayer`, `SampleAsterRidge`, [`SampleHaeundae`](samples/Haeundae/README.md), [`SampleLakesideOcean`](samples/LakesideOcean/README.md), `SampleCargoYard`, `SampleFrontierCounty`입니다. [샘플 문서](docs/Samples.md)에서 조작법과 에셋 출처를 확인하세요.
 
 ## 5. 창 표시 및 네임스페이스·타깃 규약
 
@@ -110,7 +110,7 @@ ctest --test-dir build/desktop -L headless --output-on-failure
 - **C++ 네임스페이스**: `LuxEngine`
 - **엔진 타깃**: `LuxEngine` (`LuxEngine::Engine`)
 - **런타임 타깃**: `LuxRuntime` (`LuxEngine::Runtime`)
-- **기본 샘플 실행 파일**: `SampleBasic2D.exe`
+- **기본 샘플 실행 파일**: `SampleAsterRidge.exe`
 - **테스트 실행 파일**: `LuxEngineTests.exe`
 
 ### 시스템 테마와 로고

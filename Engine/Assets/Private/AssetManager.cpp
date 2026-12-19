@@ -47,6 +47,7 @@ struct CachedTexture {
     size_t bytes;
     TextureFileStamp stamp;
     uint64 used;
+    bool stale = false;
 };
 
 struct CachedMesh {
@@ -422,9 +423,9 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
         std::lock_guard<std::mutex> lock(s_AssetMutex);
         const auto [begin, end] = s_TextureCache.equal_range(key);
         if (begin != end && (!stamp || begin->second.stamp != *stamp)) {
-            RemoveCachedTextures(key, s_TextureCacheMemoryBytes);
-            RecordAssetVersion(key, ++s_AssetSequence, true);
-        } else {
+            for (auto it = begin; it != end; ++it)
+                it->second.stale = true;
+        } else if (begin != end && !begin->second.stale) {
             for (auto it = begin; it != end; ++it)
                 if (it->second.texture->BelongsTo(*device)) {
                     it->second.used = ++cacheClock;
@@ -472,6 +473,12 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
         std::lock_guard<std::mutex> lock(s_AssetMutex);
         if (epoch != s_AssetEpoch || revision != TextureVersion(key))
             return {};
+        const auto previous = s_TextureCache.find(key);
+        if (previous != s_TextureCache.end() && previous->second.stale) {
+            RemoveCachedTextures(key, s_TextureCacheMemoryBytes);
+            s_TextureErrors.erase(key);
+            RecordAssetVersion(key, ++s_AssetSequence, true);
+        }
         const auto [begin, end] = s_TextureCache.equal_range(key);
         for (auto it = begin; it != end;) {
             const auto& cached = it->second.texture;

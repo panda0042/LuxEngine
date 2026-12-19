@@ -40,6 +40,7 @@ public:
     // automatic recovery.
     bool EnsureReady();
     bool IsReady() const;
+    bool IsEnvironmentReady() const;
     bool HasPendingMaterialTextures() const;
     void Shutdown();
     void Reset();

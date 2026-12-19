@@ -11,8 +11,9 @@
 extern "C" {
 #endif
 
-#define LUX_FORGE_API_VERSION 40u
+#define LUX_FORGE_API_VERSION 42u
 #define LUX_FORGE_GPU_INSTANCING 512u
+#define LUX_FORGE_SAMPLING_GRAINS 1024u
 #define LUX_FORGE_SAMPLING_WATER_SPECULAR_AA 128u
 #define LUX_FORGE_SAMPLING_SPECULAR_AA 256u
 #define LUX_FORGE_SAMPLING_UNLIT 8u
@@ -178,7 +179,7 @@ typedef struct LuxForgeSceneDraw {
     uint32_t sampling;
     uint32_t shadowOnly;
     float water[4];
-    uint32_t shadowPageMask;
+    uint32_t shadowPageMask; // Virtual pages, or bits 0..3 for dense cascades (0xffff = all).
     uint32_t terrainColor, terrainNormal, terrainRoughness;
     uint64_t motionInstance, geometryRevision;
     float triplanarScale;
@@ -225,6 +226,9 @@ typedef struct LuxForgeScene {
     uint32_t virtualShadows;
     uint64_t waterReflectionTemporal;
     float shoreRunup;
+    uint32_t hasShorelineLevel;
+    float relativeShorelineLevel;
+    float coastalView[4], coastalExtinction[4], coastalScatter[4];
     float coastalArc[4];   // origin XZ, half length and signed sagitta in metres
     uint64_t temporalView; // zero disables history; independent contexts have distinct IDs
     double temporalOrigin[3];

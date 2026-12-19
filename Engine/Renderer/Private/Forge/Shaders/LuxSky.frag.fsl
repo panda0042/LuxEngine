@@ -1,5 +1,6 @@
 #include "LuxSceneResources.h"
 #include "LuxAtmosphere.h"
+#include "LuxCoastalOptics.h"
 
 STRUCT(FullscreenOutput)
 {
@@ -26,12 +27,23 @@ float4 PS_MAIN(FullscreenOutput In)
         }
         const float altitude=clamp(gScene.atmosphere.w*.001f,.002f,99.99f);
         const float cosAngle=dot(direction,sun);
+        if (gScene.coastalShore.w > .5f && sun.y > AirHorizon(altitude)) {
+            const float separation = max(0.0f, 1.0f - cosAngle);
+            const float corona = 1.6f * exp(-separation * 5900.0f) +
+                                 .41f * exp(-separation * 800.0f) +
+                                 .077f * exp(-separation * 52.0f);
+            const float3 rayColor = solarIrradiance * float3(1.0f,.84f,.63f);
+            sky += cached.a * corona * rayColor * smoothstep(0.0f,.09f,sun.y);
+        }
         if(sun.y>AirHorizon(altitude) && cosAngle>.99996f) {
             const float2 uv=AirUV(altitude,sun.y);
             const float3 transmission=SampleLvlTex2D(gAirOptics,gSamplerTrilinearClamp,float2(uv.x*.5f,uv.y),0).rgb;
             const float aa=clamp(fwidth(cosAngle)*.5f,.00000025f,.000008f);
-            sky+=cached.a*transmission*solarIrradiance*
-                 (smoothstep(.99998919f-aa,.99998919f+aa,cosAngle)/.00006793f);
+            const float disc = smoothstep(.99998919f-aa,.99998919f+aa,cosAngle);
+            const float3 solar = transmission * solarIrradiance * (disc / .00006793f);
+            const float peak = max(solar.r, max(solar.g, solar.b));
+            const float shoulder = gScene.coastalShore.w > .5f ? 1.0f + peak / 720.0f : 1.0f;
+            sky += cached.a * (solar / shoulder);
         }
     } else {
         const float3 environmentDirection = RotateEnvironment(direction);
@@ -40,6 +52,10 @@ float4 PS_MAIN(FullscreenOutput In)
         float visibleSky;
         sky=CloudTransport(sky,direction,sun,gScene.atmosphere.z,
                   float3(gScene.weatherOrigin.z,gScene.atmosphere.w,gScene.weatherOrigin.w),solarIrradiance,visibleSky);
+    }
+    if (gScene.coastalShore.w > .5f) {
+        const float horizon = 1.0f - smoothstep(.14f, .61f, direction.y);
+        sky = lerp(sky, CoastalScattering(direction), SubmergedRay(direction) * horizon);
     }
     // Keep chromaticity while fitting bright sources into the scene's FP16 attachment.
     sky /= max(1.0f, max(sky.r, max(sky.g, sky.b)) / 65504.0f);

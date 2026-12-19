@@ -231,20 +231,19 @@ bool RenderFog(LuxForgeDevice* device, const LuxForgeScene& scene, uint32_t pass
                         fog.lastView == scene.temporalView && frame == fog.lastFrame + 1 &&
                         fog.maxDistance == scene.fogOptions[0];
     double travelSquared = 0;
-    float facing = 0;
     for (uint32_t axis = 0; axis < 3; ++axis) {
         const double delta = scene.temporalOrigin[axis] - fog.origin[axis];
         constants.displacement[axis] = static_cast<float>(delta);
         travelSquared += delta * delta;
-        facing += scene.forward[axis] * fog.forward[axis];
     }
-    canReproject &= facing > .88f && travelSquared < .04 * fog.maxDistance * fog.maxDistance;
+    canReproject &=
+        fog.basis.Compatible(scene, .88) && travelSquared < .04 * fog.maxDistance * fog.maxDistance;
     if (!canReproject)
         constants.media[2] = 0;
     std::memcpy(constants.previousViewProjection, fog.projection, sizeof(fog.projection));
     std::memcpy(fog.projection, scene.viewProjection, sizeof(fog.projection));
     std::memcpy(fog.origin, scene.temporalOrigin, sizeof(fog.origin));
-    std::memcpy(fog.forward, scene.forward, sizeof(fog.forward));
+    fog.basis.Save(scene);
     fog.maxDistance = scene.fogOptions[0];
     fog.lastFrame = frame;
     fog.lastView = pass == 0 ? scene.temporalView : 0;

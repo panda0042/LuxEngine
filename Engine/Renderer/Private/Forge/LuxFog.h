@@ -1,5 +1,7 @@
 #pragma once
 
+#include "LuxTemporalBasis.hpp"
+
 struct LuxForgeFog {
     Shader* computeShader = nullptr;
     Shader* compositeShader = nullptr;
@@ -14,7 +16,8 @@ struct LuxForgeFog {
     Buffer* history = nullptr;
     uint64_t lastFrame = 0, lastView = 0;
     double origin[3] = {};
-    float projection[16] = {}, forward[3] = {}, maxDistance = 0;
+    float projection[16] = {}, maxDistance = 0;
+    LuxTemporalBasis basis;
     bool ready = false;
 #if defined(VULKAN) && defined(ENABLE_RAYTRACING)
     Shader* rayShader = nullptr;

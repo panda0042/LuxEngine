@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 
@@ -192,6 +193,63 @@ void AnimationMotion(const std::filesystem::path& root) {
     Check(Near(entity.GetComponent<TransformComponent>().position.x, 42) && !animation.asset &&
               animation.loadedPath.empty(),
           "unlinking a clip returns to the embedded animation");
+}
+
+void AnimationFileIntegrity(const std::filesystem::path& root) {
+    std::string error;
+    auto clip = Clip(2);
+    AnimatorController controller;
+    AnimatorLayer layer;
+    layer.entry = "Idle";
+    layer.states = {{"Idle", "idle.luxanim", 1}};
+    controller.layers = {layer};
+    const auto check = [&]<class T>(T& asset, const std::string& file) {
+        const auto read = [&] {
+            std::ifstream input(file, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(input), {});
+        };
+        Check(asset.Save(file, error), "write animation fixture");
+        const auto original = read();
+        const auto invalid = file + '\0' + ".backup";
+        const bool loaded = bool(T::Load(invalid, error));
+        std::ofstream(file, std::ios::binary | std::ios::app) << '\n';
+        const auto before = read();
+        const bool saved = asset.Save(invalid, error);
+        const bool preserved = read() == before;
+        Check(asset.Save(file, error) && read() == original && T::Load(file, error),
+              "retry after a bad path must restore the same asset");
+        std::ofstream(file, std::ios::binary | std::ios::app) << "{}";
+        const bool extra = bool(T::Load(file, error));
+        Check(asset.Save(file, error), "replace a damaged test asset");
+        std::ofstream(file, std::ios::binary | std::ios::app) << '\0' << "extra";
+        const bool truncated = bool(T::Load(file, error));
+        Check(asset.Save(file, error) && read() == original && T::Load(file, error),
+              "corrected animation file reopens with identical bytes");
+        std::cout << "invalid load=" << loaded << " invalid save=" << saved
+                  << " preserved=" << preserved << " extra JSON=" << extra
+                  << " NUL suffix=" << truncated << '\n';
+        return !loaded && !saved && preserved && !extra && !truncated;
+    };
+    const bool clipOk = check(clip, (root / "integrity.luxanim").string());
+    const auto file = (root / "integrity.luxanimator").string();
+    const bool controllerOk = check(controller, file);
+    auto& position = controller.layers.front().states.front().editorPosition.x;
+    position = std::numeric_limits<double>::infinity();
+    const bool saved = controller.Save(file, error);
+    const auto original = AnimatorController::Load(file, error);
+    std::cout << "nonfinite position saved=" << saved << " reload=" << bool(original) << '\n';
+    Check(!saved && original && std::isinf(position),
+          "nonfinite graph coordinates must not replace a readable controller");
+    position = 42;
+    Check(controller.Save(file, error), "retry saving corrected graph coordinates");
+    const auto updated = AnimatorController::Load(file, error);
+    Check(updated && updated->layers.front().states.front().editorPosition.x == 42,
+          "corrected graph coordinates round trip");
+    std::string data;
+    Check(clip.SerializeToString(data, error), "serialize a valid clip");
+    const auto damaged = AnimationClip::DeserializeFromString(data + '\0' + "extra", error);
+    Check(clipOk && controllerOk && !damaged && AnimationClip::DeserializeFromString(data, error),
+          "animation files must reject embedded NULs and surplus input without data loss");
 }
 
 void AnimationFileRoundTrip(const std::filesystem::path& root) {
@@ -761,9 +819,22 @@ void AssetsAndAnimator(const std::filesystem::path& root) {
         {"Idle", "Run", 0, -1, {{"jump", AnimationComparison::Set, 0}}}};
     Check(player.SetController(controller, error), error.c_str());
     Check(player.Trigger("jump"), "trigger parameter");
-    player.Update(.01);
-    Check(player.GetState() == "Run" && player.GetParameter("jump") == 0,
-          "trigger consumed by transition");
+    Check(player.SetSpeed(100000), "set fast playback for event limit");
+    bool rejected = false;
+    try {
+        player.Update(.05);
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    Check(rejected && player.GetState() == "Idle" && player.GetTime() == 0 &&
+              player.GetParameter("jump") == 1,
+          "excessive event traversal rolls back transition, time and trigger");
+    Check(player.SetSpeed(2), "restore normal speed");
+    const auto retried = player.Update(.05);
+    Check(player.GetState() == "Run" && player.GetParameter("jump") == 0 &&
+              retried.events.size() == 1 && retried.events.front().name == "run" &&
+              player.Update(.05).events.empty(),
+          "trigger and event consumed once after retry");
     Scene source;
     auto entity = source.CreateEntity("Animated");
     auto& animator = entity.AddComponent<AnimatorComponent>();
@@ -778,6 +849,17 @@ void AssetsAndAnimator(const std::filesystem::path& root) {
           "runtime clone preserves authored transform");
     Check(runtime.GetComponent<TransformComponent>(entity.GetId()).position.x > 0,
           "runtime applies controller pose");
+    auto& live = runtime.GetComponent<AnimatorComponent>(entity.GetId());
+    const auto before = runtime.GetComponent<TransformComponent>(entity.GetId()).position;
+    Check(live.player->SetSpeed(100000), "set excessive scene player speed");
+    runtime.OnUpdate(.05);
+    Check(Near(live.player->GetTime(), .1) && live.pendingEvents.empty() &&
+              runtime.GetComponent<TransformComponent>(entity.GetId()).position == before,
+          "scene preserves the previous controller pose and clears stale events on overflow");
+    Check(live.player->SetSpeed(1), "restore scene player speed");
+    runtime.OnUpdate(.05);
+    Check(Near(live.player->GetTime(), .15) && live.pendingEvents.empty(),
+          "scene controller resumes from the last committed frame");
     auto child = runtime.CreateEntity("Child");
     runtime.SetParent(child.GetId(), entity.GetId());
     child.AddComponent<SpriteRendererComponent>();
@@ -957,7 +1039,8 @@ void MutedEvents(const std::filesystem::path& root) {
 
 void MutedFastLoop() {
     Scene scene;
-    auto& animation = scene.CreateEntity("Fast animation").AddComponent<AnimationComponent>();
+    auto fast = scene.CreateEntity("Fast animation");
+    auto& animation = fast.AddComponent<AnimationComponent>();
     animation.clip.duration = .001;
     animation.clip.framesPerSecond = 1000;
     animation.clip.events = {{.0005, "Marker", ""}};
@@ -965,6 +1048,18 @@ void MutedFastLoop() {
     scene.UpdateAnimations(.05, false);
     Check(Near(animation.currentTime, 5) && animation.pendingEvents.empty(),
           "disabled events do not traverse loop repetitions");
+    auto& other = scene.CreateEntity("Ordinary animation").AddComponent<AnimationComponent>();
+    other.clip.events = {{.025, "Other", ""}};
+    auto& stalled = fast.GetComponent<AnimationComponent>();
+    scene.UpdateAnimations(.05);
+    Check(Near(stalled.currentTime, 5) && stalled.pendingEvents.empty() &&
+              Near(other.currentTime, .05) && other.pendingEvents.size() == 1,
+          "one excessive event traversal cannot abort the scene update");
+    stalled.speed = .015;
+    scene.UpdateAnimations(.05);
+    Check(Near(stalled.currentTime, 5.00075) && stalled.pendingEvents.size() == 1 &&
+              other.pendingEvents.empty(),
+          "normal playback resumes without replaying other events");
 }
 
 void FadeToLowerLayer(const std::filesystem::path& root) {
@@ -1044,7 +1139,7 @@ void ExplicitFbxRoot(const std::filesystem::path& root) {
     }
 }
 
-void AnimatorModelRetry(const std::filesystem::path& root) {
+void AnimatorModelRetry(const std::filesystem::path& root, double fade) {
     const auto run = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto modelPath = root / ("recover-rig-" + std::to_string(run) + ".fbx");
     const auto idlePath = (root / "recover-idle.luxanim").string();
@@ -1053,6 +1148,10 @@ void AnimatorModelRetry(const std::filesystem::path& root) {
     std::string error;
     auto idle = Clip(1);
     auto step = Clip(7);
+    if (fade > 0) {
+        idle.modelPath = LUX_FBX_ANIMATED_FIXTURE;
+        idle.modelClip = 0;
+    }
     step.modelPath = modelPath.string();
     step.modelClip = 0;
     step.events = {{.05, "step", "left"}};
@@ -1062,7 +1161,7 @@ void AnimatorModelRetry(const std::filesystem::path& root) {
     AnimatorLayer layer;
     layer.entry = "Idle";
     layer.states = {{"Idle", idlePath}, {"Moving", stepPath}};
-    layer.transitions = {{"Idle", "Moving", 0, -1, {{"Walk", AnimationComparison::Set, 0}}}};
+    layer.transitions = {{"Idle", "Moving", fade, -1, {{"Walk", AnimationComparison::Set, 0}}}};
     controller.layers.push_back(layer);
     Check(controller.Save(controllerPath, error), "save retry controller");
     Scene scene;
@@ -1081,7 +1180,7 @@ void AnimatorModelRetry(const std::filesystem::path& root) {
     scene.UpdateAnimations(.1);
     Check(animator.player->GetState() == "Moving" && animator.player->GetParameter("Walk") == 0 &&
               animator.pendingEvents.size() == 1 &&
-              actor.GetComponent<TransformComponent>().position.x == 7,
+              actor.GetComponent<TransformComponent>().position.x == (fade > .1 ? 4 : 7),
           "retry transitions and publishes its event after the missing rig is restored");
     scene.UpdateAnimations(.1);
     Check(animator.pendingEvents.empty(), "recovered transition delivers no duplicate events");
@@ -1224,6 +1323,7 @@ int main() {
         std::filesystem::create_directories(root);
         Curves();
         AnimationMotion(root);
+        AnimationFileIntegrity(root);
         AnimationFileRoundTrip(root);
         ReverseOneShotFromSavedScene(root);
         CrossfadeFromChildRootMotion(root);
@@ -1240,7 +1340,9 @@ int main() {
         MutedFastLoop();
         TypedDefaultsAndExitTimes(root);
         FadeToLowerLayer(root);
-        AnimatorModelRetry(root);
+        AnimatorModelRetry(root, 0);
+        AnimatorModelRetry(root, .2);
+        AnimatorModelRetry(root, .1);
         MixedModelLifetime();
         PoseRecoveryAndIsolation();
         SkeletalBlend();

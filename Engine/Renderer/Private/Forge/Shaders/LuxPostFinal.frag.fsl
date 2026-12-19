@@ -98,8 +98,12 @@ float4 PS_MAIN(FullscreenOutput In)
         const float l = PostLuma(color);
         const float h = max(abs(PostLuma(w)-l), abs(PostLuma(e)-l));
         const float v = max(abs(PostLuma(n)-l), abs(PostLuma(s)-l));
-        const float3 pair = v > h ? 0.5f*(n+s) : 0.5f*(e+w);
-        color = lerp(color, pair, 0.45f * smoothstep(0.1f, 0.65f, abs(PostLuma(pair)-l)/max(l, 0.05f)));
+        const float vertical = smoothstep(.35f, .65f, v / max(1e-5f, h + v));
+        const float3 pair = .5f * lerp(e + w, n + s, vertical);
+        const float neighbor = PostLuma(pair);
+        const float contrast = abs(neighbor - l) / max(.05f, max(l, neighbor));
+        const float hdrLimit = (1.0f + l) / (1.0f + max(l, neighbor));
+        color = lerp(color, pair, .45f * smoothstep(.1f, .65f, contrast) * hdrLimit);
     }
     if (gPost.lens.x > 0.0f) {
         const float2 uv = sourceUv;

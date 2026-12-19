@@ -49,6 +49,15 @@ void Test() {
                                          ProjectTemplate::Empty, error);
     Check(project.has_value(), "project creation");
     Check(project->GetFile().extension() == ".luxproject", "new canonical project extension");
+    {
+        const auto source = Read(files.root / "project/Source/Main.cpp");
+        const auto begin = source.find("le::Renderer3D::BeginScene(");
+        const auto end = source.find(';', begin);
+        Check(begin != std::string::npos && end != std::string::npos &&
+                  source.substr(begin, end - begin).find("scene_->ResolvePointLights(") !=
+                      std::string::npos,
+              "generated game submits scene point lights");
+    }
     auto settings = project->GetSettings();
     settings.version = "1.2.3";
     settings.autosaveSeconds = 30;

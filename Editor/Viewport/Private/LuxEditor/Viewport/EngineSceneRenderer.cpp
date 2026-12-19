@@ -237,6 +237,10 @@ bool EngineSceneRenderer::IsReady() const {
     return state_ && state_->gpu.IsReady();
 }
 
+bool EngineSceneRenderer::IsEnvironmentReady() const {
+    return IsReady() && state_->context3D.IsEnvironmentReady();
+}
+
 bool EngineSceneRenderer::HasPendingMaterialTextures() const {
     return IsReady() && state_->pendingMaterialTextures;
 }

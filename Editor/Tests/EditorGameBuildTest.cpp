@@ -358,9 +358,12 @@ bool BuildRunAndPackage(const fs::path& projectDir, BuildConfiguration configura
     const bool hasAnimation =
         packaged &&
         zip_name_locate(packaged, "LuxGame/Content/Animations/Move.luxanim", ZIP_FL_ENC_UTF_8) >= 0;
+    const bool hasGrade =
+        packaged &&
+        zip_name_locate(packaged, "LuxGame/Content/Lighting/황혼.CuBe", ZIP_FL_ENC_UTF_8) >= 0;
     if (packaged)
         zip_close(packaged);
-    if (!hasMesh || !hasTexture || !hasEnvironment || !hasAnimation) {
+    if (!hasMesh || !hasTexture || !hasEnvironment || !hasAnimation || !hasGrade) {
         std::cerr << "distribution ZIP is missing a referenced asset\n";
         return false;
     }
@@ -383,6 +386,12 @@ bool BuildRunAndPackage(const fs::path& projectDir, BuildConfiguration configura
     if (environment.empty() || PathFromUtf8(environment).is_absolute() ||
         !fs::is_regular_file(PathFromUtf8(portable.ResolveAssetPath(environment)))) {
         std::cerr << "packaged environment path is not portable\n";
+        return false;
+    }
+    const auto& grade = portable.GetSettings().render3D.colorGradingLut;
+    if (grade.empty() || PathFromUtf8(grade).is_absolute() ||
+        !LuxEngine::ValidateColorGradingLutFile(portable.ResolveAssetPath(grade), error)) {
+        std::cerr << "packaged color grading LUT is not portable: " << error << '\n';
         return false;
     }
     for (auto entity : portable.GetEntities())
@@ -421,9 +430,14 @@ int main(int argc, char* argv[]) {
               << "\ntoolchain: " << PathUtf8(tools.toolchainFile) << '\n';
 
     // Spaces and Korean in the path catch quoting and code-page bugs.
-    const fs::path root = fs::temp_directory_path() / PathFromUtf8("lux 게임 빌드 테스트");
+    LuxUI::TemporaryDir workspace;
+    if (!workspace.isValid()) {
+        std::cerr << "cannot create temporary game workspace\n";
+        return 1;
+    }
+    const fs::path root =
+        fs::path(workspace.path().toStdU16String()) / PathFromUtf8("lux 게임 빌드 테스트");
     std::error_code ec;
-    fs::remove_all(root, ec);
     std::string error;
     auto project = EditorProject::Create(root, "빌드 테스트", ProjectTemplate::Platformer, error);
     if (!project) {
@@ -483,16 +497,23 @@ public sealed class FixedStepProbe : EntityScript {
 }
 )CS";
     auto rendering = alternate.GetSettings();
+    fs::create_directories(root / "Lighting");
+    std::ofstream(root / "Lighting" / PathFromUtf8("황혼.CuBe"), std::ios::binary)
+        << "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
     rendering.fixedStep = 1.0f / 30;
     rendering.render3D.mode = LuxEngine::Render3DMode::Pbr;
     rendering.render3D.environmentPath = "../Assets/한글 환경.HdR";
     rendering.render3D.showSkybox = true;
+    rendering.render3D.colorGradingLut = "../Lighting/황혼.CuBe";
     if (!alternate.SetSettings(rendering))
         return 1;
     auto& meshComponent =
         alternate.CreateEntity("Mesh").AddComponent<LuxEngine::MeshRendererComponent>();
     meshComponent.meshPath = "../Assets/한글 메시.obj";
     meshComponent.material.baseColorTexture = "../Assets/한글 기본색상.PnG";
+    auto pointLight = alternate.CreateEntity("점광원");
+    pointLight.GetComponent<LuxEngine::TransformComponent>().position = {0, 2, 1};
+    pointLight.AddComponent<LuxEngine::PointLightComponent>().color = {1, .6, .3};
     const auto start = root / PathFromUtf8("Levels/새 시작 씬.lux");
     fs::create_directories(start.parent_path(), ec);
     if (ec || !alternate.Serialize(PathUtf8(start)) || !project->SetStartScene(start, error)) {
@@ -512,8 +533,6 @@ public sealed class FixedStepProbe : EntityScript {
     bool ok = CheckContentFailureKeepsPrevious(root, tools) &&
               BuildRunAndPackage(root, BuildConfiguration::Debug, tools);
     ok = BuildRunAndPackage(root, BuildConfiguration::Release, tools) && ok;
-    if (ok)
-        fs::remove_all(root, ec);
     std::cout << (ok ? "PASS" : "FAIL") << '\n';
     return ok ? 0 : 1;
 }

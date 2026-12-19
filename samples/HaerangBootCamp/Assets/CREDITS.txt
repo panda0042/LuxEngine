@@ -1,3 +1,0 @@
-Textures, HDRIs, models: Poly Haven (polyhaven.com), CC0
-Sounds and sprites: Kenney (kenney.nl), CC0
-Noto Sans CJK KR Bold (subset): SIL Open Font License 1.1 — font/OFL_NotoSansCJK.txt

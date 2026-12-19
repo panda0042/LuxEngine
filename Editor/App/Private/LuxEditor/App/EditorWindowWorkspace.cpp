@@ -127,6 +127,8 @@ void EditorWindow::BuildWorkspaceChrome() {
                           [this] { collider3DEnabled_->setChecked(true); });
     components->addAction(LUX_UI_TEXT("Camera"), this,
                           [this] { cameraEnabled_->setChecked(true); });
+    components->addAction(LUX_UI_TEXT("점광원"), this, [this] { SetPointLightAttached(true); })
+        ->setObjectName(LUX_UI_TEXT("attachPointLight"));
     components->addAction(LUX_UI_TEXT("애니메이션 클립"), this, [this] {
         animationEnabled_->setChecked(true);
         SetWorkspace(true);
@@ -274,6 +276,8 @@ void EditorWindow::FilterDetails(const LuxUI::String& text) {
                 available = entity.HasComponent<LuxEngine::SceneReferenceComponent>();
             else if (name == LuxUI::Latin1String("Camera"))
                 available = entity.HasComponent<LuxEngine::CameraComponent>();
+            else if (name == LUX_UI_TEXT("점광원"))
+                available = entity.HasComponent<LuxEngine::PointLightComponent>();
             else if (name == LuxUI::Latin1String("Transform"))
                 available = entity.HasComponent<LuxEngine::TransformComponent>();
         }

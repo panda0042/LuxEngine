@@ -27,6 +27,7 @@
 #include <LuxEngine/Assets/ModelAsset.hpp>
 #include <LuxEngine/Audio/AudioEngine.hpp>
 #include <LuxEngine/ECS/ECS.hpp>
+#include <LuxEngine/Physics/GranularSand.hpp>
 #include <LuxEngine/Physics/PhysicsEngine.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>

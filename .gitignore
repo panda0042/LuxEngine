@@ -23,8 +23,8 @@ compile_commands.json
 # Compiled Binaries & Libraries
 *.obj
 !/Engine/Resources/Characters/**/*.obj
-!/samples/MeshFoundation/Assets/*.obj
-!/samples/RainyCreek/Assets/Models/*.obj
+!/Engine/Tests/Fixtures/SmoothSphere.obj
+!/samples/Assets/rainy-creek/Models/*.obj
 *.o
 *.lib
 *.a

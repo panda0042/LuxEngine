@@ -545,10 +545,23 @@ void Diagnostics() {
     first.mass = 1;
     Check(world.Synchronize(std::array{first, second}) && world.GetLastError().empty(),
           "valid synchronization recovers and clears diagnostics");
-    world.Step(-1, {});
-    Check(!world.GetLastError().empty(), "invalid world steps are diagnosed");
+    second.type = BodyType::Dynamic;
+    second.velocity.x = 3;
+    Check(world.Synchronize(std::array{first, second}), "moving diagnostic fixture synchronizes");
+    const auto beforeStep = world.GetState(2).value();
+    for (double invalid :
+         {-1., 0., .251, std::numeric_limits<double>::quiet_NaN(),
+          std::numeric_limits<double>::infinity(), std::numeric_limits<double>::min(),
+          .5 * std::numeric_limits<float>::min()}) {
+        world.Step(invalid, {});
+        const auto state = world.GetState(2);
+        Check(!world.GetLastError().empty() && state && state->position == beforeStep.position &&
+                  state->velocity == beforeStep.velocity,
+              "invalid or underflowing Jolt steps are diagnosed without moving the body");
+    }
     world.Step(1.0 / 60, {});
-    Check(world.GetLastError().empty(), "valid world steps clear old errors");
+    Check(world.GetLastError().empty() && std::abs(world.GetState(2)->position.x - 4.05) < .001,
+          "valid retry advances the body exactly once and clears old errors");
     Scene scene;
     auto body = scene.CreateEntity("Invalid scene body");
     body.AddComponent<BoxCollider3DComponent>();
@@ -696,10 +709,22 @@ void GameplayControl() {
     Vec3 velocity;
     Check(scene.GetVelocity3D(actor.GetId(), velocity) && std::abs(velocity.y - 2) < .0001f,
           "impulses respect authored body mass");
-    const float before = scene.GetWorldTransform(actor.GetId()).position.y;
+    const double before = scene.GetWorldTransform(actor.GetId()).position.y;
     scene.OnUpdate(1.0 / 60);
     Check(scene.GetWorldTransform(actor.GetId()).position.y > before,
           "the impulse survives scene synchronization and moves the physical body");
+    const Vec3 initial{65536, -65536, 100000};
+    const auto id = actor.GetId();
+    Check(scene.SetVelocity3D(id, initial), "scene accepts the per-axis velocity boundary");
+    for (double invalid : {std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity(), .002}) {
+        Check(!scene.AddImpulse3D(id, {1, -1, invalid}) && scene.GetVelocity3D(id, velocity) &&
+                  velocity == initial,
+              "rejected impulses preserve all velocity components");
+    }
+    Check(scene.AddImpulse3D(id, {.002, -.002, -.002}) && scene.GetVelocity3D(id, velocity) &&
+              velocity == Vec3{65536.001, -65536.001, 99999.999},
+          "a corrected sub-float impulse is applied once at scene precision before stepping");
     actor.GetComponent<Rigidbody3DComponent>().type = BodyType::Static;
     Check(!scene.IsGrounded3D(actor.GetId()) && !scene.SetVelocity3D(actor.GetId(), {1, 0, 0}) &&
               !scene.AddImpulse3D(actor.GetId(), {1, 0, 0}),

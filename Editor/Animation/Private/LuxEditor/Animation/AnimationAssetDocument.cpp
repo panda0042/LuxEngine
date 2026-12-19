@@ -21,6 +21,29 @@ bool SameAsset(const std::string& a, const std::string& b) {
     return !a.empty() && std::filesystem::equivalent(PathFromUtf8(a), PathFromUtf8(b), error) &&
            !error;
 }
+
+void RebaseController(LuxEngine::AnimatorController& controller, const std::string& path) {
+    if (!controller.sourcePath.empty() && controller.sourcePath != path) {
+        const auto from =
+            std::filesystem::absolute(PathFromUtf8(controller.sourcePath)).parent_path();
+        const auto to = std::filesystem::absolute(PathFromUtf8(path)).parent_path();
+        const auto rebase = [&](std::string& clip) {
+            if (clip.empty() || PathFromUtf8(clip).is_absolute())
+                return;
+            const auto absolute = from / PathFromUtf8(clip);
+            std::error_code error;
+            const auto relative = std::filesystem::relative(absolute, to, error);
+            clip = GenericPathUtf8(error || relative.empty() ? absolute : relative);
+        };
+        for (auto& layer : controller.layers)
+            for (auto& state : layer.states) {
+                rebase(state.clip);
+                for (auto& point : state.blendTree)
+                    rebase(point.clip);
+            }
+    }
+    controller.sourcePath = path;
+}
 } // namespace
 
 AnimationAssetDocument::AnimationAssetDocument() {
@@ -117,6 +140,10 @@ bool AnimationAssetDocument::Open(const std::string& path, std::string& error) {
 
 bool AnimationAssetDocument::Save(const std::string& path, std::string& error) {
     error.clear();
+    if (before_) {
+        error = "진행 중인 편집을 확정하거나 취소한 뒤 저장해 주세요.";
+        return false;
+    }
     std::error_code pathError, originalError;
     const auto target = std::filesystem::weakly_canonical(PathFromUtf8(path), pathError);
     const auto original = std::filesystem::weakly_canonical(PathFromUtf8(path_), originalError);
@@ -136,8 +163,14 @@ bool AnimationAssetDocument::Save(const std::string& path, std::string& error) {
         }
         disk_ = std::move(*bytes);
         hasDisk_ = true;
+        if (state_.isController && path_ != path) {
+            RebaseController(state_.controller, path);
+            for (auto& state : undo_)
+                RebaseController(state.controller, path);
+            for (auto& state : redo_)
+                RebaseController(state.controller, path);
+        }
         path_ = path;
-        state_.controller.sourcePath = path;
         savedRevision_ = revision_;
     }
     return saved;

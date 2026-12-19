@@ -15,6 +15,34 @@ void Check(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 
+void StackStability() {
+    using namespace LuxEngine;
+    PhysicsWorld world;
+    std::array<PhysicsBodyDescription, 11> stack{};
+    stack[0].entity = 1;
+    stack[0].position = {0, -.5, 0};
+    stack[0].size = {60, 1, 60};
+    for (uint32 i = 1; i < stack.size(); ++i) {
+        stack[i].entity = i + 1;
+        stack[i].position = {0, i - .5, 0};
+        stack[i].type = BodyType::Dynamic;
+    }
+    Check(world.Synchronize(stack), "stack initialization failed");
+    double sag = 0, speed = 0;
+    for (int i = 0; i < 600; ++i) {
+        world.Step(1.0 / 60, {0, -9.81, 0});
+        if (i < 300)
+            continue;
+        const auto top = world.GetState(11);
+        Check(top && std::isfinite(top->position.y) && std::isfinite(top->velocity.y),
+              "stack lost its top body");
+        sag = std::max(sag, std::abs(top->position.y - 9.5));
+        speed = std::max(speed, std::abs(top->velocity.y));
+    }
+    std::cout << "stack max deviation=" << sag << " max speed=" << speed << '\n';
+    Check(sag < .015 && speed < .03, "settled stack sinks or oscillates");
+}
+
 void RecoverFromColliderConflict() {
     using namespace LuxEngine;
     Scene scene;
@@ -215,6 +243,7 @@ int Run(int, char**) {
                   "continued contact after a skipped update must not restart the trigger");
         }
     }
+    StackStability();
     RecoverFromColliderConflict();
     GravityFactorWakesBody();
     SmallBodies();

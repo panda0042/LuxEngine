@@ -296,6 +296,7 @@ void EditorWindow::BuildLayout() {
                                this, [this] { AddEntity(); });
                 menu.addAction(MakeEditorIcon(EditorIcon::Mesh), LUX_UI_TEXT("3D 메시 엔티티 추가"),
                                this, [this] { AddMeshEntity(); });
+                menu.addAction(LUX_UI_TEXT("점광원 추가"), this, [this] { AddPointLightEntity(); });
                 AddBasicModelMenu(&menu);
                 menu.addSeparator();
                 menu.addAction(LUX_UI_TEXT("복사"), this, [this] { CopyEntity(); });
@@ -861,6 +862,7 @@ void EditorWindow::BuildLayout() {
 
     connect(name_, &LuxUI::LineEdit::editingFinished, this, [this] { OnNameChanged(); });
     BuildCameraDetails(body);
+    BuildPointLightDetails(body);
     BuildScriptDetails(body);
     BuildPhysics3DDetails(body);
     inspectorLayout->addWidget(inspectorBody_);
@@ -1004,6 +1006,7 @@ void EditorWindow::BuildLayout() {
                           [this] { AddEntity(); });
     createMenu->addAction(MakeEditorIcon(EditorIcon::Mesh), LUX_UI_TEXT("메시"), this,
                           [this] { AddMeshEntity(); });
+    createMenu->addAction(LUX_UI_TEXT("점광원"), this, [this] { AddPointLightEntity(); });
     AddBasicModelMenu(createMenu);
     createMenu->addAction(MakeEditorIcon(EditorIcon::Grid), LUX_UI_TEXT("타일맵"), this,
                           [this] { AddTilemap(); });

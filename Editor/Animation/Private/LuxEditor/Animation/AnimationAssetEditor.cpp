@@ -1752,10 +1752,13 @@ bool AnimationAssetEditor::OpenAsset(const std::string& path) {
 
 bool AnimationAssetEditor::SaveAsset(const std::string& path) {
     std::string error;
+    const bool moved = impl_->document.State().isController && impl_->document.Path() != path;
     if (!impl_->document.Save(path, error)) {
         impl_->Error(error);
         return false;
     }
+    if (moved)
+        impl_->graph->changed();
     impl_->status->setText(LUX_UI_TEXT("저장했습니다: ") + Text(path));
     return true;
 }

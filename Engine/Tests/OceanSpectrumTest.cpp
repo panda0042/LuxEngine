@@ -213,6 +213,39 @@ void TestCurvedSurf() {
     Check(arc.Sample({13, -8}, 2, 1).has_value(), "valid coast reusable after rejection");
 }
 
+void TestShoreReturn() {
+    const CoastalArc arc{{17., -9.}, 80, 14, 4};
+    const Vec2 sand{arc.center.x - 2., arc.center.y};
+    double returnFlow = 0, recedingFoam = 0;
+    for (int frame = 0; frame < 240; ++frame) {
+        const double t = frame / 60.;
+        const auto sample = arc.Sample(sand, t, 1.2f).value();
+        if (sample.displacement.x > 0 && sample.velocity.x > 0) {
+            returnFlow = std::max(returnFlow, sample.displacement.x);
+            recedingFoam = std::max(recedingFoam, sample.foam);
+            Check(arc.Wetness(sand, t, 1.2f).value() > .30f, "backwash over dry sand");
+        }
+    }
+    const float jump =
+        std::abs(arc.Wetness({8., -9.}, 0., 4).value() - arc.Wetness({7.9999, -9.}, 0., 4).value());
+    std::cout << "Backwash displacement (m): " << returnFlow << " foam: " << recedingFoam
+              << " wetness edge: " << jump << '\n';
+    Check(jump < .001f, "wet film has a hard cut at nine metres inland");
+    Check(returnFlow > .04 && recedingFoam > .06, "no seaward foam after the wave breaks");
+    const Vec2 upperBeach{arc.center.x - 7.5, arc.center.y};
+    for (int frame = 180; frame <= 194; ++frame)
+        Check(arc.Sample(upperBeach, frame / 60., 4).value().displacement.x <= 0,
+              "return flow starts before the incoming wave reaches the upper beach");
+    const auto before = arc.Sample(sand, .1, 1.2f).value();
+    Check(!arc.Sample(sand, .1, -1) && !arc.Wetness(sand, .1, 5), "invalid wash accepted");
+    const auto retry = arc.Sample(sand, .1, 1.2f).value();
+    Check(before.displacement.x > 0 && before.displacement.x == retry.displacement.x &&
+              before.foam == retry.foam && before.velocity.x == retry.velocity.x,
+          "rejected inputs changed the return flow");
+    Check(arc.Sample(sand, 0., 0)->foam == 0 && arc.Wetness(sand, 0., 0) == 0,
+          "disabled breakers leave a wet strip");
+}
+
 void TestCoastalBreaker() {
     const auto crest = SampleCoastalBreaker({-3.52, 0}, 2, 1.28f);
     const auto advanced = SampleCoastalBreaker({-5.32, 0}, 2.4, 1.28f);
@@ -294,6 +327,15 @@ void TestCoastalSpillingBreaker() {
     const auto shoulder = SampleCoastalSpillingBreaker({*crestX + 2, 0}, 2, coastHeight);
     const auto trailing = SampleCoastalSpillingBreaker({*crestX + 4.5, 0}, 2, coastHeight);
     const auto apron = SampleCoastalSpillingBreaker({*spillingX - 4, 0}, 2.9, coastHeight);
+    const Vec2 wakePoint{*spillingX + 3, 0};
+    const auto wake = SampleCoastalSpillingBreaker(wakePoint, 2.9, coastHeight);
+    const auto clear = SampleCoastalSpillingBreaker({*spillingX + 8, 0}, 2.9, coastHeight);
+    std::cout << "Spilling wake foam: " << wake.foam << " offshore: " << clear.foam << '\n';
+    Check(wake.foam > .14 && wake.foam < apron.foam && clear.foam < .08 &&
+              SampleCoastalSpillingBreaker(wakePoint, 2.9, 0).foam == 0 &&
+              std::abs(SampleCoastalSpillingBreaker(wakePoint, 258.9, coastHeight).foam -
+                       wake.foam) < 1e-4,
+          "broken surf leaves a fading wake without whitening the next swell");
     Check(crest.displacement.y > .6 && crest.foam > .55 &&
               shoulder.displacement.y > .6 * crest.displacement.y && apron.foam > .35 &&
               apron.displacement.y < .25,
@@ -339,6 +381,7 @@ int main() {
     try {
         TestSpectrum();
         TestCurvedSurf();
+        TestShoreReturn();
         TestCoastalBreaker();
         TestCoastalSpillingBreaker();
         TestBuoyancy();

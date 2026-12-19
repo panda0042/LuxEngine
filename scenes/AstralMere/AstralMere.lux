@@ -1,0 +1,917 @@
+{
+  "format": "LuxEngine.Scene",
+  "version": 1,
+  "settings": {
+    "clear_color": [
+      0.11999999731779099,
+      0.14000000059604645,
+      0.1599999964237213,
+      1.0
+    ],
+    "exposure": 1.0499999523162842,
+    "render_layer": "lux.astral-mere",
+    "gravity2d": [
+      0.0,
+      -9.8100004196167
+    ],
+    "gravity3d": [
+      0.0,
+      -9.8100004196167,
+      0.0
+    ],
+    "override_gravity": false,
+    "fixed_step": 0.01666666753590107,
+    "physics_substeps": 1,
+    "render3d": {
+      "mode": 1,
+      "sun_direction": [
+        -0.53,
+        -0.34,
+        0.8
+      ],
+      "sun_color": [
+        1.0,
+        0.61,
+        0.36
+      ],
+      "sun_intensity": 6.900000095367432,
+      "environment_color": [
+        0.23,
+        0.33,
+        0.53
+      ],
+      "environment_intensity": 1.1399999856948853,
+      "environment_rotation": 0.0,
+      "environment": "",
+      "image_based_lighting": false,
+      "skybox": false,
+      "tone_mapping": true,
+      "temporal_antialiasing": true,
+      "dlss": true,
+      "dlss_quality": true,
+      "temporal_sharpness": 0.3199999928474426,
+      "gtao_radius": 1.2000000476837158,
+      "contact_shadow_distance": 0.699999988079071,
+      "shadow_light_angular_radius": 0.006000000052154064,
+      "hierarchical_reflections": true,
+      "bloom_intensity": 0.09099999815225601,
+      "physical_bloom": true,
+      "local_exposure": 0.23999999463558197,
+      "color_grade": {
+        "temperature_kelvin": 7000.0,
+        "tint": 0.0,
+        "saturation": 1.1799999475479126,
+        "vibrance": 0.12999999523162842,
+        "contrast": 1.159999966621399,
+        "lift": [
+          0.0010000000474974513,
+          0.003000000026077032,
+          0.007000000216066837
+        ],
+        "gamma": [
+          1.059999942779541,
+          1.0700000524520874,
+          1.1050000190734863
+        ],
+        "gain": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shadows": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "midtones": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "highlights": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "bloom_radius": 0.8299999833106995,
+      "bloom_scatter": 0.7300000190734863,
+      "bloom_firefly_suppression": 0.25999999046325684,
+      "texture_lod_bias": -0.15000000596046448,
+      "dynamic_sky_lighting": true,
+      "cloud_shadow_strength": 0.11999999731779099,
+      "dynamic_atmosphere": true,
+      "atmosphere_solar_irradiance": 6.199999809265137,
+      "aerosol_density": 0.47999998927116394,
+      "vignette": 0.2199999988079071,
+      "cloud_coverage": 0.23999999463558197,
+      "wind_velocity": [
+        3.0,
+        1.0
+      ],
+      "shadows": true,
+      "shadow_resolution": 2048,
+      "shadow_range": 146.0,
+      "shadow_depth_bias": 0.0005000000237487257,
+      "shadow_normal_bias": 0.019999999552965164,
+      "ray_tracing": {
+        "shadows": true,
+        "reflections": true,
+        "refractions": false,
+        "indirect_diffuse": false,
+        "max_bounces": 1,
+        "max_distance": 380.0,
+        "indirect_strength": 0.20999999344348907,
+        "restir_direct": false,
+        "restir_indirect": false,
+        "water_reflections": true,
+        "temporal_restir": true,
+        "denoiser": true,
+        "inherit_water_reflections": false
+      },
+      "volumetric_fog": {
+        "color": [
+          0.46,
+          0.61,
+          0.85
+        ],
+        "density": 0.0010300000431016088,
+        "max_distance": 2600.0,
+        "height_falloff": 0.004800000227987766,
+        "base_height": 43.0,
+        "anisotropy": 0.38999998569488525,
+        "ray_traced_shadows": false,
+        "density_variation": 0.0,
+        "multiple_scattering": 0.18000000715255737,
+        "history_weight": 0.8399999737739563,
+        "volumes": [
+          {
+            "center": [
+              -118.0,
+              44.0,
+              102.0
+            ],
+            "radius": 120.0,
+            "density": 0.004000000189989805,
+            "axis_scale": [
+              1.3,
+              0.046,
+              1.1
+            ]
+          }
+        ]
+      },
+      "cascaded_shadows": true,
+      "water_reflection": {
+        "environment": "",
+        "rotation": 0.0,
+        "intensity": 0.5099999904632568,
+        "face_size": 256,
+        "temporal_antialiasing": true
+      }
+    }
+  },
+  "entities": [
+    {
+      "id": 1,
+      "components": {
+        "tag": {
+          "name": "1 · 성륜"
+        },
+        "transform": {
+          "position": [
+            -109.0,
+            48.1,
+            152.0
+          ],
+          "rotation": [
+            0.13998744521308112,
+            -0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": true,
+          "perspective": true,
+          "fov": 43.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.16,
+          "far_clip": 6500.0
+        }
+      }
+    },
+    {
+      "id": 2,
+      "components": {
+        "tag": {
+          "name": "2 · 황금 첨탑"
+        },
+        "transform": {
+          "position": [
+            -127.0,
+            48.0,
+            139.0
+          ],
+          "rotation": [
+            0.18841877874836588,
+            -0.7354397676755056,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": false,
+          "perspective": true,
+          "fov": 50.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.16,
+          "far_clip": 6500.0
+        }
+      }
+    },
+    {
+      "id": 3,
+      "components": {
+        "tag": {
+          "name": "3 · 호수 상공"
+        },
+        "transform": {
+          "position": [
+            -91.0,
+            66.0,
+            146.0
+          ],
+          "rotation": [
+            -0.48834381424469825,
+            0.6055446636049701,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": false,
+          "perspective": true,
+          "fov": 49.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.16,
+          "far_clip": 6500.0
+        }
+      }
+    },
+    {
+      "id": 4,
+      "components": {
+        "tag": {
+          "name": "4 · 별의 심장"
+        },
+        "transform": {
+          "position": [
+            -106.0,
+            53.8,
+            131.0
+          ],
+          "rotation": [
+            -0.01616763282326565,
+            0.24497866312686414,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": false,
+          "perspective": true,
+          "fov": 49.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.16,
+          "far_clip": 6500.0
+        }
+      }
+    },
+    {
+      "id": 5,
+      "components": {
+        "tag": {
+          "name": "5 · 수면"
+        },
+        "transform": {
+          "position": [
+            -122.2,
+            44.8,
+            147.4
+          ],
+          "rotation": [
+            0.20464470197961604,
+            -0.4350839511620461,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": false,
+          "perspective": true,
+          "fov": 48.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.16,
+          "far_clip": 6500.0
+        }
+      }
+    },
+    {
+      "id": 6,
+      "components": {
+        "tag": {
+          "name": "광원 1"
+        },
+        "transform": {
+          "position": [
+            -109.0,
+            53.9,
+            121.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            0.055,
+            0.66,
+            1.0
+          ],
+          "intensity": 23.0,
+          "radius": 14.0,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 7,
+      "components": {
+        "tag": {
+          "name": "광원 2"
+        },
+        "transform": {
+          "position": [
+            -109.0,
+            47.9,
+            120.8
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            0.06,
+            0.85,
+            1.0
+          ],
+          "intensity": 15.0,
+          "radius": 8.0,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 8,
+      "components": {
+        "tag": {
+          "name": "광원 3"
+        },
+        "transform": {
+          "position": [
+            -112.57,
+            46.85,
+            128.99
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.36,
+            0.074
+          ],
+          "intensity": 6.0,
+          "radius": 4.5,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 9,
+      "components": {
+        "tag": {
+          "name": "광원 4"
+        },
+        "transform": {
+          "position": [
+            -112.57,
+            45.87,
+            134.67
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.36,
+            0.074
+          ],
+          "intensity": 6.0,
+          "radius": 4.5,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 10,
+      "components": {
+        "tag": {
+          "name": "광원 5"
+        },
+        "transform": {
+          "position": [
+            -112.57,
+            45.48,
+            140.35
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.36,
+            0.074
+          ],
+          "intensity": 6.0,
+          "radius": 4.5,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 11,
+      "components": {
+        "tag": {
+          "name": "광원 6"
+        },
+        "transform": {
+          "position": [
+            -112.57,
+            45.48,
+            146.03
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.36,
+            0.074
+          ],
+          "intensity": 6.0,
+          "radius": 4.5,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 12,
+      "components": {
+        "tag": {
+          "name": "광원 7"
+        },
+        "transform": {
+          "position": [
+            -112.57,
+            45.48,
+            151.71
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.36,
+            0.074
+          ],
+          "intensity": 6.0,
+          "radius": 4.5,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 13,
+      "components": {
+        "tag": {
+          "name": "광원 8"
+        },
+        "transform": {
+          "position": [
+            -119.4,
+            52.0,
+            120.1
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.48,
+            0.14
+          ],
+          "intensity": 13.0,
+          "radius": 10.0,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 14,
+      "components": {
+        "tag": {
+          "name": "광원 9"
+        },
+        "transform": {
+          "position": [
+            -116.6,
+            51.3,
+            125.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.42,
+            0.06
+          ],
+          "intensity": 8.0,
+          "radius": 6.0,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 15,
+      "components": {
+        "tag": {
+          "name": "광원 10"
+        },
+        "transform": {
+          "position": [
+            -105.43,
+            46.85,
+            128.99
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.36,
+            0.074
+          ],
+          "intensity": 6.0,
+          "radius": 4.5,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 16,
+      "components": {
+        "tag": {
+          "name": "광원 11"
+        },
+        "transform": {
+          "position": [
+            -105.43,
+            45.87,
+            134.67
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.36,
+            0.074
+          ],
+          "intensity": 6.0,
+          "radius": 4.5,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 17,
+      "components": {
+        "tag": {
+          "name": "광원 12"
+        },
+        "transform": {
+          "position": [
+            -105.43,
+            45.48,
+            140.35
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.36,
+            0.074
+          ],
+          "intensity": 6.0,
+          "radius": 4.5,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 18,
+      "components": {
+        "tag": {
+          "name": "광원 13"
+        },
+        "transform": {
+          "position": [
+            -105.43,
+            45.48,
+            146.03
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.36,
+            0.074
+          ],
+          "intensity": 6.0,
+          "radius": 4.5,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 19,
+      "components": {
+        "tag": {
+          "name": "광원 14"
+        },
+        "transform": {
+          "position": [
+            -105.43,
+            45.48,
+            151.71
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.36,
+            0.074
+          ],
+          "intensity": 6.0,
+          "radius": 4.5,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 20,
+      "components": {
+        "tag": {
+          "name": "광원 15"
+        },
+        "transform": {
+          "position": [
+            -98.6,
+            52.0,
+            120.1
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.48,
+            0.14
+          ],
+          "intensity": 13.0,
+          "radius": 10.0,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 21,
+      "components": {
+        "tag": {
+          "name": "광원 16"
+        },
+        "transform": {
+          "position": [
+            -101.4,
+            51.3,
+            125.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "point_light": {
+          "color": [
+            1.0,
+            0.42,
+            0.06
+          ],
+          "intensity": 8.0,
+          "radius": 6.0,
+          "casts_shadow": false,
+          "enabled": true
+        }
+      }
+    }
+  ]
+}

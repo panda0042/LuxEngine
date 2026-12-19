@@ -77,6 +77,36 @@ function Copy-LuxWindowsRuntime {
     Assert-LuxWindowsRuntime -Directory $Destination
 }
 
+function Copy-LuxSampleContent {
+    param(
+        [Parameter(Mandatory = $true)][string]$Manifest,
+        [Parameter(Mandatory = $true)][string]$Source,
+        [Parameter(Mandatory = $true)][string]$Destination
+    )
+
+    if (-not (Test-Path -LiteralPath $Manifest)) { return }
+    $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $files = foreach ($relativePath in Get-Content -LiteralPath $Manifest -Encoding UTF8) {
+        if ($relativePath -cnotmatch '\A(?:assets|scenes)/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*(?<!\.)/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*(?<!\.)\z' -or
+            $relativePath -match '(?:^|/)(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:[./]|$)' -or
+            -not $paths.Add($relativePath)) {
+            throw "Packaging integrity failure: invalid or duplicate sample content entry: $relativePath"
+        }
+        $file = Join-Path $Source $relativePath
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or
+            (Get-Item -LiteralPath $file).Length -eq 0) {
+            throw "Packaging integrity failure: required sample content missing or empty: $relativePath"
+        }
+        $file
+    }
+    foreach ($file in $files) {
+        $relativePath = [IO.Path]::GetRelativePath($Source, $file)
+        $target = Join-Path $Destination $relativePath
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+        Copy-Item -LiteralPath $file -Destination $target -ErrorAction Stop
+    }
+}
+
 function New-LuxPackageOutput {
     param([string]$OutputDir, [string]$Name)
 
@@ -109,13 +139,22 @@ function Compress-LuxPackageOutput {
 function Remove-LuxPackageDirectory {
     param([string]$Path, [string]$OutputDir)
 
-    if (-not (Test-Path -LiteralPath $Path)) { return }
-    $entry = Get-Item -LiteralPath $Path -Force
-    if ([IO.Path]::GetDirectoryName($entry.FullName) -ne $OutputDir -or
-        ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw "Refusing to remove package directory: $Path"
+    for ($attempt = 0; ; ++$attempt) {
+        if (-not (Test-Path -LiteralPath $Path)) { return }
+        $entry = Get-Item -LiteralPath $Path -Force
+        if ([IO.Path]::GetDirectoryName($entry.FullName) -ne $OutputDir -or
+            ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Refusing to remove package directory: $Path"
+        }
+        try {
+            Remove-Item -LiteralPath $entry.FullName -Recurse -Force -ErrorAction Stop
+            return
+        } catch [IO.IOException] {
+            $code = $_.Exception.HResult -band 0xffff
+            if ($code -notin 32, 33 -or $attempt -ge 5) { throw }
+            Start-Sleep -Milliseconds (50 -shl $attempt)
+        }
     }
-    Remove-Item -LiteralPath $entry.FullName -Recurse -Force
 }
 
 function Publish-LuxPackageOutput {

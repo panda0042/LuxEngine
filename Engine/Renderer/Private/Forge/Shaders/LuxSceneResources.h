@@ -22,9 +22,14 @@ uint SceneDrawIndex(uint instanceId, float compactBase) {
 
 #define InstanceField(type, index, field)                                                          \
     ((index) == 0u ? type(gDraw.field) : type(gSceneDraws[index].field))
+#ifdef LUX_SHADOW_PASS
+#define MaterialRasterScale float2(1.0f, 1.0f)
+#else
+#define MaterialRasterScale gScene.materialRasterScale.xy
+#endif
 #define MaterialSampleGrad(tex, sampler, uv)                                                       \
-    SampleGradTex2D(tex, sampler, uv, ddx(uv) * gScene.skyLighting.z,                              \
-                    ddy(uv) * gScene.skyLighting.z)
+    SampleGradTex2D(tex, sampler, uv, ddx(uv) * (MaterialRasterScale.x * gScene.skyLighting.z),    \
+                    ddy(uv) * (MaterialRasterScale.y * gScene.skyLighting.z))
 #define SampleMaterial(texture, uv)                                                                 \
     (gDraw.options.x > 0.5f           ? (fmod(gDraw.materialOptions.z, 2.0f) > 0.5f                 \
                                              ? MaterialSampleGrad(texture, gSamplerPointWrap, uv)   \
@@ -89,18 +94,25 @@ bool BelowLodCoverage(float2 position, uint drawIndex) {
     return transition > 0.0f ? sampleValue < transition : sampleValue >= -transition;
 }
 
+float MaterialMipLevel(float2 uv) {
+    const float2 dx = ddx(uv) * gDraw.textureOptions.xy * MaterialRasterScale.x;
+    const float2 dy = ddy(uv) * gDraw.textureOptions.xy * MaterialRasterScale.y;
+    const float xx = dot(dx, dx), yy = dot(dy, dy);
+    float footprint2 = max(xx, yy);
+    if (gDraw.materialOptions.z > 1.5f) {
+        const float xy = dot(dx, dy);
+        const float major2 = .5f * (xx + yy + length(float2(xx - yy, 2.0f * xy)));
+        const float area = dx.x * dy.y - dx.y * dy.x;
+        const float minor2 = area * area / max(major2, 1e-12f);
+        footprint2 = max(minor2, major2 / max(1.0f, gScene.skyLighting.w * gScene.skyLighting.w));
+    }
+    return .5f * log2(max(1.0f, footprint2 * gScene.skyLighting.z * gScene.skyLighting.z));
+}
+
 bool BelowAlphaCutoff(float alpha, float tintAlpha, float2 uv, float2 position, uint drawIndex) {
     float cutoff = gDraw.options.z;
     if (gDraw.textureOptions.z > 0.5f && gDraw.options.x < 0.5f) {
-        const float2 dx = ddx(uv) * gDraw.textureOptions.xy;
-        const float2 dy = ddy(uv) * gDraw.textureOptions.xy;
-        const float major = max(length(dx), length(dy));
-        float footprint = major;
-        if (gDraw.materialOptions.z > 1.5f) {
-            const float area = abs(dx.x * dy.y - dx.y * dy.x);
-            footprint = max(major / max(1.0f, gScene.skyLighting.w), area / max(major, 1e-6f));
-        }
-        const float lod = log2(max(footprint * gScene.skyLighting.z, 1.0f));
+        const float lod = MaterialMipLevel(uv);
         const float coverageWeight = saturate(lod);
         const uint seed = uint(InstanceField(float, drawIndex, lod.w));
         const float threshold = gDraw.textureOptions.z > 1.5f && lod > 0.0f
@@ -229,6 +241,7 @@ float FilterShadow(float3 world, float3 normal, float3 outer, float2 outerGradie
     const float2 gradient = clamp(outerGradient / crop.x, -4.0f * texelDepth, 4.0f * texelDepth);
     const float receiver = p.z - min(gScene.shadowOptions.z, texelDepth * (0.18f + 0.7f * sine));
     const float penumbraScale = gScreenLighting.options.w * crop.x;
+    float diskVisibility = 1.0f, diskWeight = 0.0f;
     if (penumbraScale > 0.0f) {
         const float search = clamp(receiver * penumbraScale, 1.0f, 40.0f);
         float count = 0.0f, sum = 0.0f;
@@ -244,13 +257,18 @@ float FilterShadow(float3 world, float3 normal, float3 outer, float2 outerGradie
         if (count == 0.0f)
             return 1.0f;
         const float radius = clamp(sum / count * penumbraScale, 0.85f, 40.0f);
-        float visibility = 0.0f;
-        for (int j = 0; j < 24; ++j) {
-            const float gap = ShadowSeparation(texel, ShadowDiskTap(j, 24) * radius, receiver,
-                                               gradient, resolution, cascade);
-            visibility += gap <= 0.0f ? 1.0f : 0.0f;
+        diskWeight = smoothstep(1.0f, 1.8f, radius);
+        if (diskWeight > 0.0f) {
+            float lit = 0.0f;
+            for (int j = 0; j < 24; ++j) {
+                const float gap = ShadowSeparation(texel, ShadowDiskTap(j, 24) * radius, receiver,
+                                                   gradient, resolution, cascade);
+                lit += gap <= 0.0f ? 1.0f : 0.0f;
+            }
+            diskVisibility = lit / 24.0f;
+            if (diskWeight >= 1.0f)
+                return diskVisibility;
         }
-        return visibility / 24.0f;
     }
     float visibility = 0.0f, total = 0.0f;
     UNROLL for (int y = -1; y <= 1; ++y) {
@@ -265,15 +283,22 @@ float FilterShadow(float3 world, float3 normal, float3 outer, float2 outerGradie
                     : 0.0f;
         }
     }
-    return visibility / total;
+    return lerp(visibility / total, diskVisibility, diskWeight);
 }
 
-float DirectionalShadow(float3 world, float3 normal) {
+bool HasDirectLight(float3 rgb) {
+    return rgb.x != 0.0f || rgb.y != 0.0f || rgb.z != 0.0f;
+}
+
+float DirectionalShadow(float3 world, float3 normal, bool contributes) {
     if (gScene.shadowOptions.x < 0.5f)
-        return 1.0f;
+        return contributes ? 1.0f : 0.0f;
     const float4 clip = mul(gScene.shadowMatrix, float4(world, 1.0f));
     const float3 outer = clip.xyz / clip.w;
     const float3 dx = ddx(outer), dy = ddy(outer);
+    // Compute receiver derivatives before lanes with zero direct light leave the quad.
+    if (!contributes)
+        return 0.0f;
     const float det = dx.x * dy.y - dx.y * dy.x;
     const float2 dz = abs(det) > 1e-16f
                           ? float2(dx.z * dy.y - dy.z * dx.y, dy.z * dx.x - dx.z * dy.x) / det

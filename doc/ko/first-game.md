@@ -12,11 +12,11 @@ _lang: ko
 ```sh
 cmake -S . -B out -DCMAKE_BUILD_TYPE=Debug
 cmake --build out --target LuxPlayer
-dotnet build samples/FirstCSharpGame/Scripts/GameScripts.csproj \
+dotnet build doc/FirstCSharpGame/Scripts/GameScripts.csproj \
   --output out/first-game --artifacts-path out/first-game-artifacts \
   -p:RestoreConfigFile="$PWD/Engine/Scripting/Managed/NuGet.Config" \
   -p:LuxEngineScriptCore="$PWD/out/bin/managed/LuxEngine.ScriptCore.dll"
-out/bin/LuxPlayer samples/FirstCSharpGame/Scene.lux \
+out/bin/LuxPlayer doc/FirstCSharpGame/Scene.lux \
   --size 960 640 --scripts out/first-game/GameScripts.dll
 ```
 
@@ -33,6 +33,6 @@ Windows의 Visual Studio 빌드에서는 `--config Debug`를 지정하고 보통
 
 `OnCreate`는 시작 Transform을 저장합니다. `OnUpdate`는 키 방향과 경과 초로 이동 거리를 계산하고, 비콘 반경에 들어오면 다음 목표로 옮깁니다. 남은 시간은 막대 너비, 결과는 [SpriteRenderer.Color](xref:LuxEngine.SpriteRenderer.Color)로 표시합니다.
 
-[!code-csharp[](../../samples/FirstCSharpGame/Scripts/BeaconRun.cs)]
+[!code-csharp[](../FirstCSharpGame/Scripts/BeaconRun.cs)]
 
 시간 제한이나 비콘 위치를 바꿔 보세요. 코드를 변경한 뒤 플레이를 멈추고 스크립트를 다시 빌드합니다. [C# 스크립트 사용법](scripting.md)에서 필드와 디버거를 더 살펴볼 수 있습니다.

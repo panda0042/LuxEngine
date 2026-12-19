@@ -695,7 +695,11 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
 
     AccelerationStructureDesc desc = {};
     desc.mType = ACCELERATION_STRUCTURE_TYPE_TOP;
+#if defined(DIRECT3D12)
+    desc.mFlags = ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+#else
     desc.mFlags = ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+#endif
     desc.mTop = {static_cast<uint32_t>(instances.size()), instances.data()};
     AccelerationStructure* tlas = nullptr;
     addAccelerationStructure(ray->backend, &desc, &tlas);

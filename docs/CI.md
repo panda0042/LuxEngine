@@ -27,11 +27,17 @@ Unix의 SDL3·Jolt·stb는 `tools/ci/SetupUnixDependencies.sh`의 고정 리비�
 
 ## 실패 진단
 
+바다 샘플의 이전 버전에 `--showcase` 옵션이나 업로드 대기 시간 지표가 없으면 `python tools/CompareFrameStability.py 이전실행파일 새실행파일 결과폴더 --cinematic`을 사용한다. 두 버전 모두 같은 시네마틱 장면에서 프레임률과 화면 표시 간격 p95·p99를 측정한다.
+
 두 Windows Release 실행 파일의 프레임 안정성을 비교하려면 `python tools/CompareFrameStability.py 이전실행파일 새실행파일 결과폴더`를 실행한다. 바다 검증 경로는 1280×720에서 DLSS와 레이 트레이싱을 끄고 전후 실행 순서를 바꿔 가며 측정한다. `--max-p99-regression`은 허용한 p99 악화율을 넘으면 실패로 반환한다. 같은 GPU에서 다른 앱의 부하는 최소화한다.
 
 테스트와 구성 로그, JUnit 결과를 성공·실패와 관계없이 아티팩트로 보관한다. Windows는 SDK·에디터·플레이어 ZIP도 검증 후 보관한다. 의존성 구성이나 빌드가 실패하면 뒤 단계를 성공으로 처리하지 않는다. 테스트가 하나도 등록되지 않은 경우에도 실패한다.
 
 Windows 배포에는 `LuxForge.dll`, `DIRECT3D12/`, `gpu.data`, `gpu.cfg`, Forge의 벤더·컴파일러 DLL, `managed/`, `nethost.dll`이 필요하다. 필수 파일을 검증한 다음 SDK 재배치 및 독립 실행 환경을 검사한다.
+
+샘플을 포함한 빌드는 `LuxSampleContent.txt`에 렌더 레이어가 사용하는 배포 파일을 기록한다. SDK 설치와 Windows 에디터·플레이어 패키지는 `bin` 또는 실행 파일 옆에 같은 상대 경로로 파일을 둔다. 성륜의 호수는 `scenes/AstralMere.lux`로 연다. Windows 패키징은 파일이 누락되거나 비어 있으면 기존 패키지를 교체하기 전에 중단한다. `Samples_installed_layer_content`는 별도 폴더에 설치해서 파일 목록과 빌드 결과의 바이트가 일치하는지 검사한다.
+
+Windows SDK에 `LuxEditor.exe`가 포함된 경우 `VerifySdkRelocation.ps1`은 재배치한 `bin`에서 개발 도구 경로를 제외하고 에디터 버전·도움말·초기화도 검사한다. Qt와 libzip의 전이 DLL이 빠지면 게임 소비자가 정상이어도 이 검사에서 실패한다. 에디터를 빌드하지 않은 SDK에는 이 검사를 적용하지 않는다.
 
 로컬에서 CI 자체를 검사하려면 다음 명령을 사용한다.
 
@@ -45,6 +51,8 @@ cmake -DTEST_ROOT=/tmp/lux-host-fixture -P cmake/tests/DotnetHostTest.cmake
 PowerShell 배포 회귀는 `tools/Tests/TestPackagingIntegrity.ps1`, `TestSdkRelocationSafety.ps1`, `TestWindowsRuntimePackaging.ps1`에서 실행한다. `TestPowerShellTestExitCodes.ps1`은 GitHub의 실제 `pwsh` 종료 규칙으로 성공과 실패가 올바르게 전달되는지 검사한다.
 
 ## 배포 입력과 전용 GPU 검증
+
+전용 GPU 빌드에는 샘플을 포함한다. Frontier County, 설산, 바다, 해운대와 에디터·플레이어 실행을 검사하고, 같은 HDR을 요청한 뷰들의 전처리 공유, 그림자 전환, 중단된 씬과 빈 씬의 정점 버퍼 해제를 확인한다. `Engine_longrun`은 이 워크플로에서 60초간 실행한다. Windows 작업 세트와 Linux RSS는 KiB 단위다. GPU 할당량은 엔진이 추적하는 리소스 크기이며 드라이버 전체 메모리 사용량과 다르다.
 
 `python tools/ci/CheckDelivery.py`는 Git 인덱스에 없는 신규 빌드 소스와 정적인 CMake 파일 참조 누락을 알린다. 로컬에서 새 파일이 아직 추적되지 않으면 실패하며 인덱스는 수정하지 않는다. Forge가 Git 체크아웃이면 구성 단계에서 고정 리비전과 HEAD를 대조한다. Git 정보가 없는 소스 배포본은 Config.h 내용과 치환 조건을 검사한다.
 

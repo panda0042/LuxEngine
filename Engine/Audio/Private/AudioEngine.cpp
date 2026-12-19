@@ -178,6 +178,19 @@ std::shared_ptr<AudioClip> LoadBuffer(const std::string& file, bool reload = fal
     if (fs::file_size(path, error) != fileSize || error ||
         fs::last_write_time(path, error) != modified || error)
         return nullptr;
+    if (reload) {
+        // 재생은 캐시를 우회할 수 있지만 명시적 재로드는 교체할 공간이 있어야 한다.
+        uint64 requiredBytes = cached->length;
+        size_t requiredFiles = 1;
+        for (const auto& [name, entry] : audioCache) {
+            if (name != key && entry.audio.use_count() > 1) {
+                requiredBytes += entry.audio->length;
+                ++requiredFiles;
+            }
+        }
+        if (requiredBytes > MaxAudioCacheBytes || requiredFiles > MaxCachedAudioFiles)
+            return nullptr;
+    }
     if (previous != audioCache.end()) {
         s_CurrentCacheBytes -= previous->second.audio->length;
         s_LruList.erase(previous->second.lruIt);

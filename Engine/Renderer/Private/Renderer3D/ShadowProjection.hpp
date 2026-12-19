@@ -10,6 +10,22 @@ struct ShadowCascades {
     Mat4 projection;
     // XY crop of the shared outer light volume and view-space far split.
     std::array<std::array<float, 4>, 4> crops{};
+
+    std::array<Mat4, 3> InnerVolumes(uint32 resolution) const {
+        std::array<Mat4, 3> inner{};
+        // Leave one texel around the GPU's float crop at shared edges.
+        const double guard = 1. + 2. / resolution;
+        for (size_t i = 0; i < inner.size(); ++i) {
+            inner[i] = projection;
+            for (int col = 0; col < 16; col += 4) {
+                const auto& m = projection.elements;
+                for (int row = 0; row < 2; ++row)
+                    inner[i].elements[col + row] =
+                        (m[col + row] * crops[i][0] + m[col + 3] * crops[i][1 + row]) / guard;
+            }
+        }
+        return inner;
+    }
 };
 
 inline ShadowCascades FitShadowCascades(const PerspectiveCamera& camera,

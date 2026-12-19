@@ -177,6 +177,11 @@ private:
     bool SaveSceneTab(EditorDocument::TabId tab, bool choosePath);
     void AddEntity();
     void AddMeshEntity();
+    void AddPointLightEntity();
+    void BuildPointLightDetails(LuxUI::VBoxLayout* layout);
+    void RefreshPointLightDetails();
+    void SetPointLightAttached(bool attached);
+    void OnPointLightChanged(const LuxUI::Widget* field);
     void AddBasicModelMenu(LuxUI::Menu* menu);
     void AddBasicModel(const std::string& id);
     void AddModelAsset(const std::filesystem::path& path);
@@ -341,6 +346,11 @@ private:
     LuxUI::LineEdit* name_ = nullptr;
     LuxUI::CheckBox* spriteEnabled_ = nullptr;
     LuxUI::CheckBox* meshEnabled_ = nullptr;
+    LuxUI::CheckBox* pointLightEnabled_ = nullptr;
+    LuxUI::CheckBox* pointLightShadow_ = nullptr;
+    std::array<LuxUI::DoubleSpinBox*, 3> pointLightColor_{};
+    LuxUI::DoubleSpinBox* pointLightIntensity_ = nullptr;
+    LuxUI::DoubleSpinBox* pointLightRadius_ = nullptr;
     LuxUI::CheckBox* cameraEnabled_ = nullptr;
     LuxUI::CheckBox* cameraPrimary_ = nullptr;
     LuxUI::ComboBox* cameraProjection_ = nullptr;

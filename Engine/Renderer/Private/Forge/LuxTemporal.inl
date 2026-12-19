@@ -351,40 +351,22 @@ void DrawObjectMotion(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& sce
     Transition(cmd, temporal.motion, RESOURCE_STATE_SHADER_RESOURCE);
 }
 
-std::array<double, 2> TemporalFrustumSizeSquared(const LuxForgeScene& scene) {
-    const auto lengthSquared = [](const float* basis) {
-        return double(basis[0]) * basis[0] + double(basis[1]) * basis[1] +
-               double(basis[2]) * basis[2];
-    };
-    return {lengthSquared(scene.right), lengthSquared(scene.up)};
-}
-
 bool PreviousViewProjection(const LuxForgeDevice* device, const LuxForgeScene& scene,
                             uint64_t frame, float* values, double& distanceSquared) {
     const auto& temporal = device->temporal;
     std::array<double, 3> displacement{};
     distanceSquared = 0;
-    double alignment = 0;
     for (unsigned axis = 0; axis < 3; ++axis) {
         displacement[axis] = scene.temporalOrigin[axis] - temporal.origin[axis];
         distanceSquared += displacement[axis] * displacement[axis];
-        alignment += scene.forward[axis] * temporal.forward[axis];
     }
-    const auto frustumSizeSquared = TemporalFrustumSizeSquared(scene);
-    const auto similarProjection = [](double current, double previous) {
-        constexpr double MaxScaleSquared = 1.25 * 1.25;
-        return current > 0 && previous > 0 && current <= previous * MaxScaleSquared &&
-               previous <= current * MaxScaleSquared;
-    };
-    const bool history = similarProjection(frustumSizeSquared[0], temporal.frustumSizeSquared[0]) &&
-                         similarProjection(frustumSizeSquared[1], temporal.frustumSizeSquared[1]) &&
-                         temporal.frame != 0 && temporal.frame + 1 == frame &&
+    const bool history = temporal.frame != 0 && temporal.frame + 1 == frame &&
                          temporal.view == scene.temporalView &&
                          temporal.environment == scene.environmentMap &&
                          temporal.rayEffects == scene.rayOptions[0] &&
                          temporal.indirectStrength == scene.rayOptions[3] &&
                          temporal.rayDenoiser == (scene.rayDenoiser != 0) &&
-                         distanceSquared < 24.0 * 24.0 && alignment > 0.75;
+                         distanceSquared < 24.0 * 24.0 && temporal.basis.Compatible(scene, .75);
     if (history) {
         std::copy(temporal.matrix.begin(), temporal.matrix.end(), values);
         for (unsigned row = 0; row < 4; ++row) {
@@ -434,8 +416,9 @@ bool WriteTemporalConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
                 return false;
         return true;
     };
-    values[39] = taaHistory && distanceSquared < 1e-12 && sameBasis(scene.right, temporal.right) &&
-                         sameBasis(scene.up, temporal.up)
+    values[39] = taaHistory && distanceSquared < 1e-12 &&
+                         sameBasis(scene.right, temporal.basis.right) &&
+                         sameBasis(scene.up, temporal.basis.up)
                      ? 1.f
                      : 0.f;
 
@@ -522,9 +505,7 @@ void SaveTemporalView(LuxForgeDevice* device, const LuxForgeScene& scene,
                       const std::array<float, 2>& jitter, uint64_t frame) {
     auto& temporal = device->temporal;
     temporal.jitter = jitter;
-    temporal.frustumSizeSquared = TemporalFrustumSizeSquared(scene);
-    std::copy_n(scene.right, 3, temporal.right.begin());
-    std::copy_n(scene.up, 3, temporal.up.begin());
+    temporal.basis.Save(scene);
     temporal.frame = frame;
     temporal.view = scene.temporalView;
     temporal.environment = scene.environmentMap;
@@ -532,7 +513,6 @@ void SaveTemporalView(LuxForgeDevice* device, const LuxForgeScene& scene,
     temporal.indirectStrength = scene.rayOptions[3];
     temporal.rayDenoiser = scene.rayDenoiser != 0;
     std::copy_n(scene.temporalOrigin, 3, temporal.origin.begin());
-    std::copy_n(scene.forward, 3, temporal.forward.begin());
     std::copy_n(scene.viewProjection, 16, temporal.matrix.begin());
 }
 

@@ -84,6 +84,7 @@ bool Application::Initialize() {
         props.width = spec_.width;
         props.height = spec_.height;
         props.resizable = spec_.resizable;
+        props.hidden = spec_.hidden;
         props.vulkan = true;
 
         if (!window_->Initialize(props)) {

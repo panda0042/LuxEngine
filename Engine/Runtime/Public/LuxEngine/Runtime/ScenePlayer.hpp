@@ -24,6 +24,10 @@ struct ScenePlayerView {
     double halfHeight = 4.5f;
 };
 
+enum class SceneRenderQuality { Balanced, High, Cinematic };
+
+bool ApplySceneRenderQuality(Render3DSettings& settings, SceneRenderQuality quality);
+
 struct ScenePlayerOptions {
     std::string scenePath;
     std::string scriptAssemblyPath;
@@ -35,6 +39,7 @@ struct ScenePlayerOptions {
     // Stops after this many frames when non-zero (smoke tests).
     uint32 maxFrames = 0;
     std::string assetRoot;
+    std::optional<SceneRenderQuality> quality;
 };
 
 struct ScenePlayerCameraView {
@@ -63,7 +68,7 @@ ScenePlayerCameras ResolveScenePlayerCameras(Scene& scene, double aspect,
                                              const ScenePlayerView& fallback);
 
 // Parses: <scene> [--title T] [--size W H] [--fullscreen] [--view X Y HALF_HEIGHT]
-//         [--frames N] [--scripts DLL] [--asset-root DIR]
+//         [--frames N] [--scripts DLL] [--asset-root DIR] [--quality balanced|high|cinematic]
 // Returns std::nullopt and sets error on invalid arguments.
 std::optional<ScenePlayerOptions> ParseScenePlayerArguments(const std::vector<std::string>& args,
                                                             std::string& error);

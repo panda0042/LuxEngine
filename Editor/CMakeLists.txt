@@ -125,6 +125,12 @@ lux_editor_copy_runtime(LuxEditor)
 if(COMMAND lux_link_haeundae)
     lux_link_haeundae(LuxEditor)
 endif()
+if(COMMAND lux_link_astral_mere)
+    lux_link_astral_mere(LuxEditor)
+endif()
+if(COMMAND lux_link_tidal_cove)
+    lux_link_tidal_cove(LuxEditor)
+endif()
 lux_editor_copy_qt_plugins(LuxEditor)
 # With the editor enabled, F5 in Visual Studio should open the editor rather than the demo.
 set_target_properties(LuxEditor PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxEditor>")
@@ -133,22 +139,29 @@ if(TARGET LuxPlayer)
     # The editor launches LuxPlayer from its own folder for "run in window".
     add_dependencies(LuxEditor LuxPlayer)
 endif()
-install(TARGETS LuxEditor RUNTIME DESTINATION bin BUNDLE DESTINATION .)
 if(WIN32)
-    if(TARGET Qt6::QWindowsIntegrationPlugin)
-        install(FILES $<TARGET_FILE:Qt6::QWindowsIntegrationPlugin> DESTINATION bin/platforms)
+    # Qt와 libzip의 전이 DLL도 설치하되 시스템 DLL과 다른 빌드 산출물은 제외한다.
+    if(POLICY CMP0207)
+        cmake_policy(SET CMP0207 NEW)
     endif()
-    if(TARGET Qt6::Core AND TARGET Qt6::Gui AND TARGET Qt6::Widgets)
-        install(FILES $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Gui> $<TARGET_FILE:Qt6::Widgets> DESTINATION bin)
-    endif()
-    if(TARGET libzip::zip)
-        install(FILES $<TARGET_FILE:libzip::zip> DESTINATION bin)
-    endif()
+    set(_lux_editor_dependency_dirs "$<TARGET_FILE_DIR:Qt6::Core>" "$<TARGET_FILE_DIR:libzip::zip>")
+    # SDL3는 Qt와 다른 폴더(예: 독립 설치 Qt와 LuxDeps)에 있을 수 있다.
     if(TARGET SDL3::SDL3-shared)
-        install(FILES $<TARGET_FILE:SDL3::SDL3-shared> DESTINATION bin)
+        list(APPEND _lux_editor_dependency_dirs "$<TARGET_FILE_DIR:SDL3::SDL3-shared>")
+    endif()
+    install(TARGETS LuxEditor
+        RUNTIME_DEPENDENCIES
+            DIRECTORIES ${_lux_editor_dependency_dirs}
+            PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-"
+            POST_EXCLUDE_REGEXES "^[A-Za-z]:[/\\\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\\\]"
+        RUNTIME DESTINATION bin)
+    if(TARGET Qt6::QWindowsIntegrationPlugin)
+        install(FILES ${_lux_qt_plugins} DESTINATION bin/platforms)
     endif()
     install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/../forge/shaders/bin/" DESTINATION bin)
     install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../docs/licenses/" DESTINATION bin/licenses)
+else()
+    install(TARGETS LuxEditor RUNTIME DESTINATION bin BUNDLE DESTINATION .)
 endif()
 
 if(MSVC)
@@ -177,6 +190,37 @@ if(LUX_BUILD_TESTS)
             add_test(NAME Editor_haeundae COMMAND LuxBasicModelUiTests scene-layer "${_beach_scene}")
             add_test(NAME Runtime_haeundae COMMAND LuxPlayer "${_beach_scene}" --frames 8 --size 960 540)
             set_tests_properties(Editor_haeundae Runtime_haeundae PROPERTIES LABELS "gpu;sample;water"
+                TIMEOUT 240 WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxPlayer>"
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIO_DRIVER=dummy;SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0")
+        endif()
+        if(COMMAND lux_link_astral_mere)
+            lux_link_astral_mere(LuxBasicModelUiTests)
+            set(_mere_scene "${CMAKE_SOURCE_DIR}/scenes/AstralMere/AstralMere.lux")
+            set(_mere_test_scene "${CMAKE_CURRENT_BINARY_DIR}/fixtures/성륜의 호수.lux")
+            configure_file("${_mere_scene}" "${_mere_test_scene}" COPYONLY)
+            add_test(NAME Editor_astral_mere COMMAND LuxBasicModelUiTests astral-mere "${_mere_test_scene}")
+            add_test(NAME Runtime_astral_mere COMMAND LuxPlayer "${_mere_scene}" --frames 24 --size 960 540)
+            set_tests_properties(Editor_astral_mere Runtime_astral_mere PROPERTIES LABELS "gpu;sample;water"
+                TIMEOUT 240 WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxPlayer>"
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIO_DRIVER=dummy;SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0")
+        endif()
+        if(COMMAND lux_link_tidal_cove)
+            lux_link_tidal_cove(LuxBasicModelUiTests)
+            set(_cove_scene "${CMAKE_SOURCE_DIR}/samples/TidalCove/TidalCove.lux")
+            add_test(NAME Editor_tidal_cove COMMAND LuxBasicModelUiTests tidal-cove "${_cove_scene}")
+            add_test(NAME Runtime_tidal_cove COMMAND LuxPlayer "${_cove_scene}" --frames 32 --size 960 540)
+            set(_grains_scene "${CMAKE_SOURCE_DIR}/samples/TidalCove/TidalCoveGrains.lux")
+            add_test(NAME Editor_tidal_grains COMMAND LuxBasicModelUiTests tidal-grains "${_grains_scene}")
+            add_test(NAME Runtime_tidal_grains COMMAND LuxPlayer "${_grains_scene}" --frames 120 --size 960 540)
+            foreach(_mode IN ITEMS Ocean Field)
+                string(TOLOWER "${_mode}" _mode_id)
+                set(_layer_scene "${CMAKE_SOURCE_DIR}/samples/TidalCove/TidalCove${_mode}.lux")
+                add_test(NAME Editor_tidal_${_mode_id} COMMAND LuxBasicModelUiTests tidal-${_mode_id} "${_layer_scene}")
+                add_test(NAME Runtime_tidal_${_mode_id} COMMAND LuxPlayer "${_layer_scene}" --frames 32 --size 960 540)
+            endforeach()
+            set_tests_properties(Editor_tidal_cove Runtime_tidal_cove Editor_tidal_grains Runtime_tidal_grains
+                Editor_tidal_field Runtime_tidal_field Editor_tidal_ocean Runtime_tidal_ocean
+                PROPERTIES LABELS "gpu;sample;water"
                 TIMEOUT 240 WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxPlayer>"
                 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIO_DRIVER=dummy;SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0")
         endif()

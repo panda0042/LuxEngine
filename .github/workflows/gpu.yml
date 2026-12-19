@@ -35,9 +35,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cmake -S . -B build/gpu -A x64 -DLUX_BUILD_EDITOR=ON -DLUX_BUILD_TESTS=ON -DLUX_BUILD_SAMPLES=OFF "-DLUX_FORGE_ROOT=$PWD/Engine/ThirdParty/TheForge"
+          cmake -S . -B build/gpu -A x64 -DLUX_BUILD_EDITOR=ON -DLUX_BUILD_TESTS=ON -DLUX_BUILD_SAMPLES=ON "-DLUX_FORGE_ROOT=$PWD/Engine/ThirdParty/TheForge"
           cmake --build build/gpu --config Release --parallel 4
       - name: Test physical GPU and reject skipped cases
+        env:
+          LUX_LONGRUN_SECONDS: '60'
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true

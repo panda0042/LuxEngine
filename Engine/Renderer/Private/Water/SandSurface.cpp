@@ -127,4 +127,265 @@ bool BuildSandSurface(const SandGrainSettings& settings, SandSurface& output) {
     return true;
 }
 
+bool SandBed::Configure(uint32 columns, uint32 rows, double spacing) {
+    if (columns < 5 || rows < 5 || columns > 2049 || rows > 2049 || !std::isfinite(spacing) ||
+        spacing < .001 || spacing > 10)
+        return false;
+    std::vector<double> next(size_t(columns) * rows, 0);
+    heights_.swap(next);
+    columns_ = columns;
+    rows_ = rows;
+    spacing_ = spacing;
+    return true;
+}
+
+void SandBed::Reset() {
+    std::fill(heights_.begin(), heights_.end(), 0.f);
+}
+
+double SandBed::Height(double x, double z) const {
+    if (heights_.empty())
+        return 0;
+    const double u = x / spacing_ + (columns_ - 1) * .5;
+    const double v = z / spacing_ + (rows_ - 1) * .5;
+    if (!(u >= 0 && v >= 0 && u <= columns_ - 1 && v <= rows_ - 1))
+        return 0;
+    const auto i = std::min(uint32(u), columns_ - 2);
+    const auto j = std::min(uint32(v), rows_ - 2);
+    const auto sample = [&](uint32 row) {
+        const auto k = row * columns_ + i;
+        return std::lerp(double(heights_[k]), double(heights_[k + 1]), u - i);
+    };
+    return std::lerp(sample(j), sample(j + 1), v - j);
+}
+
+bool SandBed::Press(double x, double z, double radius, double depth) {
+    double volume = 0;
+    return PressAndLift(x, z, radius, depth, 0, volume);
+}
+
+bool SandBed::PressAndLift(double x, double z, double radius, double depth, double limit,
+                           double& volume) {
+    if (heights_.empty() || !std::isfinite(x) || !std::isfinite(z) || !std::isfinite(limit) ||
+        limit < 0 ||
+        !(radius >= 2 * spacing_ && radius <= std::min(columns_, rows_) * spacing_ / 4 &&
+          depth > 0 && depth <= radius))
+        return false;
+    const double u = x / spacing_ + (columns_ - 1) * .5;
+    const double v = z / spacing_ + (rows_ - 1) * .5;
+    const double r = radius / spacing_;
+    if (u < 0 || v < 0 || u > columns_ - 1 || v > rows_ - 1)
+        return false;
+    const auto left = uint32(std::max(0., u - 2.4 * r));
+    const auto top = uint32(std::max(0., v - 2.4 * r));
+    const auto right = uint32(std::min(columns_ - 1., u + 2.4 * r));
+    const auto bottom = uint32(std::min(rows_ - 1., v + 2.4 * r));
+    double removed = 0, rim = 0, redistributed = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (uint32 j = top; j <= bottom; ++j) {
+            for (uint32 i = left; i <= right; ++i) {
+                const double d = std::sqrt((i - u) * (i - u) + (j - v) * (j - v)) / r;
+                if (d >= 2.4)
+                    continue;
+                auto& h = heights_[j * columns_ + i];
+                if (d < 1) {
+                    const double target = -depth * (1 - d * d) * (1 - d * d);
+                    if (h <= target)
+                        continue;
+                    if (pass == 0)
+                        removed += h - target;
+                    else
+                        h = std::lerp(h, target, std::min(1., rim / removed));
+                } else {
+                    if (h < -.001)
+                        continue;
+                    const double edge = (d - 1.29) / .39;
+                    const double weight = std::exp(-edge * edge) * std::max(0., .52 * radius - h);
+                    if (pass == 0)
+                        rim += weight;
+                    else
+                        h += weight * redistributed;
+                }
+            }
+        }
+        if (removed == 0) {
+            volume = 0;
+            return true;
+        }
+        if (rim <= 0)
+            return false;
+        if (pass == 0) {
+            const double area = spacing_ * spacing_;
+            const double moved = std::min(removed, rim);
+            volume = std::min(limit, moved * area);
+            redistributed = std::max(0., moved - volume / area) / rim;
+        }
+    }
+    const auto settle = [&](double& h, double& other) {
+        const double difference = double(h) - other;
+        const double slip = std::max(0., std::abs(difference) - spacing_ * .92);
+        const double transfer = std::copysign(.41 * slip, difference);
+        h -= transfer;
+        other += transfer;
+    };
+    for (int step = 0; step < 3; ++step)
+        for (uint32 j = top; j < bottom; ++j)
+            for (uint32 i = left; i < right; ++i) {
+                const auto k = j * columns_ + i;
+                settle(heights_[k], heights_[k + 1]);
+                settle(heights_[k], heights_[k + columns_]);
+            }
+    return true;
+}
+
+bool SandBed::Deposit(double x, double z, double volume) {
+    if (heights_.empty() || !std::isfinite(x) || !std::isfinite(z) ||
+        !(volume >= 0 && volume <= spacing_ * spacing_ * 10))
+        return false;
+    const double u = std::clamp(x / spacing_ + (columns_ - 1) * .5, 0., columns_ - 1.);
+    const double v = std::clamp(z / spacing_ + (rows_ - 1) * .5, 0., rows_ - 1.);
+    const auto i = std::min(uint32(u), columns_ - 2), j = std::min(uint32(v), rows_ - 2);
+    const double dx = u - i, dz = v - j, h = volume / (spacing_ * spacing_);
+    const auto k = j * columns_ + i;
+    heights_[k] += h * (1 - dx) * (1 - dz);
+    heights_[k + 1] += h * dx * (1 - dz);
+    heights_[k + columns_] += h * (1 - dx) * dz;
+    heights_[k + columns_ + 1] += h * dx * dz;
+    return true;
+}
+
+bool SandBed::Wash(double centerZ, double radius, double fraction) {
+    if (heights_.empty() || !std::isfinite(centerZ) || !std::isfinite(radius) || radius <= 0 ||
+        !(fraction >= 0 && fraction <= 1))
+        return false;
+    double displaced = 0, sum = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (uint32 j = 0; j < rows_; ++j) {
+            const double z = (j - (rows_ - 1) * .5) * spacing_;
+            const double wet = std::max(0., 1 - std::abs(z - centerZ) / radius);
+            if (wet == 0)
+                continue;
+            for (uint32 i = 0; i < columns_; ++i) {
+                auto& h = heights_[j * columns_ + i];
+                if (pass == 0) {
+                    displaced += wet * h;
+                    sum += wet;
+                } else
+                    h += fraction * wet * (displaced / sum - h);
+            }
+        }
+        if (sum == 0)
+            return true;
+    }
+    return true;
+}
+
+namespace {
+bool ValidContact(const ShoreContact& c) {
+    return std::isfinite(c.waterDepth) && c.depression >= 0 && c.depression <= 10 &&
+           c.turbulence >= 0 && c.turbulence <= 1 && std::isfinite(c.velocity.x) &&
+           std::isfinite(c.velocity.y) && c.breaking >= 0 && c.breaking <= 1;
+}
+
+struct EntrainedAir {
+    double foam, depth, ageMoment;
+
+    static EntrainedAir From(const ShoreFilm& f) {
+        return {f.foam, f.foamThickness, f.foamThickness * f.foamAge};
+    }
+
+    static EntrainedAir Mix(EntrainedAir a, EntrainedAir b, double t) {
+        return {std::lerp(a.foam, b.foam, t), std::lerp(a.depth, b.depth, t),
+                std::lerp(a.ageMoment, b.ageMoment, t)};
+    }
+};
+
+struct FilmStep {
+    explicit FilmStep(double dt)
+        : drying(std::exp(-dt / 11.)), drainage(std::exp(-dt / 3.7)), decay(std::exp(-dt / .69)),
+          riseScale(std::max(1.e-15, .12 * dt)), seconds(dt), collapse(std::exp(-dt / .51)) {}
+
+    ShoreFilm Apply(const ShoreFilm& old, EntrainedAir transported, const ShoreContact& c) const {
+        const double flooded = std::clamp(c.waterDepth / .012, 0., 1.);
+        const double wet = std::max(flooded, old.wetness * drying);
+        const double pool =
+            std::min(c.depression * .72, std::max(old.retainedDepth * drainage, c.waterDepth));
+        const double rise = std::clamp((c.waterDepth - old.previousDepth) / riseScale, 0., 1.);
+        const double entrained =
+            flooded * std::max(c.breaking, c.turbulence * rise * rise * (3 - 2 * rise));
+        const double retained = transported.depth * collapse;
+        const double added = std::max(0., entrained * (.009 + .027 * c.breaking) - retained);
+        const double depth = std::min(retained + added, .62 * std::max(pool, c.waterDepth));
+        const double age =
+            depth > .00001
+                ? (transported.ageMoment * collapse + retained * seconds) / (retained + added)
+                : 0.;
+        return {wet, pool, std::max(entrained, transported.foam * decay), c.waterDepth, depth, age};
+    }
+
+    double drying, drainage, decay, riseScale, seconds, collapse;
+};
+} // namespace
+
+bool ShoreFilm::Advance(double dt, double waterDepth, double depression, double turbulence) {
+    const ShoreContact c{waterDepth, depression, turbulence};
+    if (!(dt > 0 && dt <= .25) || !ValidContact(c))
+        return false;
+    *this = FilmStep(dt).Apply(*this, EntrainedAir::From(*this), c);
+    return true;
+}
+
+bool ShoreFilmGrid::Configure(uint32 columns, uint32 rows, double spacing) {
+    if (columns < 2 || rows < 2 || columns > 2049 || rows > 2049 ||
+        !(spacing >= .001 && spacing <= 10))
+        return false;
+    std::vector<ShoreFilm> current(size_t(columns) * rows), next(current.size());
+    cells_.swap(current);
+    next_.swap(next);
+    columns_ = columns;
+    rows_ = rows;
+    spacing_ = spacing;
+    return true;
+}
+
+bool ShoreFilmGrid::Advance(double dt, std::span<const ShoreContact> contacts) {
+    if (cells_.empty() || contacts.size() != cells_.size() || !(dt > 0 && dt <= .25))
+        return false;
+    const FilmStep step(dt);
+    const double travel = dt / spacing_;
+    const auto sample = [&](double x, double z) {
+        if (x < 0 || x > columns_ - 1 || z < 0 || z > rows_ - 1)
+            return EntrainedAir{};
+        const uint32 i = std::min(uint32(x), columns_ - 2), j = std::min(uint32(z), rows_ - 2);
+        const auto row = [&](uint32 r) {
+            const auto k = r * columns_ + i;
+            return EntrainedAir::Mix(EntrainedAir::From(cells_[k]),
+                                     EntrainedAir::From(cells_[k + 1]), x - i);
+        };
+        return EntrainedAir::Mix(row(j), row(j + 1), z - j);
+    };
+    for (uint32 j = 0; j < rows_; ++j) {
+        for (uint32 i = 0; i < columns_; ++i) {
+            const auto k = j * columns_ + i;
+            const auto& c = contacts[k];
+            if (!ValidContact(c))
+                return false;
+            auto foam = EntrainedAir::From(cells_[k]);
+            if (c.velocity.x != 0 || c.velocity.y != 0)
+                foam = sample(i - travel * c.velocity.x, j - travel * c.velocity.y);
+            next_[k] = step.Apply(cells_[k], foam, c);
+        }
+    }
+    cells_.swap(next_);
+    return true;
+}
+
+std::span<const ShoreFilm> ShoreFilmGrid::Cells() const {
+    return cells_;
+}
+
+void ShoreFilmGrid::Reset() {
+    std::fill(cells_.begin(), cells_.end(), ShoreFilm{});
+}
+
 } // namespace LuxEngine

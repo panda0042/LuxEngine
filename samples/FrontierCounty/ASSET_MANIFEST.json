@@ -1954,28 +1954,28 @@
           "path": "Models/rock_a.obj",
           "bytes": 789928,
           "sha256": "ddb0b9c42f8044cdf64247368104f252db3c66a344477daf172aab68082e84af",
-          "processedPath": "samples/RainyCreek/Assets/Models/rock_a.obj",
+          "processedPath": "samples/Assets/rainy-creek/Models/rock_a.obj",
           "runtimePath": "assets/rainy-creek/Models/rock_a.obj"
         },
         {
           "path": "Models/rock_b.obj",
           "bytes": 429471,
           "sha256": "d4a0856d55e2bf5c15ca999f59e78731dccdd3418af0f63ea3d7d0a8a8ae73fc",
-          "processedPath": "samples/RainyCreek/Assets/Models/rock_b.obj",
+          "processedPath": "samples/Assets/rainy-creek/Models/rock_b.obj",
           "runtimePath": "assets/rainy-creek/Models/rock_b.obj"
         },
         {
           "path": "Models/rock_c.obj",
           "bytes": 786150,
           "sha256": "a876fe65ff1136eb5c5eeafffe1cec8c760196b8478d82962cd5e3e6ed08b9fe",
-          "processedPath": "samples/RainyCreek/Assets/Models/rock_c.obj",
+          "processedPath": "samples/Assets/rainy-creek/Models/rock_c.obj",
           "runtimePath": "assets/rainy-creek/Models/rock_c.obj"
         },
         {
           "path": "Textures/rock.png",
           "bytes": 4413420,
           "sha256": "bbe9bec18c5e1295d025f47e1a8f8112324e9194ce78fa4a9456e780a36cdc1d",
-          "processedPath": "samples/RainyCreek/Assets/Textures/rock.png",
+          "processedPath": "samples/Assets/rainy-creek/Textures/rock.png",
           "runtimePath": "assets/rainy-creek/Textures/rock.png"
         }
       ],
@@ -2033,14 +2033,14 @@
           "path": "Models/fern_b.obj",
           "bytes": 66738,
           "sha256": "7d875a93f946ef7e302b436556bf0a54cd3316c7f746bd31f8856392e0075208",
-          "processedPath": "samples/RainyCreek/Assets/Models/fern_b.obj",
+          "processedPath": "samples/Assets/rainy-creek/Models/fern_b.obj",
           "runtimePath": "assets/rainy-creek/Models/fern_b.obj"
         },
         {
           "path": "Textures/fern.png",
           "bytes": 2618388,
           "sha256": "c1d06dd8b9724aa950aabcbc2a920f6b82aa238030f2670b863c37270752e179",
-          "processedPath": "samples/RainyCreek/Assets/Textures/fern.png",
+          "processedPath": "samples/Assets/rainy-creek/Textures/fern.png",
           "runtimePath": "assets/rainy-creek/Textures/fern.png",
           "dimensions": [
             2048,
@@ -2095,14 +2095,14 @@
           "path": "Models/trunk_far.obj",
           "bytes": 676551,
           "sha256": "d2fd5072acff28c292f8bb86368c082b21ad0c05d4dc863cdc2dadee680fb9e4",
-          "processedPath": "samples/RainyCreek/Assets/Models/trunk_far.obj",
+          "processedPath": "samples/Assets/rainy-creek/Models/trunk_far.obj",
           "runtimePath": "assets/rainy-creek/Models/trunk_far.obj"
         },
         {
           "path": "Textures/trunk.png",
           "bytes": 6164857,
           "sha256": "fcb6c38c56da09e380551ca7f397eb8224e114148b23a16a1a34268c98e62d37",
-          "processedPath": "samples/RainyCreek/Assets/Textures/trunk.png",
+          "processedPath": "samples/Assets/rainy-creek/Textures/trunk.png",
           "runtimePath": "assets/rainy-creek/Textures/trunk.png",
           "dimensions": [
             2048,
@@ -2182,21 +2182,21 @@
           "path": "Models/pine_bark_far.obj",
           "bytes": 20445,
           "sha256": "fb4e5a56201e34bab1bb55d2153458dbd0336697565107571011ce8f14125e4b",
-          "processedPath": "samples/RainyCreek/Assets/Models/pine_bark_far.obj",
+          "processedPath": "samples/Assets/rainy-creek/Models/pine_bark_far.obj",
           "runtimePath": "assets/rainy-creek/Models/pine_bark_far.obj"
         },
         {
           "path": "Models/pine_needles_far.obj",
           "bytes": 1619760,
           "sha256": "3c27c38ba4a9c23d26702726d722e91dff4f595c55b16cd183ef1c3e0c7394c7",
-          "processedPath": "samples/RainyCreek/Assets/Models/pine_needles_far.obj",
+          "processedPath": "samples/Assets/rainy-creek/Models/pine_needles_far.obj",
           "runtimePath": "assets/rainy-creek/Models/pine_needles_far.obj"
         },
         {
           "path": "Textures/pine_bark.png",
           "bytes": 6038445,
           "sha256": "cf0e39fc8d4f124c8e1a21872cf4a57b68be81416542282f78173ed428cbf626",
-          "processedPath": "samples/RainyCreek/Assets/Textures/pine_bark.png",
+          "processedPath": "samples/Assets/rainy-creek/Textures/pine_bark.png",
           "runtimePath": "assets/rainy-creek/Textures/pine_bark.png",
           "dimensions": [
             2048,
@@ -2207,7 +2207,7 @@
           "path": "Textures/pine_needles.png",
           "bytes": 3672823,
           "sha256": "85aa1cdbc931f4306266ce1d35a8a9a4eef5d6c428a4645d8a7f80b4c4319089",
-          "processedPath": "samples/RainyCreek/Assets/Textures/pine_needles.png",
+          "processedPath": "samples/Assets/rainy-creek/Textures/pine_needles.png",
           "runtimePath": "assets/rainy-creek/Textures/pine_needles.png",
           "dimensions": [
             2048,

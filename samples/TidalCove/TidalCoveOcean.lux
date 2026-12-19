@@ -1,0 +1,153 @@
+{
+  "format": "LuxEngine.Scene",
+  "version": 1,
+  "settings": {
+    "clear_color": [
+      0.11999999731779099,
+      0.14000000059604645,
+      0.1599999964237213,
+      1.0
+    ],
+    "exposure": 1.0499999523162842,
+    "render_layer": "lux.tidal-cove-ocean",
+    "gravity2d": [
+      0.0,
+      -9.8100004196167
+    ],
+    "gravity3d": [
+      0.0,
+      -9.8100004196167,
+      0.0
+    ],
+    "override_gravity": false,
+    "fixed_step": 0.01666666753590107,
+    "physics_substeps": 1,
+    "render3d": {
+      "mode": 1,
+      "sun_direction": [
+        -0.10766114909723644,
+        -0.741460771556737,
+        0.662302801758796
+      ],
+      "sun_color": [
+        1.0,
+        0.957,
+        0.898
+      ],
+      "sun_intensity": 5.21999979019165,
+      "environment_color": [
+        0.26,
+        0.42,
+        0.6
+      ],
+      "environment_intensity": 1.090000033378601,
+      "environment_rotation": -115.0,
+      "environment": "",
+      "image_based_lighting": true,
+      "skybox": true,
+      "tone_mapping": true,
+      "temporal_antialiasing": true,
+      "temporal_sharpness": 0.3199999928474426,
+      "gtao_radius": 0.4000000059604645,
+      "contact_shadow_distance": 0.2199999988079071,
+      "shadow_light_angular_radius": 0.008999999612569809,
+      "bloom_intensity": 0.06400000303983688,
+      "physical_bloom": true,
+      "local_exposure": 0.14000000059604645,
+      "color_grade": {
+        "temperature_kelvin": 6500.0,
+        "tint": 0.0,
+        "saturation": 1.090000033378601,
+        "vibrance": 0.0,
+        "contrast": 1.1050000190734863,
+        "lift": [
+          0.003000000026077032,
+          0.004000000189989805,
+          0.007000000216066837
+        ],
+        "gamma": [
+          1.065000057220459,
+          1.0640000104904175,
+          1.0829999446868896
+        ],
+        "gain": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shadows": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "midtones": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "highlights": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "bloom_radius": 1.1399999856948853,
+      "bloom_scatter": 0.699999988079071,
+      "bloom_firefly_suppression": 0.3100000023841858,
+      "atmosphere_solar_irradiance": 5.099999904632568,
+      "aerosol_density": 1.2400000095367432,
+      "vignette": 0.07199999690055847,
+      "wind_velocity": [
+        1.2,
+        0.5
+      ],
+      "shadows": true,
+      "shadow_resolution": 2048,
+      "shadow_range": 16.0,
+      "shadow_depth_bias": 4.999999873689376e-05,
+      "shadow_normal_bias": 0.0010000000474974513,
+      "water_reflection": {
+        "environment": "",
+        "rotation": -115.0,
+        "intensity": 0.8299999833106995,
+        "face_size": 512,
+        "temporal_antialiasing": true
+      }
+    }
+  },
+  "entities": [
+    {
+      "id": 1,
+      "components": {
+        "tag": {
+          "name": "여름 바다"
+        },
+        "transform": {
+          "position": [
+            -1.9494932295175218,
+            0.9591443952202618,
+            1.9992421619556178
+          ],
+          "rotation": [
+            -0.14537862526467774,
+            -0.44844809736275604,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": true,
+          "perspective": true,
+          "fov": 60.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.023,
+          "far_clip": 900.0
+        }
+      }
+    }
+  ]
+}

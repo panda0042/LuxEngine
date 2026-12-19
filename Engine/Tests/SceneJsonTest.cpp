@@ -25,6 +25,137 @@ void Check(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 
+void SceneInputIntegrity() {
+    Scene scene;
+    auto entity = scene.CreateEntity("Unsaved");
+    auto& sprite = entity.AddComponent<SpriteRendererComponent>();
+    auto& clip = entity.AddComponent<AnimationComponent>();
+    auto& animator = entity.AddComponent<AnimatorComponent>();
+    sprite.texturePath = "Assets/그림.png";
+    clip.assetPath = "Assets/Walk.luxanim";
+    animator.controllerPath = "Assets/Walk.luxanimator";
+    std::string valid;
+    Check(scene.SerializeToString(valid), "serialize valid asset references");
+    const auto reject = [&](const std::string& data) {
+        std::string after;
+        Check(!scene.DeserializeFromString(data) && entity.IsValid() &&
+                  scene.SerializeToString(after) && after == valid,
+              "damaged input must not replace unsaved edits or invalidate live handles");
+    };
+    reject(valid + '\0' + "trailing bytes");
+    const auto checkPath = [&](std::string& path, const char* component, const char* key) {
+        const auto original = path;
+        path += '\0';
+        path += "discarded";
+        std::string output = "unchanged";
+        Check(!scene.SerializeToString(output) && output == "unchanged" &&
+                  path == original + '\0' + "discarded",
+              "unresolvable paths must fail without modifying output or the edited field");
+        auto data = Json::parse(valid);
+        data["entities"][0]["components"][component][key] = path;
+        path = original;
+        reject(data.dump());
+    };
+    checkPath(sprite.texturePath, "sprite", "texture");
+    checkPath(clip.assetPath, "animation", "asset");
+    checkPath(animator.controllerPath, "animator", "controller");
+    std::string after;
+    Check(scene.DeserializeFromString(valid) && scene.GetEntityCount() == 1 &&
+              scene.SerializeToString(after) && after == valid,
+          "corrected references reload exactly once");
+}
+
+void PointLightRoundTrip() {
+    Scene scene;
+    scene.CreateEntity("Street lamp");
+    std::string saved;
+    Check(scene.SerializeToString(saved), "serialize an ordinary transform");
+    auto source = Json::parse(saved);
+    auto& light = source["entities"][0]["components"]["point_light"];
+    light = {{"color", {.25, .5, 1.}},
+             {"intensity", 17.},
+             {"radius", 7.},
+             {"casts_shadow", true},
+             {"enabled", true}};
+    Check(scene.DeserializeFromString(source.dump()), "load a point light from the scene");
+    Check(scene.SerializeToString(saved) &&
+              Json::parse(saved)["entities"][0]["components"].at("point_light") == light,
+          "keep all point light properties when saving");
+    const auto valid = light;
+    const Json malformed{{"color", {-1, 0, 1}},
+                         {"intensity", -1},
+                         {"radius", 0},
+                         {"casts_shadow", 1},
+                         {"enabled", "yes"}};
+    for (const auto& [field, value] : malformed.items()) {
+        light[field] = value;
+        std::string after;
+        Check(!scene.DeserializeFromString(source.dump()) && scene.SerializeToString(after) &&
+                  after == saved,
+              "reject a malformed light without losing live edits");
+        light = valid;
+        Check(scene.DeserializeFromString(source.dump()) && scene.GetEntityCount() == 1,
+              "corrected point lights reload without duplicates");
+    }
+    light.erase("enabled");
+    light.erase("casts_shadow");
+    Scene defaults;
+    Check(defaults.DeserializeFromString(source.dump()), "optional lighting flags can be omitted");
+    const auto resolved = defaults.ResolvePointLights({});
+    Check(resolved.size() == 1 && !resolved.front().castsShadow,
+          "omitted lighting flags enable light without ray shadows");
+    source["entities"][0]["components"].erase("transform");
+    Check(!scene.DeserializeFromString(source.dump()), "a point light requires a transform");
+}
+
+void PointLightHierarchy() {
+    Scene scene;
+    auto car = scene.CreateEntity("Taxi");
+    auto& pose = car.GetComponent<TransformComponent>();
+    pose.position = {1e9, 1, 0};
+    pose.rotation.y = ToRadians(90);
+    pose.scale = {2, 2, 2};
+    auto lamp = scene.CreateEntity("Headlight");
+    lamp.GetComponent<TransformComponent>().position = {0, .25, 1.5};
+    auto& light = lamp.AddComponent<PointLightComponent>();
+    light.radius = 7;
+    light.castsShadow = true;
+    Check(scene.SetParent(lamp.GetId(), car.GetId(), false), "attach headlight to vehicle");
+    auto lights = scene.ResolvePointLights(pose.position);
+    Check(lights.size() == 1 && lights.front().position.x == 1e9 + 3 &&
+              lights.front().position.y == 1.5 && lights.front().radius == 7 &&
+              lights.front().castsShadow,
+          "transform the local offset and keep world radius");
+    pose.position.x += 10;
+    lights = scene.ResolvePointLights(pose.position);
+    Check(lights.size() == 1 && lights.front().position.x == 1e9 + 13,
+          "lights follow a moving parent");
+    Scene copied;
+    auto ids = copied.ImportEntities(scene, {car.GetId()});
+    Check(ids.size() == 2 &&
+              copied.GetComponent<PointLightComponent>(ids.at(lamp.GetId())) == light &&
+              copied.ResolvePointLights(pose.position).size() == 1,
+          "subtree copy retains lights");
+    light.enabled = false;
+    Check(scene.ResolvePointLights({}).empty(), "disabled light does not occupy a GPU slot");
+    light.enabled = true;
+    light.radius = std::numeric_limits<float>::infinity();
+    std::string output = "unchanged";
+    Check(!scene.SerializeToString(output) && output == "unchanged" &&
+              scene.ResolvePointLights({}).empty(),
+          "invalid light cannot replace saved data");
+    light.radius = 7;
+    Check(scene.SerializeToString(output), "save repaired headlight");
+    for (int i = 0; i < 17; ++i) {
+        auto entity = scene.CreateEntity();
+        entity.GetComponent<TransformComponent>().position.x = i;
+        entity.AddComponent<PointLightComponent>();
+    }
+    lights = scene.ResolvePointLights({16, 0, 0});
+    Check(lights.size() == 16 && lights.front().position.x == 16 && lights.back().position.x == 1,
+          "prioritize nearby lights when there are more than 16");
+}
+
 void CharacterCollisionValidation() {
     Scene scene;
     auto actor = scene.CreateEntity("Character");
@@ -146,6 +277,20 @@ void PhysicsSaveValidation() {
     check(collider.size.x, 1e-8);
     check(collider.size.x, 10001.);
     check(transform.scale.x, 0.);
+
+    auto& lamp = box.AddComponent<PointLightComponent>();
+    Check(scene.Serialize(file.path.string(), &original), "save a valid lamp to disk");
+    lamp.radius = -1;
+    lamp.intensity = 27;
+    Check(!scene.Serialize(file.path.string()) && bytes() == original && lamp.intensity == 27 &&
+              lamp.radius == -1,
+          "a failed light save retains the file and unsaved edits");
+    lamp.radius = 3;
+    Scene reloaded;
+    Check(scene.Serialize(file.path.string(), &original) &&
+              reloaded.Deserialize(file.path.string()) &&
+              reloaded.GetComponent<PointLightComponent>(box.GetId()) == lamp,
+          "a corrected light saves and reloads with the original edits");
 
     auto legacy = Json::parse(original);
     legacy["entities"][0]["components"]["rigidbody3d"]["mass"] = .0001f;
@@ -641,6 +786,16 @@ void Test() {
     Check(!scene.SerializeToString(second), "unknown animator parameter type cannot be saved");
     animator.parameters.front().type = AnimationParameterType::Float;
     mutate([](auto& j) { j["entities"][0]["components"]["animation"]["speed"] = nullptr; });
+    const auto badClip = [&](const char* key, const Json& value) {
+        mutate([&](auto& j) {
+            j["entities"][0]["components"]["animation"]["clip_data"][key] = value;
+        });
+    };
+    badClip("wrap", 1.5);
+    badClip("columns", 4294967297ull);
+    badClip("tracks", nullptr);
+    badClip("events", Json::object());
+    badClip("model", std::string("hero") + '\0' + ".fbx");
     mutate(
         [](auto& j) { j["entities"][0]["components"]["animator"]["parameters"] = Json::object(); });
     for (const auto& invalid : {Json(4), Json(-1), Json(4294967297ull), Json(1.5)})
@@ -752,8 +907,11 @@ void Test() {
 
 int main() {
     try {
+        SceneInputIntegrity();
         PhysicsSaveValidation();
         RenderOptionsRoundTrip();
+        PointLightRoundTrip();
+        PointLightHierarchy();
         Test();
         CharacterCollisionValidation();
         CapsuleValidation();

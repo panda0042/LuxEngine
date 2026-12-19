@@ -82,7 +82,7 @@ std::vector<AnimationEvent> AnimationPlayback::Advance(double dt, double duratio
         if ((cycles + 1) * period - phase <= span)
             ++cycles;
         if (!std::isfinite(cycles) || cycles > 4096)
-            throw std::runtime_error("애니메이션 이벤트 순회 범위가 너무 큽니다.");
+            throw std::range_error("애니메이션 이벤트 순회 범위가 너무 큽니다.");
         const auto count = static_cast<unsigned>(cycles);
         for (unsigned cycle = 0; cycle <= count; ++cycle) {
             const double start = cycle ? cycle * period - phase : -phase;

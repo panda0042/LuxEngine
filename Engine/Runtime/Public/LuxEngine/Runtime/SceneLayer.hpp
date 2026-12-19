@@ -11,6 +11,7 @@ class SceneLayer {
 public:
     using Factory = std::unique_ptr<SceneLayer> (*)(GpuDevice&);
     virtual ~SceneLayer() = default;
+    virtual void SetView(const PerspectiveCamera& camera);
     virtual std::optional<CoastalWaterFrame> Prepare(Render3DSettings& settings) = 0;
     virtual void Draw(Renderer3D::Context& renderer, const PerspectiveCamera& camera) = 0;
     static bool Register(std::string id, Factory factory);

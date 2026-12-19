@@ -110,29 +110,50 @@ float SpillingCycle(float z, float time, float groupShift) {
            0.036f * groupShift;
 }
 
+struct CoastalWash {
+    float reach;
+    float distanceInland;
+    float elapsed;
+    float coverage;
+    float ebb;
+};
+
+CoastalWash CoastalWashAt(float d, float z, float time, float height) {
+    const float groupShift = sin(time * 0.3926991f + z * 0.106f);
+    const float cycle = SpillingCycle(z, time, groupShift);
+    const float fringe = 0.13f * sin(z * 2.7f + d * 1.4f) + 0.055f * sin(z * 6.2f);
+    CoastalWash wash;
+    wash.reach = min(7.7f, 4.35f * height) * (0.93f + 0.08f * groupShift + 0.06f * sin(z * 0.46f));
+    wash.distanceInland = -d + fringe;
+    wash.coverage =
+        1.0f - BreakerSmooth(0.78f * wash.reach, wash.reach + 0.25f, wash.distanceInland);
+    const float arrival = cycle - 0.645f + d * 0.047f;
+    wash.elapsed = arrival - floor(arrival);
+    // Delay the return by the travel time to the runup limit and back, within one cycle.
+    const float roundTrip = (0.047f + 0.026f) * max(0.0f, wash.reach + d);
+    const float retreat = arrival - min(0.45f, roundTrip);
+    const float age = retreat - floor(retreat);
+    wash.ebb =
+        wash.coverage * BreakerSmooth(0.0f, 0.24f, age) * (1.0f - BreakerSmooth(0.24f, 0.53f, age));
+    return wash;
+}
+
 float CoastalFilm(float d, float z, float time, float height, float halfLength) {
     if (d < -9.0f || abs(z) >= halfLength || height <= 0.0f)
         return 0.0f;
     const float edge = ArcAttenuation(z, halfLength);
     if (d >= 0.0f)
         return edge;
-    const float groupShift = sin(time * 0.3926991f + z * 0.106f);
-    const float cycle = SpillingCycle(z, time, groupShift);
-    const float distance = -d;
-    const float reach =
-        min(7.7f, 4.35f * height) * (0.93f + 0.08f * groupShift + 0.06f * sin(z * 0.46f));
-    const float fringe = 0.13f * sin(z * 2.7f + d * 1.4f) + 0.055f * sin(z * 6.2f);
+    const CoastalWash wash = CoastalWashAt(d, z, time, height);
     const float stain =
-        1.0f - BreakerSmooth(0.24f * reach, reach * 1.25f + 0.37f, distance + fringe);
-    const float age = cycle - 0.645f - distance * 0.047f;
-    const float elapsed = age - floor(age);
-    const float after = exp(-2.6f * elapsed);
-    const float arrival = BreakerSmooth(0.92f, 1.0f, elapsed);
-    const float front = 1.0f - BreakerSmooth(0.78f * reach, reach + 0.25f, distance + fringe);
+        1.0f - BreakerSmooth(0.24f * wash.reach, wash.reach * 1.25f + 0.37f, wash.distanceInland);
+    const float after = exp(-2.6f * wash.elapsed);
+    const float arrival = BreakerSmooth(0.92f, 1.0f, wash.elapsed);
     const float saturation =
-        min(1.0f, 0.48f * stain + 0.67f * front * (after + arrival * (1.0f - after)));
-    const float drainage = BreakerSmooth(0.0f, max(0.45f, 0.42f * reach), distance);
-    return edge * (1.0f - drainage * (1.0f - saturation));
+        min(1.0f, 0.48f * stain + 0.12f * wash.ebb +
+                      0.67f * wash.coverage * (after + arrival * (1.0f - after)));
+    const float drainage = BreakerSmooth(0.0f, max(0.45f, 0.42f * wash.reach), -d);
+    return edge * BreakerSmooth(-9.0f, -8.0f, d) * (1.0f - drainage * (1.0f - saturation));
 }
 
 CoastalSpillingProfile SpillingProfileAt(float z, float time) {
@@ -202,10 +223,12 @@ CoastalBreakerSample EvaluateCoastalSpillingProfile(float x, float height,
     const float cap = exp(-whitecap * whitecap) * (0.46f + 0.25f * packet + 0.18f * spill) *
                       steepen * (1.0f - 0.54f * spread);
     const float apron = (0.20f + 0.38f * spread) * (0.80f + 0.20f * section) * spill * whitewater;
+    const float wake = spill * (0.13f + 0.12f * packet) * BreakerSmooth(0.0f, 1.5f, distance) *
+                       (1.0f - BreakerSmooth(1.5f, 4.0f + 2.0f * spread, distance));
     const float windFleck = shoulder * packet * (0.10f + 0.27f * steepen);
     const float foamEnvelope = envelope * BreakerSmooth(0.0f, 0.20f, height);
     wave.capFoam = min(1.0f, cap * foamEnvelope);
-    wave.apronFoam = min(1.0f, (apron + windFleck) * foamEnvelope);
+    wave.apronFoam = min(1.0f, (apron + wake + windFleck) * foamEnvelope);
     wave.foam = min(1.0f, wave.capFoam + wave.apronFoam);
     return wave;
 }
@@ -220,6 +243,23 @@ CoastalBreakerSample EvaluateCoastalSpillingBreakerSample(float x, float z, floa
     return EvaluateCoastalSpillingProfile(x, height, SpillingProfileAt(z, time), horizontalOnly);
 }
 
+CoastalBreakerSample EvaluateArcProfile(float x, float z, float time, float height,
+                                        CoastalSpillingProfile profile) {
+    CoastalBreakerSample wave = EvaluateCoastalSpillingProfile(x, height, profile, false);
+    const float d = x + 4.0f;
+    if (d <= -9.0f || d >= 3.0f || height <= 0.0f || profile.alongShore <= 0.0f)
+        return wave;
+    const CoastalWash wash = CoastalWashAt(d, z, time, height);
+    const float ebb = wash.ebb * profile.alongShore * BreakerSmooth(-9.0f, -8.0f, d) *
+                      (1.0f - BreakerSmooth(0.0f, 3.0f, d));
+    const float sheet = ebb * min(height, 1.5f);
+    wave.horizontal += 0.095f * sheet;
+    wave.height += 0.055f * sheet;
+    wave.apronFoam += (1.0f - wave.apronFoam) * 0.17f * sheet;
+    wave.foam = min(1.0f, wave.capFoam + wave.apronFoam);
+    return wave;
+}
+
 CoastalBreakerSample EvaluateArcBreaker(float d, float z, float time, float height,
                                         float halfLength) {
     if (d <= -10.0f || d >= 20.0f || abs(z) >= halfLength || height <= 0.0f) {
@@ -229,7 +269,7 @@ CoastalBreakerSample EvaluateArcBreaker(float d, float z, float time, float heig
     }
     CoastalSpillingProfile profile = SpillingProfileAt(z, time);
     profile.alongShore = ArcAttenuation(z, halfLength);
-    return EvaluateCoastalSpillingProfile(d - 4.0f, height, profile, false);
+    return EvaluateArcProfile(d - 4.0f, z, time, height, profile);
 }
 
 #ifdef __cplusplus

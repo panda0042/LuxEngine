@@ -17,6 +17,14 @@ struct DirectionalLight {
     float intensity = 1.0f;
 };
 
+struct PointLight {
+    Vec3 position{0.0f, 0.0f, 0.0f};
+    Vec3 color{1.0f, 1.0f, 1.0f};
+    float intensity = 1.0f;
+    float radius = 10.0f;
+    bool castsShadow = false;
+};
+
 struct RayTracingSettings {
     // Raster shadows remain available through Render3DSettings::shadows.
     bool shadows = false;
@@ -271,6 +279,7 @@ struct Render3DSettings {
 
 void LUX_API ApplyPostProcessVolumes(Render3DSettings& settings, Vec3 cameraPosition);
 LUX_API bool ValidateRender3DSettings(const Render3DSettings& settings);
+LUX_API bool ValidateColorGradingLutFile(const std::string& path, std::string& error);
 LUX_API bool IsDefaultRender3DSettings(const Render3DSettings& settings);
 
 } // namespace LuxEngine

@@ -174,6 +174,9 @@
               "camera": {
                 "$ref": "#/$defs/camera"
               },
+              "point_light": {
+                "$ref": "#/$defs/point_light"
+              },
               "rigidbody2d": {
                 "$ref": "#/$defs/rigidbody2d"
               },
@@ -219,6 +222,7 @@
               "required": ["box_collider3d", "capsule_collider3d"]
             },
             "dependentSchemas": {
+              "point_light": { "required": ["transform"] },
               "character_controller3d": {
                 "not": {
                   "anyOf": [
@@ -487,6 +491,22 @@
         "asset",
         "base_color_texture"
       ]
+    },
+    "point_light": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "type": "number", "minimum": 0, "maximum": 65504 }
+        },
+        "intensity": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "radius": { "type": "number", "exclusiveMinimum": 0 },
+        "casts_shadow": { "type": "boolean", "default": false },
+        "enabled": { "type": "boolean", "default": true }
+      },
+      "required": ["color", "intensity", "radius"]
     },
     "camera": {
       "type": "object",

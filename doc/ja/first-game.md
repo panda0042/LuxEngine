@@ -12,11 +12,11 @@ _lang: ja
 ```sh
 cmake -S . -B out -DCMAKE_BUILD_TYPE=Debug
 cmake --build out --target LuxPlayer
-dotnet build samples/FirstCSharpGame/Scripts/GameScripts.csproj \
+dotnet build doc/FirstCSharpGame/Scripts/GameScripts.csproj \
   --output out/first-game --artifacts-path out/first-game-artifacts \
   -p:RestoreConfigFile="$PWD/Engine/Scripting/Managed/NuGet.Config" \
   -p:LuxEngineScriptCore="$PWD/out/bin/managed/LuxEngine.ScriptCore.dll"
-out/bin/LuxPlayer samples/FirstCSharpGame/Scene.lux \
+out/bin/LuxPlayer doc/FirstCSharpGame/Scene.lux \
   --size 960 640 --scripts out/first-game/GameScripts.dll
 ```
 
@@ -33,6 +33,6 @@ Windows の Visual Studio ビルドでは `--config Debug` を指定し、通常
 
 `OnCreate` は開始時の Transform を記録します。`OnUpdate` は入力の方向と経過秒数から移動量を計算します。ビーコンの範囲に入ると次の位置へ移ります。残り時間はバーの幅、結果は [SpriteRenderer.Color](xref:LuxEngine.SpriteRenderer.Color) で表示します。
 
-[!code-csharp[](../../samples/FirstCSharpGame/Scripts/BeaconRun.cs)]
+[!code-csharp[](../FirstCSharpGame/Scripts/BeaconRun.cs)]
 
 制限時間やビーコンの位置を変えてみましょう。編集後はプレイを停止し、スクリプトを再ビルドします。フィールドとデバッグについては [C# スクリプトガイド](scripting.md) を参照してください。

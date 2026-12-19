@@ -363,16 +363,102 @@ void FixtureCamera(Scene& scene) {
 
 } // namespace Gltf
 
+int PointLightGpu() {
+    using namespace LuxEngine;
+    RuntimeFiles files;
+    Scene scene;
+    Check(scene.SetSettings(Gltf::FixtureLighting()), "set unlit environment");
+    Gltf::FixtureCamera(scene);
+    scene.CreateEntity("Receiver").AddComponent<MeshRendererComponent>();
+    auto parent = scene.CreateEntity("Vehicle");
+    parent.GetComponent<TransformComponent>().position = {10, 0, 0};
+    auto lamp = scene.CreateEntity("Headlight");
+    lamp.GetComponent<TransformComponent>().position = {-10, 0, 2};
+    auto& light = lamp.AddComponent<PointLightComponent>();
+    light.color = {1, 0, 0};
+    light.radius = 4;
+    light.intensity = 6;
+    Check(scene.SetParent(lamp.GetId(), parent.GetId(), false), "attach a short-range light");
+    ScenePlayerOptions options;
+    options.scenePath = Gltf::Utf8Path(files.root / "headlight.lux");
+    options.width = 320;
+    options.height = 240;
+    Check(scene.Serialize(options.scenePath), "save headlight fixture");
+    ScenePlayer player(options);
+    Check(player.Initialize() && player.LoadedScene(), "open the headlight fixture in the player");
+    auto& gpu = player.GetGpuDevice();
+    GpuFrameCapture image;
+    Check(gpu.RequestFrameCapture() && player.RunFrame() == Application::FrameResult::Continue &&
+              gpu.ReadFrameCapture(image),
+          "capture the saved point light in the player");
+    const auto pixel = Gltf::Pixel(image, image.width / 2, image.height / 2);
+    Check(pixel[0] > 40 && pixel[0] > 3 * pixel[1] && pixel[0] > 3 * pixel[2],
+          "the parented red point light reaches the receiver in the player");
+    player.Shutdown();
+    return 0;
+}
+
+int RenderQualityGpu() {
+    using namespace LuxEngine;
+    RuntimeFiles files;
+    const auto file = files.root / "quality.lux";
+    const auto path = Gltf::Utf8Path(file);
+    Scene scene;
+    Gltf::FixtureCamera(scene);
+    auto& material = scene.CreateEntity("Receiver").AddComponent<MeshRendererComponent>().material;
+    material.emissive = {1, 0, 0};
+    std::string original;
+    Check(scene.Serialize(path, &original), "save the quality test scene");
+    for (const auto* profile : {"balanced", "high", "cinematic"}) {
+        std::string error;
+        const auto options =
+            ParseScenePlayerArguments({path, "--quality", profile, "--size", "640", "360"}, error);
+        Check(options && options->quality, "parse a quality mode");
+        ScenePlayer player(*options);
+        Check(player.Initialize() && player.LoadedScene(), "start quality test player");
+        auto& gpu = player.GetGpuDevice();
+        GpuFrameCapture frame;
+        for (int i = 0; i < 3; ++i)
+            Check(player.RunFrame() == Application::FrameResult::Continue,
+                  "warm up temporal history");
+        Check(gpu.RequestFrameCapture() &&
+                  player.RunFrame() == Application::FrameResult::Continue &&
+                  gpu.ReadFrameCapture(frame),
+              "read the resolved profile frame");
+        const auto pixel = Gltf::Pixel(frame, frame.width / 2, frame.height / 2);
+        const auto stats = gpu.GetFrameStats();
+        const bool balanced = options->quality == SceneRenderQuality::Balanced;
+        Check(pixel[0] > 60 && stats.temporalResolvePasses > 0,
+              "the scene renders with temporal reconstruction");
+        if (balanced)
+            Check(!stats.dlssPasses && !stats.rayTracedPasses, "balanced keeps raster rendering");
+        if (stats.dlssPasses)
+            Check(options->quality == SceneRenderQuality::High
+                      ? stats.dlssRenderWidth < frame.width
+                      : stats.dlssRenderWidth == frame.width,
+                  "DLSS Quality and DLAA use the requested internal sizes");
+        std::cout << profile << " dlss=" << stats.dlssPasses
+                  << " internal=" << stats.dlssRenderWidth << "x" << stats.dlssRenderHeight
+                  << " rt=" << stats.rayTracedPasses << " history=" << stats.temporalHistoryPasses
+                  << " gi=" << stats.rayDiffuseHistoryPasses << '\n';
+        player.Shutdown();
+        std::ifstream stream(file, std::ios::binary);
+        Check(std::string(std::istreambuf_iterator<char>(stream), {}) == original,
+              "runtime overrides leave authored scene bytes unchanged");
+    }
+    return 0;
+}
+
 int MaterialStreamingGpu() {
     using namespace LuxEngine;
     constexpr uint32 side = 1024;
     constexpr uint64 fullMipBytes = (4ull * side * side * 4 - 4) / 3;
     RuntimeFiles files;
     const auto texturePath = files.root / "material.tga";
-    const auto writeTexture = [&](std::array<uint8, 3> rgb) {
-        std::vector<uint8> bytes(18 + size_t(side) * side * 3);
+    const auto writeTexture = [&](std::array<uint8, 3> rgb, uint32 size = 1024) {
+        std::vector<uint8> bytes(18 + size_t(size) * size * 3);
         bytes[2] = 2;
-        bytes[13] = bytes[15] = side >> 8;
+        bytes[13] = bytes[15] = static_cast<uint8>(size >> 8);
         bytes[16] = 24;
         bytes[17] = 32;
         for (size_t i = 18; i < bytes.size(); i += 3) {
@@ -466,6 +552,104 @@ int MaterialStreamingGpu() {
     const auto blue = pixel();
     Check(blue[2] > blue[0] + 35 && blue[2] > blue[1] + 35 && frame() == 0 && pixel() == blue,
           "the newest revision publishes once and renders its blue pixels");
+    const auto pressureFrame = [&](int count) {
+        Check(gpu.BeginFrame() == GpuDevice::FrameStart::Ready && gpu.Clear(0, 0, 0, 1),
+              "begin material pressure frame");
+        context.BeginScene(cameras.camera3D, settings.render3D, settings.exposure);
+        Material3D masked;
+        masked.baseColorTexture = Gltf::Utf8Path(texturePath);
+        for (int i = 0; i < count; ++i) {
+            masked.alphaCutoff = float(i + 1) / 128.f;
+            context.DrawMesh(Mat4::Identity(), masked);
+        }
+        context.EndScene();
+        Check(context.GetLastAssetError().empty() && gpu.EndFrame(),
+              "all visible materials have a valid mip level");
+        return gpu.GetFrameStats().uploadBytes;
+    };
+    const auto settle = [&](int count) {
+        const auto until = SDL_GetTicks() + 35000;
+        size_t publications = 0;
+        uint64 uploaded = 0;
+        do {
+            SDL_Delay(2);
+            const auto bytes = pressureFrame(count);
+            uploaded += bytes;
+            if (bytes)
+                ++publications;
+        } while (context.HasPendingMaterialTextures() && publications <= size_t(count + 4) &&
+                 SDL_GetTicks() < until);
+        Check(!context.HasPendingMaterialTextures() && pressureFrame(count) == 0 &&
+                  !context.HasPendingMaterialTextures(),
+              "97 distinct 1K mip chains exceeding 512 MiB must converge without eviction churn");
+        return uploaded;
+    };
+    const auto total = settle(97);
+    Check(total > 0 && total <= 512ull * 1024 * 1024, "resident mip chains fit the texture cache");
+    const auto restored = settle(96);
+    Check(restored == fullMipBytes || restored == fullMipBytes * 2,
+          "shrinking the set restores only reduced textures");
+    Check(frame() <= fullMipBytes, "switch back to the original material");
+    if (context.HasPendingMaterialTextures())
+        awaitUpload();
+    Check(pixel() == blue && frame() == 0, "original material survives cache pressure");
+    writeTexture({0, 255, 0}, 4096);
+    std::array<std::string, 9> paths;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const auto path = files.root / ("fixed-" + std::to_string(i) + ".tga");
+        std::filesystem::copy_file(texturePath, path);
+        paths[i] = Gltf::Utf8Path(path);
+    }
+    const auto fixedFrame = [&](size_t first, bool mixed = false) {
+        Check(gpu.BeginFrame() == GpuDevice::FrameStart::Ready && gpu.Clear(0, 0, 0, 1),
+              "begin non-mipmapped pressure frame");
+        context.BeginScene(cameras.camera3D, settings.render3D, settings.exposure);
+        Material3D fixed;
+        fixed.textureSampling.mipmaps = false;
+        for (size_t i = first; i < paths.size(); ++i) {
+            fixed.baseColorTexture = paths[i];
+            context.DrawMesh(Mat4::Identity(), fixed);
+        }
+        if (mixed) {
+            fixed.textureSampling.mipmaps = true;
+            context.DrawMesh(Mat4::Identity(), fixed);
+        }
+        context.EndScene();
+        Check(gpu.EndFrame(), "end non-mipmapped pressure frame");
+        return gpu.GetFrameStats().uploadBytes;
+    };
+    Check(fixedFrame(0) == 0 && !context.GetLastAssetError().empty() &&
+              context.HasPendingMaterialTextures(),
+          "over-budget non-mipmapped requests must not hide accepted pending uploads");
+    const auto until = SDL_GetTicks() + 15000;
+    uint64 published = 0;
+    while (context.HasPendingMaterialTextures() && SDL_GetTicks() < until) {
+        SDL_Delay(2);
+        published += fixedFrame(0);
+    }
+    Check(published == 512ull * 1024 * 1024 && !context.HasPendingMaterialTextures() &&
+              fixedFrame(0) == 0 && !context.HasPendingMaterialTextures(),
+          "eight fixed textures stabilize without eviction churn");
+    Check(fixedFrame(1) == 0 && context.HasPendingMaterialTextures(),
+          "reducing pressure retries the previously rejected texture");
+    uint64 retried = 0;
+    while (context.HasPendingMaterialTextures() && SDL_GetTicks() < until) {
+        SDL_Delay(2);
+        retried += fixedFrame(1);
+    }
+    Check(retried == 64ull * 1024 * 1024 && fixedFrame(1) == 0 &&
+              !context.HasPendingMaterialTextures() && context.GetLastAssetError().empty(),
+          "the replacement uploads once and clears the budget error");
+    const auto mixedUntil = SDL_GetTicks() + 5000;
+    size_t uploads = 0;
+    do {
+        SDL_Delay(2);
+        if (fixedFrame(1, true))
+            ++uploads;
+    } while (context.HasPendingMaterialTextures() && uploads < 4 && SDL_GetTicks() < mixedUntil);
+    Check(!context.HasPendingMaterialTextures() && !context.GetLastAssetError().empty() &&
+              fixedFrame(1, true) == 0 && !context.HasPendingMaterialTextures(),
+          "an impossible mixed mip budget must converge rather than evicting visible textures");
     std::cout << "Cold/reload full mip bytes: " << coldBytes << '/' << reloadBytes
               << ", cached green RGB: " << green[0] << ',' << green[1] << ',' << green[2]
               << ", latest blue RGB: " << blue[0] << ',' << blue[1] << ',' << blue[2] << '\n';
@@ -480,9 +664,42 @@ using LuxEngine::ParseScenePlayerArguments;
 void Parse() {
     std::string error;
     auto options = ParseScenePlayerArguments({"scene.lux"}, error);
-    Check(options && options->scenePath == "scene.lux" && !options->view && !options->fullscreen &&
-              options->maxFrames == 0,
+    Check(options && !options->quality && options->scenePath == "scene.lux" && !options->view &&
+              !options->fullscreen && options->maxFrames == 0,
           "scene path alone");
+    using LuxEngine::SceneRenderQuality;
+    for (const auto& invalid : {Args{"a.lux", "--quality"}, Args{"a.lux", "--quality", "unknown"},
+                                Args{"a.lux", "--quality", "high", "--quality", "balanced"}})
+        Check(!ParseScenePlayerArguments(invalid, error) && !error.empty(),
+              "reject missing, unknown and duplicate render profiles");
+    LuxEngine::Scene profileScene;
+    auto settings = profileScene.GetSettings();
+    settings.render3D.environmentPath = "Sky.hdr";
+    settings.render3D.weatherTime = 23;
+    for (const auto* name : {"cinematic", "high", "balanced"}) {
+        options = ParseScenePlayerArguments({"a.lux", "--quality", name}, error);
+        Check(options && options->quality && error.empty(), "parse quality after invalid input");
+        auto& render = settings.render3D;
+        const bool cinematic = std::string_view(name) == "cinematic";
+        const bool high = std::string_view(name) == "high";
+        Check(ApplySceneRenderQuality(render, *options->quality) &&
+                  profileScene.SetSettings(settings) && render.environmentPath == "Sky.hdr" &&
+                  render.weatherTime == 23 && render.temporalAntialiasing &&
+                  render.cascadedShadows && render.dlss == (high || cinematic) &&
+                  render.dlssQuality == high && render.rayTracing.shadows == (high || cinematic) &&
+                  render.rayTracing.indirectDiffuse == cinematic &&
+                  render.shadowResolution == (cinematic ? 4096u : 2048u),
+              "profiles keep the authored world and switch AA, shadow and ray budgets");
+        std::string before, after;
+        LuxEngine::Scene restored;
+        Check(profileScene.SerializeToString(before) && restored.DeserializeFromString(before) &&
+                  restored.SerializeToString(after) && before == after,
+              "quality settings survive a scene round trip");
+        Check(!ApplySceneRenderQuality(render, static_cast<SceneRenderQuality>(99)) &&
+                  profileScene.SetSettings(settings) && profileScene.SerializeToString(after) &&
+                  before == after,
+              "invalid profile preserves the previous settings");
+    }
     options =
         ParseScenePlayerArguments({"a.lux", "--title", "게임", "--size", "800", "600",
                                    "--fullscreen", "--view", "1.5", "-2", "3", "--frames", "10"},
@@ -913,6 +1130,76 @@ void WriteScene(const std::string& path) {
     Check(loaded.Deserialize(path) && loaded.GetEntityCount() == 4, "smoke scene reloads");
 }
 
+void CameraCutGpu(LuxEngine::GpuDevice& gpu) {
+    using namespace LuxEngine;
+    Scene scene;
+    auto first = scene.CreateEntity("Camera A");
+    auto second = scene.CreateEntity("Camera B");
+    first.AddComponent<CameraComponent>().isPerspective = true;
+    second.AddComponent<CameraComponent>().isPerspective = true;
+    first.GetComponent<TransformComponent>().position = {-.35, 0, 3};
+    second.GetComponent<TransformComponent>().position = {0, 0, 3};
+    Renderer3D::Context renderer(&gpu);
+    Render3DSettings settings;
+    settings.shadows = settings.imageBasedLighting = settings.toneMapping = false;
+    settings.sun.intensity = 0;
+    settings.motionBlurShutter = 1;
+    settings.temporalAntialiasing = false;
+    Material3D red, blue;
+    red.emissive = {1, 0, 0};
+    red.motionInstance = 17;
+    blue.emissive = {0, 0, 1};
+    const auto render = [&](bool useSecond) {
+        first.GetComponent<CameraComponent>().isPrimary = !useSecond;
+        second.GetComponent<CameraComponent>().isPrimary = useSecond;
+        const auto view = ResolveScenePlayerCameras(scene, 4. / 3., {});
+        Check(view.cameraEntity == (useSecond ? second : first).GetId(),
+              "selected camera resolves");
+        Check(gpu.RequestFrameCapture() && gpu.BeginFrame() == GpuDevice::FrameStart::Ready &&
+                  gpu.Clear(0, 0, 0, 1),
+              "camera transition starts");
+        renderer.BeginScene(view.camera3D, settings, 1);
+        renderer.DrawCube({0, 0, -1}, {10, 10, .1}, blue);
+        renderer.DrawCube({}, {.5, .5, .5}, red);
+        renderer.EndScene();
+        GpuFrameCapture frame;
+        Check(gpu.EndFrame() && gpu.ReadFrameCapture(frame) && !frame.rgba.empty(),
+              "camera transition pixels captured");
+        return frame.rgba;
+    };
+    render(false);
+    const auto cut = render(true);
+    const auto stable = render(true);
+    Check(cut.size() == stable.size(), "camera cut keeps the output size");
+    size_t smeared = 0;
+    for (size_t i = 0; i < cut.size(); i += 4)
+        smeared += std::abs(int(cut[i]) - int(stable[i])) > 15;
+    std::cout << "Camera cut: " << smeared << " pixels changed by more than 15\n";
+    second.GetComponent<TransformComponent>().position.x = -.35;
+    render(true);
+    second.GetComponent<TransformComponent>().position.x = 0;
+    Check(render(true) != stable, "continuous camera translation still produces motion blur");
+    settings.motionBlurShutter = 0;
+    settings.temporalAntialiasing = true;
+    bool isolated = true;
+    for (bool dlss : {false, true}) {
+        settings.dlss = settings.dlssQuality = dlss;
+        render(true);
+        render(true);
+        Check(gpu.GetFrameStats().temporalHistoryPasses == 1, "a steady camera reuses history");
+        render(false);
+        const auto history = gpu.GetFrameStats().temporalHistoryPasses;
+        render(false);
+        std::cout << "DLSS=" << gpu.GetFrameStats().dlssPasses << " cut=" << history
+                  << " recovered=" << gpu.GetFrameStats().temporalHistoryPasses << '\n';
+        isolated &= history == 0 && gpu.GetFrameStats().temporalHistoryPasses == 1;
+        if (dlss && gpu.GetInfo().dlss)
+            Check(gpu.GetFrameStats().dlssPasses == 1, "camera switch keeps DLSS enabled");
+    }
+    Check(isolated, "switching parallel primary cameras discards history for one frame only");
+    Check(smeared == 0, "a camera cut does not expose the shutter between cameras");
+}
+
 int CameraClippingGpu(const std::filesystem::path& directory) {
     LuxEngine::Scene scene;
     auto settings = scene.GetSettings();
@@ -972,6 +1259,7 @@ int CameraClippingGpu(const std::filesystem::path& directory) {
           "runtime custom camera renders geometry between the configured clipping planes");
     Check(near[0] < near[1] + 15 && far[0] < far[1] + 15,
           "actual runtime projection ignores custom near/far clipping settings");
+    CameraCutGpu(player.GetGpuDevice());
     player.Close();
     player.RunFrame();
     return 0;
@@ -1136,6 +1424,10 @@ int main(int argc, char** argv) {
             WriteScene(argv[2]);
         else if (suite == "scene-management-gpu")
             return SceneManagementGpu();
+        else if (suite == "point-light-gpu")
+            return PointLightGpu();
+        else if (suite == "quality-gpu")
+            return RenderQualityGpu();
         else if (suite == "gltf")
             Gltf::Assets();
         else if (suite == "gltf-gpu")

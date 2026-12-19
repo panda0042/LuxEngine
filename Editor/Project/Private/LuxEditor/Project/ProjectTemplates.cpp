@@ -753,7 +753,14 @@ endif()
 clean_transaction()
 )LUX";
 
-enum class ContentSyncVersion { Legacy, ImageSignatures, OptionalHeaders, RequiredImages, Current };
+enum class ContentSyncVersion {
+    Legacy,
+    ImageSignatures,
+    OptionalHeaders,
+    RequiredImages,
+    Gltf,
+    Current
+};
 
 std::string ContentSyncScript(ContentSyncVersion version = ContentSyncVersion::Current) {
     std::string script = SyncContent;
@@ -765,8 +772,9 @@ std::string ContentSyncScript(ContentSyncVersion version = ContentSyncVersion::C
         substitute("@CONTENT_SELECTION@", LegacyContentSelection);
     } else {
         const bool optional = version != ContentSyncVersion::ImageSignatures;
-        const bool requireImages =
-            version == ContentSyncVersion::RequiredImages || version == ContentSyncVersion::Current;
+        const bool requireImages = version == ContentSyncVersion::RequiredImages ||
+                                   version == ContentSyncVersion::Gltf ||
+                                   version == ContentSyncVersion::Current;
         std::string imageCheck = optional ? ImageHeaderScript : "";
         if (requireImages)
             imageCheck += RequiredImageCheck;
@@ -779,10 +787,11 @@ std::string ContentSyncScript(ContentSyncVersion version = ContentSyncVersion::C
                        requireImages ? "        require_readable_referenced_image(\"${path}\")\n"
                                      : "");
         std::string selection = ContentSelection;
-        if (version == ContentSyncVersion::Current) {
+        if (version == ContentSyncVersion::Gltf || version == ContentSyncVersion::Current) {
             constexpr std::string_view previousFormats = "obj|fbx|";
             selection.replace(selection.find(previousFormats), previousFormats.size(),
-                              "obj|fbx|gltf|glb|");
+                              version == ContentSyncVersion::Gltf ? "obj|fbx|gltf|glb|"
+                                                                  : "obj|fbx|gltf|glb|cube|");
         }
         substitute("@CONTENT_SELECTION@", selection);
     }
@@ -998,7 +1007,8 @@ protected:
                                &renderSettings.colorGradingLut, &renderSettings.secondaryColorGradingLut})
                 if (!path->empty())
                     *path = scene_->ResolveAssetPath(*path);
-            le::Renderer3D::BeginScene(cameras.camera3D, renderSettings, settings.exposure);
+            le::Renderer3D::BeginScene(cameras.camera3D, renderSettings, settings.exposure,
+                                       scene_->ResolvePointLights(cameras.camera3D.GetPosition()));
             scene_->OnRender3D();
             le::Renderer3D::EndScene();
         }
@@ -1149,15 +1159,16 @@ bool UpgradeTemplateContentSync(const std::filesystem::path& directory, std::str
     const auto signatures = ContentSyncScript(ContentSyncVersion::ImageSignatures);
     const auto optionalHeaders = ContentSyncScript(ContentSyncVersion::OptionalHeaders);
     const auto requiredImages = ContentSyncScript(ContentSyncVersion::RequiredImages);
+    const auto gltf = ContentSyncScript(ContentSyncVersion::Gltf);
     if (size != legacy.size() && size != signatures.size() && size != optionalHeaders.size() &&
-        size != requiredImages.size())
+        size != requiredImages.size() && size != gltf.size())
         return true;
     std::string existing(static_cast<size_t>(size), '\0');
     std::ifstream input(path, std::ios::binary);
     if (!input.read(existing.data(), static_cast<std::streamsize>(existing.size())) ||
         input.peek() != std::char_traits<char>::eof() ||
         (existing != legacy && existing != signatures && existing != optionalHeaders &&
-         existing != requiredImages))
+         existing != requiredImages && existing != gltf))
         return true;
     input.close();
 

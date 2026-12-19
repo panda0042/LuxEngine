@@ -77,9 +77,11 @@ MeshOutput VS_MAIN(VSInput In, SV_InstanceID(uint) instanceId)
             CoastalBreakerSample breaker;
             if (spilling) {
                 profile = SpillingProfileAt(z, time);
-                if (curved)
+                if (curved) {
                     profile.alongShore = ArcAttenuation(z, gScene.coastalArc.z);
-                breaker = EvaluateCoastalSpillingProfile(x, height, profile, false);
+                    breaker = EvaluateArcProfile(x, z, time, height, profile);
+                } else
+                    breaker = EvaluateCoastalSpillingProfile(x, height, profile, false);
                 Out.options.xy = float2(breaker.capFoam, breaker.apronFoam);
             } else {
                 breaker = EvaluateCoastalBreaker(xz.x, xz.y, time, height);
@@ -89,7 +91,10 @@ MeshOutput VS_MAIN(VSInput In, SV_InstanceID(uint) instanceId)
                 const float delta = 0.08f;
                 const float span = delta * 2.0f;
                 CoastalBreakerSample west, east;
-                if (spilling) {
+                if (spilling && curved) {
+                    west = EvaluateArcProfile(x - delta, z, time, height, profile);
+                    east = EvaluateArcProfile(x + delta, z, time, height, profile);
+                } else if (spilling) {
                     west = EvaluateCoastalSpillingProfile(x - delta, height, profile, false);
                     east = EvaluateCoastalSpillingProfile(x + delta, height, profile, false);
                 } else {

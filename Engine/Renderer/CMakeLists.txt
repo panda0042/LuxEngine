@@ -14,6 +14,7 @@ lux_engine_module(Renderer
         Public/LuxEngine/Renderer/Renderer3D/Renderer3D.hpp
         Public/LuxEngine/Renderer/Water/OceanSpectrum.hpp
         Public/LuxEngine/Renderer/Water/SandSurface.hpp
+        Public/LuxEngine/Renderer/Water/SandGrainLayer.hpp
         Public/LuxEngine/Renderer/Water/WaterSurface.hpp
         Public/LuxEngine/Testing/GpuFault.hpp
     SOURCES
@@ -31,5 +32,6 @@ lux_engine_module(Renderer
         Private/Renderer3D/Renderer3D.cpp
         Private/Water/OceanSpectrum.cpp
         Private/Water/SandSurface.cpp
+        Private/Water/SandGrainLayer.cpp
         Private/Water/WaterSurface.cpp
 )

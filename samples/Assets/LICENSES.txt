@@ -1,16 +1,9 @@
 Sample artwork and fonts
 
-The Kenney packs below are released under CC0 1.0 Universal.
-Their original license is retained in each pack directory.
-TinyTown: https://kenney.nl/assets/tiny-town
-TinyDungeon: https://kenney.nl/assets/tiny-dungeon
-PixelAdventureUI: https://kenney.nl/assets/ui-pack-pixel-adventure
-KenneyFonts: https://kenney.nl/assets/kenney-fonts
-
-source-manifest.json records original archive SHA-256 and each copied file SHA-256.
-assets.lock.json records the closed set of admitted package manifests.
-InterfaceSounds 1.0: https://kenney.nl/assets/interface-sounds
-Four original OGG files and documented mono PCM WAV derivatives are included.
+Pixel Adventure UI and Lakeside Ocean surf audio by Kenney (CC0 1.0 Universal).
+https://kenney.nl/assets/ui-pack-pixel-adventure
+https://kenney.nl/
+The original UI license is retained in PixelAdventureUI/License.txt.
 
 Korean font: DungGeunMo+Fixedsys 1.3 by Kil Hyung-jin (orioncactus).
 Official source: https://cactus.tistory.com/193

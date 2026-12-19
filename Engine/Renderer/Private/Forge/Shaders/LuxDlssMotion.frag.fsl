@@ -60,8 +60,11 @@ float2 PS_MAIN(FullscreenOutput In)
 #ifdef LUX_DLSS_SHORE_RESPONSE
     DlssMotionOutput Out;
     Out.velocity = velocity;
-    Out.currentColorBias = 0.0f;
-    if (water) {
+    const float motionTag = LoadTex2D(gMotionVectors, NO_SAMPLER, pixel, 0).w;
+    const float2 previousPixel = In.position.xy + velocity;
+    const bool outside = any(previousPixel < 0.0f) || any(previousPixel >= gTemporal.viewport.xy);
+    Out.currentColorBias = motionTag < -0.5f || outside ? 1.0f : 0.0f;
+    if (water && gTemporal.jitterDelta.w > 0.5f) {
         const float eyeDepth = EyeDepth(depth);
         float shallowResponse = 0.0f;
         if (opaqueDepth < 1.0f) {
@@ -72,8 +75,9 @@ float2 PS_MAIN(FullscreenOutput In)
         const float foamResponse = gTemporal.history.w > 0.5f
             ? saturate(LoadTex2D(gShutterTiles, NO_SAMPLER, pixel, 0).a - 1.0f)
             : 0.0f;
-        Out.currentColorBias = max(shallowResponse, foamResponse) *
-                               (1.0f - smoothstep(28.0f, 76.0f, eyeDepth));
+        const float shore = max(shallowResponse, foamResponse) *
+                            (1.0f - smoothstep(28.0f, 76.0f, eyeDepth));
+        Out.currentColorBias = max(Out.currentColorBias, shore);
     }
     RETURN(Out);
 #else

@@ -35,7 +35,7 @@
 - Debug headless 테스트 40/40을 통과했다. `Editor_ui_1000`을 포함했다. `Engine_audio`도 독립 실행으로 1/1 통과했다.
 - Release 전체 빌드를 처음부터 다시 완료하고 headless 40/40을 통과했다. 엔진·샘플·런타임 20개와 에디터 20개를 포함하며, 프로젝트 재열기·복구와 두 비동기 모달 경로도 검증했다.
 - 설치한 SDK로 에디터를 독립 빌드하고 에디터 테스트 20/20을 통과했다.
-- 설치한 SDK로 생성 게임을 Debug·Release 빌드해 실행하고 ZIP 결과물을 확인한 `Editor_game_build` 1/1을 통과했다. [MinimalGame](../examples/MinimalGame/main.cpp) SDK 소비 예제도 빌드·실행했다.
+- 설치한 SDK로 생성 게임을 Debug·Release 빌드해 실행하고 ZIP 결과물을 확인한 `Editor_game_build` 1/1을 통과했다. [MinimalGame](../Engine/Tests/Fixtures/MinimalGame/main.cpp) SDK 소비 예제도 빌드·실행했다.
 - X11 GPU 23개를 실행했다. 전체 실행의 22개가 통과했고, 창 복원 자동화 1개는 실제 표시·활성화 요청과 이벤트 동기화 보강 후 10회 연속 및 최종 독립 실행을 통과했다. 새 present 회귀도 단계별 검증을 추가한 최종 실행에서 통과했다.
 - Wayland의 최종 선택·계층·런타임·Vulkan·present 회귀 7/7을 통과했다. 수정 후 에디터 GPU 생명주기와 뷰포트 종료 반복도 X11·Wayland 각각 100/100을 통과했고 검증 오류·GPU 할당 증가가 없었다.
 - 실행 환경은 Linux, NVIDIA RTX 2060, 드라이버 580.178.04다. Windows·macOS 실기 검증과 CI 결과는 포함하지 않았다.

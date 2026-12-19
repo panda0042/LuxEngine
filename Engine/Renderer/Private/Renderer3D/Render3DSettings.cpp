@@ -1,3 +1,4 @@
+#include "../Forge/ColorGradingCube.hpp"
 #include <LuxEngine/Renderer/Renderer3D/Render3DSettings.hpp>
 #include <algorithm>
 #include <cmath>
@@ -30,6 +31,23 @@ bool Utf8(const std::string& text) {
     return true;
 }
 } // namespace
+
+bool ValidateColorGradingLutFile(const std::string& path, std::string& error) {
+    error.clear();
+    if (path.empty() || path.find('\0') != std::string::npos || !Utf8(path)) {
+        error = "Invalid color grading LUT path";
+        return false;
+    }
+    try {
+        const auto utf8 = std::u8string(reinterpret_cast<const char8_t*>(path.data()), path.size());
+        uint32 size = 0;
+        std::vector<uint8> pixels;
+        return Forge::ReadColorGradingCube(std::filesystem::path(utf8), size, pixels, error);
+    } catch (const std::exception& failure) {
+        error = failure.what();
+        return false;
+    }
+}
 
 bool ValidateRender3DSettings(const Render3DSettings& s) {
     const auto bounded = [](double v, double low, double high) {

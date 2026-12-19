@@ -12,22 +12,36 @@ GPU_CASES = {
     "Runtime_gltf_gpu", "Runtime_scene_management_gpu", "Runtime_material_streaming_gpu",
     "Forge_drawing", "Forge_meshes", "Forge_material_textures", "Forge_scene_submission",
     "Forge_gpu_visibility", "Forge_diagnostics", "Forge_object_motion", "Editor_gltf_player",
+    "Engine_render_lifetime", "Engine_hdr", "Engine_shadows", "Engine_longrun",
+    "SampleFrontierCounty_smoke", "SampleAsterRidge_winter", "SampleHaeundae_capture",
+    "SampleLakesideOcean_showcase_smoke", "Editor_haeundae", "Runtime_haeundae",
+    "Editor_astral_mere", "Runtime_astral_mere", "Runtime_quality_gpu",
 }
 
 
 def gpu_issues(path, required):
     cases = ET.parse(path).findall(".//testcase")
-    passed = {case.get("name") for case in cases
-              if not any(case.find(k) is not None for k in ("failure", "error", "skipped"))
-              and case.get("status", "run") in ("run", "passed")}
-    return [f"GPU test missing, failed or skipped: {name}" for name in sorted(required - passed)]
+    passed = set()
+    failed = set()
+    for case in cases:
+        name = case.get("name")
+        if (any(case.find(kind) is not None for kind in ("failure", "error", "skipped"))
+                or case.get("status", "run") not in ("run", "passed")):
+            failed.add(name)
+        else:
+            passed.add(name)
+    return [f"GPU test missing, failed or skipped: {name}"
+            for name in sorted(required - (passed - failed))]
 
 
 def build_issues(root, tracked, untracked):
     problems = []
+    build_roots = ("Engine/", "Editor/", "samples/", "scenes/", "cmake/", "tools/", "Tools/")
+    source_suffixes = ("CMakeLists.txt", ".cpp", ".hpp", ".c", ".h", ".inl", ".cs", ".cmake", ".fsl")
     for name in sorted(untracked):
-        if name.startswith(("Engine/", "Editor/", "samples/", "cmake/", "tools/", "Tools/")) and (
-                name.endswith(("CMakeLists.txt", ".cpp", ".hpp", ".c", ".h", ".inl", ".cs", ".cmake", ".fsl"))):
+        source = name.startswith(build_roots) and name.endswith(source_suffixes)
+        scene = name.startswith("scenes/") and name.endswith(".lux")
+        if source or scene:
             problems.append(f"Untracked build input: {name}")
     literal = re.compile(r'^\s*(add_subdirectory|include)\s*\(\s*"?([\w./+-]+)"?\s*(?:\)|\s)', re.M | re.I)
     indexed = {name.casefold() for name in tracked}

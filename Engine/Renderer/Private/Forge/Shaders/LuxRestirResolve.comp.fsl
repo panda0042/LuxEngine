@@ -189,7 +189,12 @@ void CS_MAIN(SV_DispatchThreadID(uint3) threadId)
                 continue;
             if (denoise && glossy.w > 0.0f) {
                 const float4 sampleValue = gRestirCandidates[neighbor + 8u];
-                const float weight = sampleValue.w * exp(-32.0f * abs(surface.roughness - neighborSurface.roughness)) *
+                const float neighborHit = gRestirCandidates[neighbor + 3u].z;
+                const float hitScale = max(.08f, abs(hitDistance) * (.12f + surface.roughness));
+                const float hitWeight = (neighborHit < 0.0f) == (hitDistance < 0.0f)
+                    ? 1.0f - smoothstep(.25f, 1.0f, abs(neighborHit - hitDistance) / hitScale)
+                    : 0.0f;
+                const float weight = hitWeight * sampleValue.w * exp(-32.0f * abs(surface.roughness - neighborSurface.roughness)) *
                                      pow(saturate(dot(surface.normal, neighborSurface.normal)), 32.0f);
                 if (weight > 0.01f) {
                     specSum += sampleValue.rgb * weight;

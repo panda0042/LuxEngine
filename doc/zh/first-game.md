@@ -12,11 +12,11 @@ _lang: zh-CN
 ```sh
 cmake -S . -B out -DCMAKE_BUILD_TYPE=Debug
 cmake --build out --target LuxPlayer
-dotnet build samples/FirstCSharpGame/Scripts/GameScripts.csproj \
+dotnet build doc/FirstCSharpGame/Scripts/GameScripts.csproj \
   --output out/first-game --artifacts-path out/first-game-artifacts \
   -p:RestoreConfigFile="$PWD/Engine/Scripting/Managed/NuGet.Config" \
   -p:LuxEngineScriptCore="$PWD/out/bin/managed/LuxEngine.ScriptCore.dll"
-out/bin/LuxPlayer samples/FirstCSharpGame/Scene.lux \
+out/bin/LuxPlayer doc/FirstCSharpGame/Scene.lux \
   --size 960 640 --scripts out/first-game/GameScripts.dll
 ```
 
@@ -33,6 +33,6 @@ out/bin/LuxPlayer samples/FirstCSharpGame/Scene.lux \
 
 `OnCreate` 记录初始变换。`OnUpdate` 根据按键方向与经过的秒数移动角色。进入信标的判定范围后，信标会移到下一处。计时条的宽度表示剩余时间，[SpriteRenderer.Color](xref:LuxEngine.SpriteRenderer.Color) 表示回合结果。
 
-[!code-csharp[](../../samples/FirstCSharpGame/Scripts/BeaconRun.cs)]
+[!code-csharp[](../FirstCSharpGame/Scripts/BeaconRun.cs)]
 
 试着修改时间限制或信标的位置。修改代码后，停止运行并重新构建脚本。字段与调试方法见 [C# 脚本指南](scripting.md)。
