@@ -1,3 +1,7 @@
+#include "ForgeTestSupport.hpp"
+
+namespace ForgeTests {
+
 void EnvironmentQuality() {
     std::printf("[environment_quality]\n");
     Session session(128, 128);
@@ -301,3 +305,5 @@ void EnvironmentQuality() {
 
     Check(session.gpu.GetCounters().validationErrors == 0, "environment rendering validates");
 }
+
+} // namespace ForgeTests

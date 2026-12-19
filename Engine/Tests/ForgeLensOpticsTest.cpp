@@ -1,3 +1,7 @@
+#include "ForgeTestSupport.hpp"
+
+namespace ForgeTests {
+
 // Measure each lens effect with the other camera effects disabled. A neutral sensor card
 // covers the whole frame, with a single optional off-axis, unlit HDR lamp.
 void LensOptics() {
@@ -102,3 +106,5 @@ void LensOptics() {
           "standalone flare radiance is independent of the inactive bloom threshold");
     Check(session.gpu.GetCounters().validationErrors == 0, "camera optics GPU barriers validate");
 }
+
+} // namespace ForgeTests
