@@ -7,6 +7,7 @@
 #include <chrono>
 #include <iomanip>
 #include <iostream>
+#include <locale>
 #include <numeric>
 #include <sstream>
 
@@ -525,9 +526,12 @@ int run(int argc, char** argv) {
         };
         auto number = [&](double low, double high) {
             auto s = next();
+            // macOS libc++ does not provide floating-point std::from_chars.
             double v = 0;
-            auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
-            if (ec != std::errc{} || p != s.data() + s.size() || !(v >= low && v <= high))
+            std::istringstream input{std::string(s)};
+            input.imbue(std::locale::classic());
+            input >> std::noskipws >> v;
+            if (s.front() == '+' || input.fail() || !input.eof() || !(v >= low && v <= high))
                 throw std::runtime_error("잘못된 옵션");
             return v;
         };

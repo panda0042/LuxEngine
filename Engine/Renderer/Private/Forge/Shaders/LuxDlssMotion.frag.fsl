@@ -62,7 +62,9 @@ float2 PS_MAIN(FullscreenOutput In)
     Out.velocity = velocity;
     const float motionTag = LoadTex2D(gMotionVectors, NO_SAMPLER, pixel, 0).w;
     const float2 previousPixel = In.position.xy + velocity;
-    const bool outside = any(previousPixel < 0.0f) || any(previousPixel >= gTemporal.viewport.xy);
+    const bool outside = previousPixel.x < 0.0f || previousPixel.y < 0.0f ||
+                         previousPixel.x >= gTemporal.viewport.x ||
+                         previousPixel.y >= gTemporal.viewport.y;
     Out.currentColorBias = motionTag < -0.5f || outside ? 1.0f : 0.0f;
     if (water && gTemporal.jitterDelta.w > 0.5f) {
         const float eyeDepth = EyeDepth(depth);
