@@ -11,11 +11,12 @@
 | Linux and macOS CI | Linux ASan·UBSan | 엔진의 메모리·정의되지 않은 동작 검사, 씬·계층·물리·리소스·런타임 파싱 회귀, 씬 변이 입력 10,000회 |
 | Code Quality | C++ 형식 | PR 또는 푸시에서 변경한 자체 소스에 clang-format 21.1.8 적용 여부, 패치 공백 검사 |
 | Code Quality | 워크플로 | actionlint 1.7.11로 Actions 표현식·잡·셸 문법 검사 |
+| Code Quality | Vulkan 셰이더 | 전체 Linux 빌드와 별도로 glslang으로 자체 Forge 셰이더를 컴파일해 GLSL 오류를 먼저 보고 |
 | Code Quality | Windows·Linux·macOS | .NET 네이티브 호스트 팩 탐색의 CMake 회귀 |
 | Code Quality | C# | .NET 10 ScriptCore와 이를 참조하는 게임 스크립트 빌드, 경고를 오류로 처리 |
 | Code Quality | Windows 배포 계약 | 잘못된 구성·Debug CRT 거부, 재배치 중 사용자 데이터 보존, Forge·C# 배포 파일 누락 거부, PowerShell 종료 코드 전파 |
 
-기본 CI는 13개 잡으로 구성했다. headless 테스트는 화면과 GPU가 필요 없는 테스트이며 `long`·`slow` 라벨은 제외한다. 실제 GPU 렌더링 검증은 이 구성에 포함하지 않는다. 호스팅 러너의 가상 디스플레이를 실제 GPU 검증 결과로 취급하지 않는다.
+기본 CI는 14개 잡으로 구성했다. headless 테스트는 화면과 GPU가 필요 없는 테스트이며 `long`·`slow` 라벨은 제외한다. 실제 GPU 렌더링 검증은 이 구성에 포함하지 않는다. 호스팅 러너의 가상 디스플레이를 실제 GPU 검증 결과로 취급하지 않는다.
 
 ## 의존성과 재현성
 
@@ -45,8 +46,11 @@ Windows SDK에 `LuxEditor.exe`가 포함된 경우 `VerifySdkRelocation.ps1`은 
 actionlint
 python3 -m unittest discover -s tools/ci/tests -v
 python3 tools/ci/CheckFormatting.py --base origin/main
+python3 tools/ci/CheckShaders.py --platform VULKAN
 cmake -DTEST_ROOT=/tmp/lux-host-fixture -P cmake/tests/DotnetHostTest.cmake
 ```
+
+`CheckShaders.py`는 호스트 빌드가 쓰지 않는 백엔드의 셰이더도 컴파일한다. Windows에서는 Vulkan SDK의 `glslangValidator`(`VULKAN_SDK` 또는 `FSL_COMPILER_VK`)로 `--platform VULKAN`, 동봉 DXC로 `--platform DIRECT3D12`를 검사할 수 있다. Metal(`MACOS`)은 macOS의 `xcrun metal`이 필요해 macOS 빌드에서만 검사한다. 컴파일러가 없으면 생략하지 않고 실패한다.
 
 PowerShell 배포 회귀는 `tools/Tests/TestPackagingIntegrity.ps1`, `TestSdkRelocationSafety.ps1`, `TestWindowsRuntimePackaging.ps1`에서 실행한다. `TestPowerShellTestExitCodes.ps1`은 GitHub의 실제 `pwsh` 종료 규칙으로 성공과 실패가 올바르게 전달되는지 검사한다.
 
