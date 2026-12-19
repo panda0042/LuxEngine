@@ -317,7 +317,7 @@ void PlayerGpu() {
         Check(gpu.RequestFrameCapture() && gpu.BeginFrame() == GpuDevice::FrameStart::Ready &&
                   gpu.Clear(.01f, .02f, .04f, 1),
               "begin drawing the snapshotted GLB");
-        context.BeginScene(view, settings.render3D, settings.exposure);
+        context.BeginScene(view, SceneRenderView(settings.render3D, settings.exposure));
         const auto drawPart = [&](int32 index) {
             const auto node = snapshot->submeshes[static_cast<size_t>(index)].node;
             return Renderer3D::DrawGltfSubmesh(modelPath, snapshot->nodes[node].worldTransform, {},
@@ -500,7 +500,7 @@ int MaterialStreamingGpu() {
               "begin capturing the material fixture");
         Check(gpu.Clear(0, 0, 0, 1), "clear the material fixture");
         Renderer3D::ScopedContext selected(context);
-        context.BeginScene(cameras.camera3D, settings.render3D, settings.exposure);
+        context.BeginScene(cameras.camera3D, SceneRenderView(settings.render3D, settings.exposure));
         scene.OnRender3D();
         context.EndScene();
         Check(context.GetLastAssetError().empty(), "render the material fixture without errors");
@@ -555,7 +555,7 @@ int MaterialStreamingGpu() {
     const auto pressureFrame = [&](int count) {
         Check(gpu.BeginFrame() == GpuDevice::FrameStart::Ready && gpu.Clear(0, 0, 0, 1),
               "begin material pressure frame");
-        context.BeginScene(cameras.camera3D, settings.render3D, settings.exposure);
+        context.BeginScene(cameras.camera3D, SceneRenderView(settings.render3D, settings.exposure));
         Material3D masked;
         masked.baseColorTexture = Gltf::Utf8Path(texturePath);
         for (int i = 0; i < count; ++i) {
@@ -603,7 +603,7 @@ int MaterialStreamingGpu() {
     const auto fixedFrame = [&](size_t first, bool mixed = false) {
         Check(gpu.BeginFrame() == GpuDevice::FrameStart::Ready && gpu.Clear(0, 0, 0, 1),
               "begin non-mipmapped pressure frame");
-        context.BeginScene(cameras.camera3D, settings.render3D, settings.exposure);
+        context.BeginScene(cameras.camera3D, SceneRenderView(settings.render3D, settings.exposure));
         Material3D fixed;
         fixed.textureSampling.mipmaps = false;
         for (size_t i = first; i < paths.size(); ++i) {
@@ -1158,7 +1158,7 @@ void CameraCutGpu(LuxEngine::GpuDevice& gpu) {
         Check(gpu.RequestFrameCapture() && gpu.BeginFrame() == GpuDevice::FrameStart::Ready &&
                   gpu.Clear(0, 0, 0, 1),
               "camera transition starts");
-        renderer.BeginScene(view.camera3D, settings, 1);
+        renderer.BeginScene(view.camera3D, SceneRenderView(settings, 1));
         renderer.DrawCube({0, 0, -1}, {10, 10, .1}, blue);
         renderer.DrawCube({}, {.5, .5, .5}, red);
         renderer.EndScene();

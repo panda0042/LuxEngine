@@ -149,7 +149,7 @@ le::GpuFrameCapture Capture(le::Window& window, le::GpuDevice& gpu,
         settings.imageBasedLighting = false;
         settings.shadows = false;
         settings.showSkybox = false;
-        renderer.BeginScene(camera, settings, 1);
+        renderer.BeginScene(camera, le::SceneRenderView(settings, 1));
         le::Material3D material;
         material.roughness = .8f;
         material.baseColorTexture = texture;
@@ -292,7 +292,7 @@ void CheckAnimatedModel(le::Window& window, le::GpuDevice& gpu, le::Renderer3D::
         Require(gpu.RequestFrameCapture(), "Animated frame capture request failed");
         BeginFrame(window, gpu);
         Require(gpu.Clear(Background.x, Background.y, Background.z, 1), "Animated clear failed");
-        renderer.BeginScene(camera, le::DirectionalLight{});
+        renderer.BeginScene(camera, le::SceneRenderView::Unlit(le::DirectionalLight{}));
         for (int instance = 0; instance < 2; ++instance) {
             const double time = instance == 0 ? 0 : rightTime;
             le::ModelPose pose;
@@ -342,7 +342,7 @@ void CheckAnimatedModel(le::Window& window, le::GpuDevice& gpu, le::Renderer3D::
     Require(gpu.RequestFrameCapture(), "Cache lifetime capture request failed");
     BeginFrame(window, gpu);
     Require(gpu.Clear(Background.x, Background.y, Background.z, 1), "Cache lifetime clear failed");
-    renderer.BeginScene(camera, le::DirectionalLight{});
+    renderer.BeginScene(camera, le::SceneRenderView::Unlit(le::DirectionalLight{}));
     le::ModelPose rest;
     Require(model->Evaluate(0, -1, rest, error), error);
     const auto world = rest.nodeWorldTransforms[model->submeshes[0].node];

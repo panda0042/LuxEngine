@@ -699,6 +699,19 @@ std::vector<PointLight> Scene::ResolvePointLights(Vec3 observer) const {
     return Renderer3D::SelectPointLights(lights, observer);
 }
 
+SceneRenderView Scene::MakeRenderView(const PerspectiveCamera& camera) const {
+    SceneRenderView view;
+    view.settings = settings_.render3D;
+    for (auto* path :
+         {&view.settings.environmentPath, &view.settings.waterReflection.environmentPath,
+          &view.settings.colorGradingLut, &view.settings.secondaryColorGradingLut})
+        if (!path->empty())
+            *path = ResolveAssetPath(*path);
+    view.exposure = settings_.exposure;
+    view.pointLights = ResolvePointLights(camera.GetPosition());
+    return view;
+}
+
 Material3D Scene::ResolveMaterial(uint32 id) const {
     auto material = GetComponent<MeshRendererComponent>(id).material;
     material.motionInstance = GetRenderInstanceId(id);

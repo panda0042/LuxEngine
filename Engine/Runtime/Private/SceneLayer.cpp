@@ -2,6 +2,7 @@
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <utility>
 
 namespace LuxEngine {
 namespace {
@@ -34,11 +35,17 @@ void SceneLayerPass::Reset() {
 
 void SceneLayerPass::Begin(Scene& scene, GpuDevice& gpu, Renderer3D::Context& renderer,
                            const PerspectiveCamera& camera, Render3DSettings settings) {
+    Begin(scene, gpu, renderer, camera,
+          SceneRenderView(std::move(settings), scene.GetSettings().exposure,
+                          scene.ResolvePointLights(camera.GetPosition())));
+}
+
+void SceneLayerPass::Begin(Scene& scene, GpuDevice& gpu, Renderer3D::Context& renderer,
+                           const PerspectiveCamera& camera, SceneRenderView view) {
     const auto& id = scene.GetSettings().renderLayer;
-    const auto lights = scene.ResolvePointLights(camera.GetPosition());
     if (id.empty()) {
         Reset();
-        renderer.BeginScene(camera, settings, scene.GetSettings().exposure, lights);
+        renderer.BeginScene(camera, view);
         return;
     }
     if (!layer_ || id_ != id || scene_ != &scene) {
@@ -59,8 +66,8 @@ void SceneLayerPass::Begin(Scene& scene, GpuDevice& gpu, Renderer3D::Context& re
         scene_ = &scene;
     }
     layer_->SetView(camera);
-    const auto coast = layer_->Prepare(settings);
-    renderer.BeginScene(camera, settings, scene.GetSettings().exposure, lights, coast);
+    view.coastalWater = layer_->Prepare(view.settings);
+    renderer.BeginScene(camera, view);
     try {
         layer_->Draw(renderer, camera);
     } catch (...) {

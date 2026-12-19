@@ -6,16 +6,17 @@ LuxEditor의 **추가 → 점광원**으로 독립 광원을 만든다. 선택�
 
 광원의 위치는 엔티티의 월드 원점이다. 차량의 전조등처럼 오프셋이 필요하면 별도 광원 엔티티를 차량의 자식으로 두고 로컬 위치를 설정한다. 부모의 크기는 위치에 반영되며 반경은 월드 미터 단위로 유지된다. 자세한 필드는 [씬 JSON 형식](StructuredFileFormats.md#점광원)을 참고한다.
 
-LuxEditor 뷰포트와 LuxPlayer는 같은 `Scene::ResolvePointLights`를 사용한다. 설치 SDK 소비자가 직접 3D 패스를 구성할 때도 카메라 위치를 전달해 같은 목록을 얻는다.
+LuxEditor 뷰포트, LuxPlayer와 새 프로젝트 템플릿은 같은 `Scene::MakeRenderView`를 사용한다. 이 함수는 씬의 3D 설정에서 에셋 경로를 씬 파일 기준으로 해석하고, 노출과 카메라 위치로 고른 `Scene::ResolvePointLights` 결과를 `SceneRenderView` 하나에 담는다. 설치 SDK 소비자가 직접 3D 패스를 구성할 때도 같은 함수를 사용하면 점광원이나 노출을 빠뜨리지 않는다.
 
 ```cpp
-const auto lights = scene.ResolvePointLights(camera.GetPosition());
-Renderer3D::BeginScene(camera, settings, scene.GetSettings().exposure, lights);
+Renderer3D::BeginScene(camera, scene.MakeRenderView(camera));
 scene.OnRender3D();
 Renderer3D::EndScene();
 ```
 
-비활성 광원, 색이 완전히 검은 광원, 강도가 0인 광원은 슬롯을 사용하지 않는다. 유효한 광원이 16개 이하면 엔티티 ID 순서를 유지한다. 16개를 넘으면 `Renderer3D::SelectPointLights`가 관찰 위치, 강도, 밝기와 반경에 따라 선별한다. 직접 구성한 광원 목록을 `BeginScene`에 넘기는 기존 API는 전달 순서를 유지한다.
+씬 없이 직접 구성할 때는 `SceneRenderView(settings, exposure, lights, coastalWater)`를 만든다. 생성자는 `explicit`이므로 설정만 넘겨 노출과 광원이 빠진 뷰가 암묵적으로 만들어지지 않는다. 기존 `BeginScene(camera, settings, exposure, lights...)`와 `BeginScene(camera, light, lights)` 오버로드는 설치 SDK 사용자 코드의 호환을 위해 남겨 두었지만 `[[deprecated]]`로 표시했고 같은 프레임을 그린다. `SceneRenderView::Unlit(light, lights)`는 이전 방향광 오버로드처럼 그림자, IBL, 톤 매핑을 끈 뷰를 만든다.
+
+비활성 광원, 색이 완전히 검은 광원, 강도가 0인 광원은 슬롯을 사용하지 않는다. 유효한 광원이 16개 이하면 엔티티 ID 순서를 유지한다. 16개를 넘으면 `Renderer3D::SelectPointLights`가 관찰 위치, 강도, 밝기와 반경에 따라 선별한다. 직접 구성한 `SceneRenderView::pointLights` 목록은 전달 순서를 유지한다.
 
 ## 실시간 GPU 렌더링
 

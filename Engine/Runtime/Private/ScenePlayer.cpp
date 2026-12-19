@@ -701,21 +701,15 @@ void ScenePlayer::OnRender(float) {
     const auto clear = scene_->GetSettings().clearColor;
     GetGpuDevice().Clear(clear.x, clear.y, clear.z, clear.w);
     if (perspective_) {
-        auto renderSettings = scene_->GetSettings().render3D;
-        for (auto* path :
-             {&renderSettings.environmentPath, &renderSettings.waterReflection.environmentPath,
-              &renderSettings.colorGradingLut, &renderSettings.secondaryColorGradingLut})
-            if (!path->empty())
-                *path = scene_->ResolveAssetPath(*path);
+        auto view = scene_->MakeRenderView(camera3D_);
         std::optional<Renderer3D::ScopedContext> layerScope;
         if (scene_->GetSettings().renderLayer.empty()) {
             layerPass_.Reset();
-            Renderer3D::BeginScene(camera3D_, renderSettings, scene_->GetSettings().exposure,
-                                   scene_->ResolvePointLights(camera3D_.GetPosition()));
+            Renderer3D::BeginScene(camera3D_, view);
         } else {
             layerRenderer_.Init(&GetGpuDevice());
             layerScope.emplace(layerRenderer_);
-            layerPass_.Begin(*scene_, GetGpuDevice(), layerRenderer_, camera3D_, renderSettings);
+            layerPass_.Begin(*scene_, GetGpuDevice(), layerRenderer_, camera3D_, std::move(view));
         }
         const auto now = std::chrono::steady_clock::now();
         const auto serial = AssetManager::GetTextureChangeSerial();

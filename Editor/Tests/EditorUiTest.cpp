@@ -1669,7 +1669,7 @@ int RunGpuLifecycleTests(LuxUI::Application& app, const StressConfig& cfg) {
 
             PerspectiveCamera persp(1.0f, 1.0f, 0.1f, 100.0f);
             DirectionalLight light;
-            detached3D.BeginScene(persp, light);
+            detached3D.BeginScene(persp, SceneRenderView::Unlit(light));
             detached3D.DrawCube(Vec3{0.0f, 0.0f, 0.0f}, Vec3{1.0f, 1.0f, 1.0f}, Material3D{});
             detached3D.EndScene();
         }

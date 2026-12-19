@@ -27,7 +27,7 @@ if (!water.Configure({{12, 20}, 40, 64, .2}, waves))
 if (!water.SetTime(elapsedSeconds) || !water.SyncGpu(device))
     throw std::runtime_error("Could not update the water surface");
 
-renderer.BeginScene(camera, renderSettings, exposure);
+renderer.BeginScene(camera, LuxEngine::SceneRenderView(renderSettings, exposure));
 renderer.DrawMesh(water.GetMesh(), LuxEngine::Mat4::Identity(),
                   LuxEngine::WaterSurface::MakeMaterial());
 renderer.EndScene();
@@ -72,7 +72,7 @@ Forge는 물이 보이는 프레임에서 불투명 씬의 색과 깊이를 수�
 
 바다 예제는 주기 수면을 Forge GPU 역 FFT로 생성하고 야코비안으로 파도 마루의 거품을 계산한다. Jolt 부표는 같은 스펙트럼과 시각을 CPU에서 평가해 수면 높이와 유속을 얻는다. [Lakeside Ocean 예제](../samples/LakesideOcean/README.md)
 
-`OceanSpectrumSettings::swells`는 풍파 스펙트럼에 방향, 진폭과 위상이 지정된 너울을 최대 세 개까지 더한다. 패치의 기본 파수에 정수 모드를 곱해 타일 경계에서 연속성을 유지한다. `Renderer3D::BeginScene` 또는 `Renderer3D::Context::BeginScene`의 다섯 번째 인자로 `CoastalWaterFrame{timeSeconds, breakerHeight}`를 넘기면 해당 패스에 이중 노멀 샘플링과 해안 거품, 얕은 물의 집광 효과를 적용한다. `timeSeconds`는 0~256초다.
+`OceanSpectrumSettings::swells`는 풍파 스펙트럼에 방향, 진폭과 위상이 지정된 너울을 최대 세 개까지 더한다. 패치의 기본 파수에 정수 모드를 곱해 타일 경계에서 연속성을 유지한다. `Renderer3D::BeginScene` 또는 `Renderer3D::Context::BeginScene`에 넘기는 `SceneRenderView::coastalWater`에 `CoastalWaterFrame{timeSeconds, breakerHeight}`를 지정하면 해당 패스에 이중 노멀 샘플링과 해안 거품, 얕은 물의 집광 효과를 적용한다. `timeSeconds`는 0~256초다.
 
 `breakerHeight`는 0~4이며 양수이면 FFT 수면에 해안 쪽으로 이동하는 파봉을 더한다. 버텍스 셰이더가 파도 면과 앞으로 접히는 마루를 변위시키며, `SampleCoastalBreaker`는 같은 식으로 높이와 속도, 포말을 반환한다. X축 음의 방향으로 진행하는 4초 주기의 파도를 월드 원점 주변에 배치한다.
 

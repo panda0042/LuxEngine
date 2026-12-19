@@ -70,15 +70,15 @@ int main() {
             material.albedoColor = {1, .2f, .1f, 1};
             if (forceFallback)
                 for (int pass = 0; pass < 16; ++pass) {
-                    Renderer3D::BeginScene(camera, settings, 1);
+                    Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
                     Renderer3D::EndScene();
-                    Renderer3D::BeginScene(camera, settings, 1);
+                    Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
                     Renderer3D::DrawCube({origin + .125, .9, 0}, {.15, .15, .15}, material);
                     Renderer3D::EndScene();
                     if (!renderer.GetLastAssetError().empty())
                         throw std::runtime_error("Empty scenes consumed the rendered pass budget");
                 }
-            Renderer3D::BeginScene(camera, settings, 1);
+            Renderer3D::BeginScene(camera, SceneRenderView(settings, 1));
             if (offscreenX)
                 for (int i = 0; i < 16384; ++i)
                     Renderer3D::DrawCube({origin + offscreenX, 0, 0}, {1, 1, 1}, material);
@@ -229,7 +229,7 @@ int main() {
                 throw std::runtime_error("Blended model frame failed");
             gpu.Clear(0, 0, 0, 1);
             gpu.RequestFrameCapture();
-            Renderer3D::BeginScene(camera, DirectionalLight{});
+            Renderer3D::BeginScene(camera, SceneRenderView::Unlit({}));
             ModelPose incomplete;
             if (Renderer3D::DrawMeshAsset(LUX_FBX_ANIMATED_FIXTURE, transform, Material3D{}, 0, 0,
                                           .25, 1, &incomplete) ||

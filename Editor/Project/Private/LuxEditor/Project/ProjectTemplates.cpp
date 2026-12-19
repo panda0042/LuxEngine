@@ -1001,14 +1001,7 @@ protected:
             cameras.camera3D.SetTarget({0, 0, 0});
         }
         if (cameras.perspective || !cameras.cameraEntity) {
-            auto renderSettings = settings.render3D;
-            for (auto* path : {&renderSettings.environmentPath,
-                               &renderSettings.waterReflection.environmentPath,
-                               &renderSettings.colorGradingLut, &renderSettings.secondaryColorGradingLut})
-                if (!path->empty())
-                    *path = scene_->ResolveAssetPath(*path);
-            le::Renderer3D::BeginScene(cameras.camera3D, renderSettings, settings.exposure,
-                                       scene_->ResolvePointLights(cameras.camera3D.GetPosition()));
+            le::Renderer3D::BeginScene(cameras.camera3D, scene_->MakeRenderView(cameras.camera3D));
             scene_->OnRender3D();
             le::Renderer3D::EndScene();
         }
