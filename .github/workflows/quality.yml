@@ -62,6 +62,33 @@ jobs:
       - name: Validate Workflows and Embedded Shell Scripts
         run: actionlint -color
 
+  shader-backends:
+    name: Forge Vulkan Shader Compilation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Checkout pinned The Forge source
+        uses: actions/checkout@v4
+        with:
+          repository: ConfettiFX/The-Forge
+          ref: cd5046893faba2dc7869243873bf01f02a6f0df9
+          path: Engine/ThirdParty/TheForge
+          sparse-checkout: Common_3
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install glslang
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y glslang-tools
+      # Reports GLSL errors before the full Linux build reaches its shader step.
+      - name: Compile Vulkan Shaders
+        run: python tools/ci/CheckShaders.py --platform VULKAN
+
   host-discovery:
     name: .NET Host Discovery (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
