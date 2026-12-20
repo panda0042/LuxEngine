@@ -218,8 +218,10 @@ bool SerializeAuthoredScene(LuxEngine::Scene& scene, const fs::path& owner, std:
 
 bool SaveAuthoredScene(LuxEngine::Scene& scene, const fs::path& destination,
                        const fs::path& previous, std::string& error, bool rebaseLive,
-                       std::string* diskRevision) {
+                       std::string* diskRevision, bool* conflict) {
     error.clear();
+    if (conflict)
+        *conflict = false;
     try {
         auto copy = CloneAuthoredScene(scene);
         const auto target = CanonicalPath(destination);
@@ -237,6 +239,8 @@ bool SaveAuthoredScene(LuxEngine::Scene& scene, const fs::path& destination,
             lock.emplace(FileName(target) + LUX_UI_TEXT(".lux-save-lock"));
             lock->setStaleLockTime(0);
             if (!lock->tryLock()) {
+                if (conflict)
+                    *conflict = lock->error() == LuxUI::LockFile::LockFailedError;
                 error = "씬 파일을 저장할 잠금을 얻지 못했습니다: " + PathUtf8(target);
                 return false;
             }
@@ -244,6 +248,8 @@ bool SaveAuthoredScene(LuxEngine::Scene& scene, const fs::path& destination,
             if (!current)
                 return false;
             if (*current != *diskRevision) {
+                if (conflict)
+                    *conflict = true;
                 error =
                     "씬 파일이 외부에서 변경됐습니다. 변경 내용을 확인한 뒤 다시 열어 주세요: " +
                     PathUtf8(target);

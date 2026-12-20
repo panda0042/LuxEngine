@@ -170,8 +170,9 @@ EditorWindow::SceneOpenResult EditorWindow::LoadSceneDocument(const std::filesys
         LuxUI::MessageBox::Yes | LuxUI::MessageBox::Cancel, LuxUI::MessageBox::Cancel);
     if (answer != LuxUI::MessageBox::Yes)
         return SceneOpenResult::Cancelled;
-    return target.Recover(PathUtf8(file), PathUtf8(autosave)) ? SceneOpenResult::Recovered
-                                                              : SceneOpenResult::Failed;
+    const bool loaded = recoveryProject->RecoverAutosave(
+        file, autosave, [&] { return target.Recover(PathUtf8(file), PathUtf8(autosave)); });
+    return loaded ? SceneOpenResult::Recovered : SceneOpenResult::Failed;
 }
 
 bool EditorWindow::OpenProjectScene(const std::filesystem::path& file) {
@@ -224,17 +225,18 @@ bool EditorWindow::OpenProjectScene(const std::filesystem::path& file) {
 void EditorWindow::RecoverAutosaveIfNeeded() {
     if (!project_ || !project_->HasNewerAutosave(PathFromUtf8(document_.GetPath())))
         return;
-    const auto path = project_->GetAutosaveFile(PathFromUtf8(document_.GetPath()));
+    const auto source = PathFromUtf8(document_.GetPath());
+    const auto path = project_->GetAutosaveFile(source);
     const auto answer = LuxUI::MessageBox::question(
         this, LUX_UI_TEXT("장면 자동 저장 복구"),
         LUX_UI_TEXT("저장된 장면보다 새 자동 저장본이 있습니다. 복구하시겠습니까?"));
     if (answer == LuxUI::MessageBox::Yes) {
-        if (!document_.Recover(document_.GetPath(), PathUtf8(path)))
+        if (!project_->RecoverAutosave(
+                source, path, [&] { return document_.Recover(PathUtf8(source), PathUtf8(path)); }))
             ShowError(LUX_UI_TEXT("복구 실패"), LUX_UI_TEXT("자동 저장본을 읽을 수 없습니다."));
         else
             undo_->resetClean();
-    } else
-        project_->ClearAutosave(PathFromUtf8(document_.GetPath()));
+    }
 }
 
 namespace {

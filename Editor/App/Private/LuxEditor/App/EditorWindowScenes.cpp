@@ -449,8 +449,8 @@ void EditorWindow::PollSceneLoads() {
         bool recovered = false;
         if (request.project &&
             (brokenOriginal || request.project->HasNewerAutosave(request.path))) {
+            const auto autosave = request.project->GetAutosaveFile(request.path);
             if (brokenOriginal) {
-                const auto autosave = request.project->GetAutosaveFile(request.path);
                 LuxEngine::Scene validation;
                 if (autosave.empty() || !validation.Deserialize(PathUtf8(autosave))) {
                     Log(LUX_UI_TEXT("씬 로드 실패: %1").arg(Q(result.error)), true);
@@ -472,16 +472,17 @@ void EditorWindow::PollSceneLoads() {
                 (answer != Box::Yes && (brokenOriginal || answer != Box::No)))
                 continue;
             if (answer == Box::Yes) {
-                const auto autosave = request.project->GetAutosaveFile(request.path);
-                warning.clear();
-                result.scene = sceneManager_.Load(autosave, warning);
-                if (!result.scene)
-                    result.scene = ReadAuthoredScene(autosave, result.error);
-                if (!result.scene) {
-                    Log(LUX_UI_TEXT("자동 저장 복구 실패: %1").arg(Q(result.error)), true);
+                recovered = request.project->RecoverAutosave(request.path, autosave, [&] {
+                    warning.clear();
+                    result.scene = LuxEngine::SceneManager().Load(autosave, warning);
+                    if (!result.scene)
+                        result.scene = ReadAuthoredScene(autosave, result.error);
+                    return bool(result.scene);
+                });
+                if (!recovered) {
+                    Log(LUX_UI_TEXT("자동 저장본을 복구할 수 없습니다: %1").arg(Q(autosave)), true);
                     continue;
                 }
-                recovered = true;
             }
         }
         const bool foreground = document_.GetActiveTabId() == request.origin &&

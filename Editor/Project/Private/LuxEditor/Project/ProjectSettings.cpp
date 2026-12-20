@@ -6,11 +6,14 @@
 #include <LuxEngine/Scene/Scene.hpp>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <fstream>
 #include <iomanip>
+#include <map>
+#include <sstream>
 #include <string_view>
 #include <system_error>
 
@@ -118,10 +121,8 @@ bool EditorProject::UpdateSettings(const ProjectSettings& requested,
         error = "아이콘을 저장할 Assets 폴더를 만들 수 없습니다.";
         return false;
     }
-    std::filesystem::copy_file(image, temporary, std::filesystem::copy_options::overwrite_existing,
-                               ec);
+    std::filesystem::copy_file(image, temporary, ec);
     if (ec) {
-        std::filesystem::remove(temporary, ec);
         error = "아이콘 이미지를 프로젝트에 복사할 수 없습니다.";
         return false;
     }
@@ -188,7 +189,55 @@ bool EditorProject::ContainsScene(const std::filesystem::path& sceneFile) const 
     return !ec && WithinProject(relative) && relative.extension() == ".lux";
 }
 
-std::filesystem::path EditorProject::GetAutosaveFile(const std::filesystem::path& sceneFile) const {
+namespace {
+namespace fs = std::filesystem;
+
+struct RecoveryFile {
+    fs::path path;
+    std::string revision;
+};
+
+fs::path SessionFolder(fs::path base) {
+    base += ".sessions";
+    return base;
+}
+
+fs::path NewSessionFile(const fs::path& base) {
+    static std::atomic<uint64_t> sequence{};
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    return SessionFolder(base) /
+           (std::to_string(stamp) + "-" + std::to_string(LuxUI::CoreApplication::applicationPid()) +
+            "-" + std::to_string(++sequence) + ".lux");
+}
+
+bool SafeRecoveryPath(const fs::path& path) {
+    std::error_code ec;
+    return fs::weakly_canonical(path, ec) == path && !ec;
+}
+
+bool RemoveRecovery(const RecoveryFile& file) {
+    if (!SafeRecoveryPath(file.path))
+        return false;
+    LuxUI::LockFile lock(LuxUI::String::fromStdU16String(file.path.u16string()) +
+                         LUX_UI_TEXT(".lux-save-lock"));
+    lock.setStaleLockTime(0);
+    if (!lock.tryLock())
+        return false;
+    std::string error;
+    std::error_code ec;
+    return !file.revision.empty() && ReadSceneFileRevision(file.path, error) == file.revision &&
+           fs::remove(file.path, ec);
+}
+} // namespace
+
+struct EditorProject::AutosaveSession {
+    std::map<fs::path, RecoveryFile> written;
+    std::map<fs::path, RecoveryFile> recovered;
+};
+
+EditorProject::EditorProject() : autosaves_(std::make_shared<AutosaveSession>()) {}
+
+fs::path EditorProject::AutosaveBase(const fs::path& sceneFile) const {
     std::error_code ec;
     const auto root = std::filesystem::canonical(file_.parent_path(), ec);
     if (ec)
@@ -205,22 +254,75 @@ std::filesystem::path EditorProject::GetAutosaveFile(const std::filesystem::path
     return target;
 }
 
+fs::path EditorProject::GetAutosaveFile(const fs::path& sceneFile) const {
+    const auto base = AutosaveBase(sceneFile);
+    if (base.empty())
+        return {};
+    if (const auto own = autosaves_->written.find(base); own != autosaves_->written.end())
+        return SafeRecoveryPath(own->second.path) ? own->second.path : fs::path{};
+
+    auto newest = base;
+    std::error_code ec;
+    auto latest = fs::last_write_time(base, ec);
+    if (ec)
+        latest = fs::file_time_type::min();
+    const auto folder = SessionFolder(base);
+    if (!SafeRecoveryPath(folder))
+        return base;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto& candidate = it->path();
+        if (candidate.extension() != ".lux" || !fs::is_regular_file(it->symlink_status(ec)))
+            continue;
+        const auto modified = it->last_write_time(ec);
+        if (!ec && (modified > latest || (modified == latest && candidate > newest))) {
+            latest = modified;
+            newest = candidate;
+        }
+    }
+    return newest;
+}
+
 bool EditorProject::SaveAutosave(const std::filesystem::path& sceneFile, LuxEngine::Scene& scene,
                                  std::string& error) const {
     error.clear();
-    const auto target = GetAutosaveFile(sceneFile);
-    if (target.empty()) {
+    const auto base = AutosaveBase(sceneFile);
+    if (base.empty()) {
         error = "프로젝트 안의 장면만 자동 저장할 수 있습니다.";
         return false;
     }
     std::error_code ec;
-    std::filesystem::create_directories(target.parent_path(), ec);
-    if (ec) {
-        error = "장면 자동 저장 파일을 만들 수 없습니다.";
-        return false;
+    RecoveryFile next{base, {}};
+    const auto own = autosaves_->written.find(base);
+    if (own != autosaves_->written.end()) {
+        next = own->second;
+        if (!fs::exists(next.path, ec))
+            next.revision.clear();
+    } else if (fs::exists(base, ec)) {
+        next.path = NewSessionFile(base);
     }
-    // The scene writer already uses atomic replacement and preserves the previous file on error.
-    return SaveAuthoredScene(scene, target, sceneFile, error);
+    bool conflict = false;
+    const auto save = [&] {
+        if (ec || !SafeRecoveryPath(next.path)) {
+            error = "자동 저장 경로를 확인할 수 없습니다.";
+            return false;
+        }
+        fs::create_directories(next.path.parent_path(), ec);
+        if (ec) {
+            error = "장면 자동 저장 파일을 만들 수 없습니다.";
+            return false;
+        }
+        return SaveAuthoredScene(scene, next.path, sceneFile, error, false, &next.revision,
+                                 &conflict);
+    };
+    if (!save()) {
+        if (!conflict || own != autosaves_->written.end() || next.path != base)
+            return false;
+        next.path = NewSessionFile(base);
+        if (!save())
+            return false;
+    }
+    autosaves_->written.insert_or_assign(base, std::move(next));
+    return true;
 }
 
 bool EditorProject::HasNewerAutosave(const std::filesystem::path& sceneFile) const {
@@ -239,13 +341,40 @@ bool EditorProject::HasNewerAutosave(const std::filesystem::path& sceneFile) con
     return !ec && autosaveTime > sourceTime;
 }
 
-bool EditorProject::ClearAutosave(const std::filesystem::path& sceneFile) const {
-    const auto autosave = GetAutosaveFile(sceneFile);
-    if (autosave.empty())
+bool EditorProject::RecoverAutosave(const fs::path& sceneFile, const fs::path& recovery,
+                                    const std::function<bool()>& load) const {
+    const auto base = AutosaveBase(sceneFile);
+    if (base.empty() || recovery.empty() || recovery != GetAutosaveFile(sceneFile))
         return false;
-    std::error_code ec;
-    std::filesystem::remove(autosave, ec);
-    return !ec;
+    LuxUI::LockFile lock(LuxUI::String::fromStdU16String(recovery.u16string()) +
+                         LUX_UI_TEXT(".lux-save-lock"));
+    lock.setStaleLockTime(0);
+    if (!lock.tryLock())
+        return false;
+    std::string error;
+    const auto revision = ReadSceneFileRevision(recovery, error);
+    if (!revision || revision->empty() || !load())
+        return false;
+    if (!autosaves_->written.contains(base))
+        autosaves_->recovered.insert_or_assign(base, RecoveryFile{recovery, *revision});
+    return true;
+}
+
+bool EditorProject::ClearAutosave(const fs::path& sceneFile) const {
+    const auto base = AutosaveBase(sceneFile);
+    if (base.empty())
+        return false;
+    bool removed = false;
+    for (auto* records : {&autosaves_->written, &autosaves_->recovered}) {
+        const auto it = records->find(base);
+        if (it == records->end())
+            continue;
+        if (!RemoveRecovery(it->second))
+            return false;
+        records->erase(it);
+        removed = true;
+    }
+    return removed;
 }
 
 size_t EditorProject::RescanResources(std::string& error) const {
@@ -258,10 +387,8 @@ size_t EditorProject::RescanResources(std::string& error) const {
         return 0;
     }
     const auto target = file_.parent_path() / ".lux" / "assets.index";
-    auto temporary = target;
-    temporary += ".tmp";
-    std::ofstream output(temporary, std::ios::trunc);
-    if (!output) {
+    LuxUI::SaveFile output(LuxUI::String::fromStdU16String(target.u16string()));
+    if (!output.open(LuxUI::File::WriteOnly | LuxUI::File::Text)) {
         error = "리소스 색인을 저장할 수 없습니다.";
         return 0;
     }
@@ -270,25 +397,27 @@ size_t EditorProject::RescanResources(std::string& error) const {
         root, std::filesystem::directory_options::skip_permission_denied, ec);
     const std::filesystem::recursive_directory_iterator end;
     while (!ec && iterator != end) {
-        if (iterator->is_regular_file(ec) && !iterator->is_symlink(ec)) {
+        if (std::filesystem::is_regular_file(iterator->symlink_status(ec))) {
             const auto relative = GenericPathUtf8(iterator->path().lexically_relative(root));
-            output << std::quoted(relative) << ' ' << iterator->file_size(ec) << '\n';
+            std::ostringstream line;
+            line << std::quoted(relative) << ' ' << iterator->file_size(ec) << '\n';
+            const auto bytes = line.str();
+            const auto size = static_cast<long long>(bytes.size());
+            if (ec || !line || output.write(bytes.data(), size) != size) {
+                error = "리소스 색인을 저장할 수 없습니다.";
+                return 0;
+            }
             ++count;
         }
+        if (ec)
+            break;
         iterator.increment(ec);
     }
-    output.close();
-    if (ec || !output) {
+    if (ec) {
         error = "리소스를 재검색하지 못했습니다.";
         return 0;
     }
-    std::filesystem::rename(temporary, target, ec);
-    if (ec) {
-        std::filesystem::remove(target, ec);
-        ec.clear();
-        std::filesystem::rename(temporary, target, ec);
-    }
-    if (ec) {
+    if (!output.commit()) {
         error = "리소스 색인을 갱신하지 못했습니다.";
         return 0;
     }

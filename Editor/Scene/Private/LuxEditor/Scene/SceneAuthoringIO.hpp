@@ -24,7 +24,8 @@ bool SerializeAuthoredScene(LuxEngine::Scene& scene, const std::filesystem::path
 // Rebases references in a temporary copy and atomically saves it, preserving the live scene.
 bool SaveAuthoredScene(LuxEngine::Scene& scene, const std::filesystem::path& destination,
                        const std::filesystem::path& previous, std::string& error,
-                       bool rebaseLive = false, std::string* diskRevision = nullptr);
+                       bool rebaseLive = false, std::string* diskRevision = nullptr,
+                       bool* conflict = nullptr);
 bool NormalizeAuthoredScenePaths(LuxEngine::Scene& scene, const std::filesystem::path& owner,
                                  std::string& error);
 

@@ -8,9 +8,9 @@
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
 #include <LuxEngine/Scene/SceneManager.hpp>
+#include <LuxUI/Widgets.hpp>
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -20,10 +20,6 @@
 #include <sstream>
 #include <string_view>
 #include <system_error>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#endif
 
 namespace LuxEditor {
 namespace {
@@ -96,64 +92,48 @@ bool ValidSettings(const ProjectSettings& settings) {
     return true;
 }
 
-bool ReplaceFile(const std::filesystem::path& temporary, const std::filesystem::path& target) {
-#ifdef _WIN32
-    return MoveFileExW(temporary.c_str(), target.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    std::error_code error;
-    std::filesystem::rename(temporary, target, error);
-    return !error;
-#endif
+std::optional<std::string> ReadMetadata(const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || size > 65536)
+        return std::nullopt;
+    std::ifstream input(path, std::ios::binary);
+    std::string data(static_cast<size_t>(size), '\0');
+    if (!input.read(data.data(), static_cast<std::streamsize>(size)) ||
+        input.peek() != std::char_traits<char>::eof() || input.bad())
+        return std::nullopt;
+    return data;
 }
 
-bool WriteProjectFile(const EditorProject& project, const std::filesystem::path& scene) {
-    static std::atomic<uint64_t> sequence{0};
-    auto temporary = project.GetFile();
-    temporary += ".writing-" +
-                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
-                 std::to_string(++sequence);
-
-    struct Cleanup {
-        std::filesystem::path path;
-
-        ~Cleanup() {
-            std::error_code error;
-            std::filesystem::remove(path, error);
-        }
-    } cleanup{temporary};
-
-    {
-        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        const auto data = SerializeProjectJson(project, scene);
-        if (data.empty())
-            return false;
-        output.write(data.data(), static_cast<std::streamsize>(data.size()));
-        output.close();
-        if (!output)
-            return false;
-    }
-    return ReplaceFile(temporary, project.GetFile());
+bool CheckManifest(const std::filesystem::path& file, const std::string& expected,
+                   std::string& error) {
+    if (ReadMetadata(file) == expected)
+        return true;
+    error = "프로젝트 파일이 외부에서 변경되었거나 읽을 수 없습니다. 프로젝트를 다시 열어 주세요.";
+    return false;
 }
 
-bool WriteDependencies(const EditorProject& project) {
-    const auto target = project.GetFile().parent_path() / "Dependencies.cmake";
-    auto temporary = target;
-    temporary += ".tmp";
-    {
-        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        output << "# LuxEditor에서 생성한 프로젝트 종속성입니다.\n";
-        for (const auto& dependency : project.GetSettings().dependencies) {
-            output << "find_package(" << dependency.package;
-            if (!dependency.version.empty())
-                output << ' ' << dependency.version;
-            output << " CONFIG REQUIRED)\n";
-        }
-        output.close();
-        if (!output)
-            return false;
+bool StageMetadata(LuxUI::SaveFile& output, const std::string& data) {
+    const auto size = static_cast<long long>(data.size());
+    return !data.empty() && output.open(LuxUI::File::WriteOnly) &&
+           output.write(data.data(), size) == size;
+}
+
+bool WriteMetadata(const std::filesystem::path& file, const std::string& data) {
+    LuxUI::SaveFile output(LuxUI::String::fromStdU16String(file.u16string()));
+    return StageMetadata(output, data) && output.commit();
+}
+
+std::string DependencyText(const ProjectSettings& settings) {
+    std::ostringstream output;
+    output << "# LuxEditor에서 생성한 프로젝트 종속성입니다.\n";
+    for (const auto& dependency : settings.dependencies) {
+        output << "find_package(" << dependency.package;
+        if (!dependency.version.empty())
+            output << ' ' << dependency.version;
+        output << " CONFIG REQUIRED)\n";
     }
-    return ReplaceFile(temporary, target);
+    return output.str();
 }
 
 void AddSprite(LuxEngine::Scene& scene, const char* name, float x, float y, float width,
@@ -284,12 +264,15 @@ std::optional<EditorProject> EditorProject::Create(const std::filesystem::path& 
         discardStaging();
         return std::nullopt;
     }
-    if (!WriteProjectFile(project, project.scene_)) {
+    project.manifestData_ = SerializeProjectJson(project, project.scene_);
+    project.dependencyData_ = DependencyText(project.settings_);
+    if (!WriteMetadata(project.file_, project.manifestData_)) {
         error = "프로젝트 파일을 저장할 수 없습니다.";
         discardStaging();
         return std::nullopt;
     }
-    if (!WriteDependencies(project) || !CreateTemplateFiles(staging, projectTemplate, error)) {
+    if (!WriteMetadata(staging / "Dependencies.cmake", *project.dependencyData_) ||
+        !CreateTemplateFiles(staging, projectTemplate, error)) {
         if (error.empty())
             error = "프로젝트 종속성 파일을 저장할 수 없습니다.";
         discardStaging();
@@ -319,19 +302,12 @@ std::optional<EditorProject> EditorProject::Read(const std::filesystem::path& fi
                                                  std::string& error, bool allowRecovery) {
     error.clear();
     std::error_code ec;
-    const auto size = std::filesystem::file_size(file, ec);
-    if (ec || size == 0 || size > 65536) {
+    auto bytes = ReadMetadata(file);
+    if (!bytes || bytes->empty()) {
         error = "프로젝트 파일을 읽을 수 없거나 크기가 너무 큽니다.";
         return std::nullopt;
     }
-    std::ifstream source(file, std::ios::binary);
-    std::string data(static_cast<size_t>(size), '\0');
-    if (!source.read(data.data(), static_cast<std::streamsize>(data.size())) ||
-        source.peek() != std::char_traits<char>::eof()) {
-        error = "프로젝트 파일을 읽을 수 없습니다.";
-        return std::nullopt;
-    }
-    source.close();
+    const auto& data = *bytes;
     const auto content = LuxEngine::ProjectManifestContent(data);
     const bool json = content.starts_with('{');
     std::istringstream input{json ? std::string{} : std::string(content)};
@@ -426,7 +402,17 @@ std::optional<EditorProject> EditorProject::Read(const std::filesystem::path& fi
         error = "프로젝트 아이콘 파일을 찾을 수 없습니다.";
         return std::nullopt;
     }
+    project.manifestData_ = std::move(*bytes);
+    const auto dependencies = project.file_.parent_path() / "Dependencies.cmake";
+    project.dependencyData_ = ReadMetadata(dependencies);
     if (legacyVersion == 1) {
+        LuxUI::LockFile lock(LuxUI::String::fromStdU16String(project.file_.u16string()) +
+                             LUX_UI_TEXT(".lux-save-lock"));
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock() || ReadMetadata(project.file_) != project.manifestData_) {
+            error = "프로젝트 파일이 변경되었거나 다른 작업에서 사용 중입니다.";
+            return std::nullopt;
+        }
         auto backup = project.file_;
         backup += ".v1.bak";
         std::filesystem::copy_file(project.file_, backup,
@@ -440,7 +426,10 @@ std::optional<EditorProject> EditorProject::Read(const std::filesystem::path& fi
             !std::filesystem::exists(root / "Source" / "Main.cpp") &&
             !CreateTemplateFiles(root, project.projectTemplate_, error))
             return std::nullopt;
-        if (!WriteDependencies(project) || !WriteProjectFile(project, project.scene_)) {
+        project.manifestData_ = SerializeProjectJson(project, project.scene_);
+        project.dependencyData_ = DependencyText(project.settings_);
+        if (!WriteMetadata(dependencies, *project.dependencyData_) ||
+            !WriteMetadata(project.file_, project.manifestData_)) {
             error = "프로젝트 파일을 새 형식으로 변환하지 못했습니다.";
             return std::nullopt;
         }
@@ -480,13 +469,10 @@ bool EditorProject::SetStartScene(const std::filesystem::path& sceneFile, std::s
     if (!LuxEngine::SceneManager().Load(target, error))
         return false;
     if (relative == scene_)
-        return true;
-    if (!WriteProjectFile(*this, relative)) {
-        error = "시작 씬 설정을 저장할 수 없습니다.";
-        return false;
-    }
-    scene_ = std::move(relative);
-    return true;
+        return CheckManifest(file_, manifestData_, error);
+    auto next = *this;
+    next.scene_ = std::move(relative);
+    return CommitChanges(std::move(next), error);
 }
 
 bool EditorProject::UpdateSettings(const ProjectSettings& settings, std::string& error) {
@@ -506,23 +492,51 @@ bool EditorProject::UpdateSettings(const ProjectSettings& settings, std::string&
         error = "프로젝트 아이콘 파일을 찾을 수 없습니다.";
         return false;
     }
-    const auto previous = settings_;
-    settings_ = settings;
-    if (!WriteProjectFile(*this, scene_)) {
-        settings_ = previous;
+    auto next = *this;
+    next.settings_ = settings;
+    return CommitChanges(std::move(next), error);
+}
+
+bool EditorProject::CommitChanges(EditorProject next, std::string& error) {
+    LuxUI::LockFile lock(LuxUI::String::fromStdU16String(file_.u16string()) +
+                         LUX_UI_TEXT(".lux-save-lock"));
+    lock.setStaleLockTime(0);
+    if (!lock.tryLock()) {
+        error = "프로젝트 저장 잠금을 얻지 못했습니다. 잠시 후 다시 시도해 주세요.";
+        return false;
+    }
+    if (!CheckManifest(file_, manifestData_, error))
+        return false;
+    const auto dependencies = file_.parent_path() / "Dependencies.cmake";
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(dependencies, ec);
+    const bool writeDependencies = next.settings_.dependencies != settings_.dependencies || !exists;
+    if (ec || (writeDependencies && exists &&
+               (!dependencyData_ || ReadMetadata(dependencies) != dependencyData_))) {
+        error =
+            "종속성 파일이 외부에서 변경되었거나 읽을 수 없습니다. 프로젝트를 다시 열어 주세요.";
+        return false;
+    }
+    LuxUI::SaveFile pending(LuxUI::String::fromStdU16String(dependencies.u16string()));
+    if (writeDependencies) {
+        next.dependencyData_ = DependencyText(next.settings_);
+        if (!StageMetadata(pending, *next.dependencyData_)) {
+            error = "종속성 파일을 준비할 수 없습니다.";
+            return false;
+        }
+    }
+    next.manifestData_ = SerializeProjectJson(next, next.scene_);
+    if (!WriteMetadata(file_, next.manifestData_)) {
         error = "프로젝트 파일을 저장할 수 없습니다.";
         return false;
     }
-    const auto dependencies = file_.parent_path() / "Dependencies.cmake";
-    if ((settings_.dependencies != previous.dependencies ||
-         !std::filesystem::is_regular_file(dependencies, ec)) &&
-        !WriteDependencies(*this)) {
-        settings_ = previous;
-        error = WriteProjectFile(*this, scene_)
+    if (writeDependencies && !pending.commit()) {
+        error = WriteMetadata(file_, manifestData_)
                     ? "종속성 파일을 저장할 수 없습니다."
                     : "종속성 파일 저장과 이전 프로젝트 설정 복원에 실패했습니다.";
         return false;
     }
+    *this = std::move(next);
     return true;
 }
 
@@ -557,11 +571,15 @@ bool RecentProjects::Add(const std::filesystem::path& projectFile) {
     if (!project)
         return false;
     const auto path = project->GetFile();
-    files_.erase(std::remove(files_.begin(), files_.end(), path), files_.end());
-    files_.insert(files_.begin(), path);
-    if (files_.size() > 10)
-        files_.resize(10);
-    return Save();
+    auto next = *this;
+    std::erase(next.files_, path);
+    next.files_.insert(next.files_.begin(), path);
+    if (next.files_.size() > 10)
+        next.files_.resize(10);
+    if (!next.Save())
+        return false;
+    files_.swap(next.files_);
+    return true;
 }
 
 bool RecentProjects::Save() const {
@@ -570,18 +588,11 @@ bool RecentProjects::Save() const {
         std::filesystem::create_directories(storageFile_.parent_path(), ec);
     if (ec)
         return false;
-    auto temporary = storageFile_;
-    temporary += ".tmp";
-    {
-        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        output << "LUXRECENT1\n";
-        for (const auto& file : files_)
-            output << std::quoted(PathUtf8(file)) << '\n';
-        output.close();
-        if (!output)
-            return false;
-    }
-    return ReplaceFile(temporary, storageFile_);
+    std::ostringstream output;
+    output << "LUXRECENT1\n";
+    for (const auto& file : files_)
+        output << std::quoted(PathUtf8(file)) << '\n';
+    return output && WriteMetadata(storageFile_, output.str());
 }
 
 const std::filesystem::path& EditorProject::GetFile() const noexcept {
