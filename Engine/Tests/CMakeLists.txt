@@ -181,6 +181,16 @@ add_test(NAME Engine_csharp COMMAND LuxScriptRuntimeTests "${_lux_test_scripts}/
 set_tests_properties(Engine_csharp PROPERTIES LABELS "headless;scripting" TIMEOUT 60
     ENVIRONMENT "DOTNET_ROOT=${LUX_DOTNET_ROOT};DOTNET_ROOT_X64=${LUX_DOTNET_ROOT}")
 
+function(lux_test_forge_exports name target testing)
+    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND}
+        "-DLIBRARY=$<TARGET_FILE:${target}>" "-DTESTING=${testing}"
+        "-DLINKER=${CMAKE_LINKER}" "-DNM=${CMAKE_NM}" "-DMSVC=${MSVC}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/ForgeExportsTest.cmake")
+    set_tests_properties(${name} PROPERTIES LABELS "headless;forge" TIMEOUT 30)
+endfunction()
+lux_test_forge_exports(Forge_runtime_exports LuxForge OFF)
+lux_test_forge_exports(Forge_testing_exports LuxForgeTesting ON)
+
 add_executable(LuxForgeBackendTests ForgeBackendTest.cpp ForgeBasicsTest.cpp ForgeStressTest.cpp
     ForgeSceneTest.cpp ForgeSubmissionTest.cpp ForgeEffectsTest.cpp ForgeLightingTest.cpp
     ForgeEnvironmentQualityTest.cpp ForgeLensOpticsTest.cpp ForgeTestSupport.hpp)

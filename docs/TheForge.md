@@ -30,9 +30,11 @@ Linux에는 Vulkan 드라이버·개발 헤더, `glslangValidator`, X11·Wayland
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DLUX_BUILD_EDITOR=ON
-cmake --build build --target LuxEditor LuxForgeBackendTests
+cmake --build build
 ctest --test-dir build -L forge --output-on-failure
 ```
+
+일반 실행 파일과 설치 SDK는 `bin`의 `LuxForge`를 사용한다. 이 라이브러리는 `LUX_BUILD_TESTS=ON`에서도 테스트 함수를 내보내지 않는다. 테스트를 켜면 `LuxForgeTesting` 타깃이 같은 파일 이름으로 `forge-tests/bin`에 별도 라이브러리를 만든다. 오류 주입과 진단이 필요한 `LuxForgeBackendTests`와 Windows의 `LuxForgeInitializationTests`는 이 폴더에서 실행한다. 다중 구성에서는 두 출력 경로 끝에 `Debug` 또는 `Release`가 붙는다. 기존 빌드 폴더에 남아 있는 예전 테스트 실행 파일 대신 CTest가 가리키는 실행 파일을 사용한다.
 
 `LUX_ENABLE_FORGE`나 `LUX_RENDER_BACKEND`를 선택할 필요가 없다. 렌더러 파일이 없거나 엔진과 ABI가 맞지 않으면 초기화 오류를 반환한다. ABI 버전은 현재 `42`이며 엔진, 렌더러, 셰이더와 SDK 소비자를 함께 다시 빌드해야 한다.
 

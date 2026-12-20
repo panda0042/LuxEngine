@@ -252,22 +252,27 @@ else()
     target_link_libraries(TheForge PUBLIC X11::X11 PkgConfig::ForgeWayland)
     target_compile_options(TheForge PRIVATE -Wno-unused-result -Wno-deprecated-declarations)
 endif()
-add_library(LuxForge SHARED Engine/Renderer/Private/Forge/LuxForge.cpp
-    Engine/Renderer/Private/Forge/LuxRayTracing.cpp)
-set_target_properties(LuxForge PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON DEBUG_POSTFIX "")
-target_compile_definitions(LuxForge PRIVATE LUX_FORGE_BUILD)
-if(LUX_BUILD_TESTS)
-    target_compile_definitions(LuxForge PRIVATE LUX_FORGE_TESTING)
-endif()
-target_link_libraries(LuxForge PRIVATE TheForge)
-if(MSVC)
-    target_compile_options(LuxForge PRIVATE /W3 /utf-8)
-elseif(UNIX AND NOT APPLE)
-    target_link_options(LuxForge PRIVATE -Wl,--no-undefined)
-elseif(APPLE)
+if(APPLE)
     set_source_files_properties(Engine/Renderer/Private/Forge/LuxForge.cpp PROPERTIES LANGUAGE OBJCXX)
-    target_compile_options(LuxForge PRIVATE -fobjc-arc)
 endif()
+function(lux_add_forge_renderer target)
+    add_library(${target} SHARED Engine/Renderer/Private/Forge/LuxForge.cpp
+        Engine/Renderer/Private/Forge/LuxRayTracing.cpp)
+    set_target_properties(${target} PROPERTIES OUTPUT_NAME LuxForge DEBUG_POSTFIX ""
+        CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    target_compile_definitions(${target} PRIVATE LUX_FORGE_BUILD)
+    target_link_libraries(${target} PRIVATE TheForge)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W3 /utf-8)
+    elseif(APPLE)
+        target_compile_options(${target} PRIVATE -fobjc-arc)
+    elseif(UNIX)
+        target_link_options(${target} PRIVATE -Wl,--no-undefined)
+    endif()
+    if(TARGET LuxForgeDLSS)
+        target_link_libraries(${target} PRIVATE LuxForgeDLSS)
+    endif()
+endfunction()
 # D3D12 vendor and compiler runtime DLLs travel with the renderer.
 if(WIN32)
     set(LUX_FORGE_RUNTIME_DLLS
@@ -284,9 +289,10 @@ if(WIN32)
        AND EXISTS "${LUX_DLSS_ROOT}/include/nvsdk_ngx_helpers.h"
        AND EXISTS "${_lux_ngx_lib}/nvsdk_ngx_d.lib"
        AND EXISTS "${_lux_ngx_lib}/nvsdk_ngx_d_dbg.lib" AND EXISTS "${_lux_dlss_dll}")
-        target_compile_definitions(LuxForge PRIVATE LUX_FORGE_NVIDIA_DLSS)
-        target_include_directories(LuxForge SYSTEM PRIVATE "${LUX_DLSS_ROOT}/include")
-        target_link_libraries(LuxForge PRIVATE debug "${_lux_ngx_lib}/nvsdk_ngx_d_dbg.lib"
+        add_library(LuxForgeDLSS INTERFACE)
+        target_compile_definitions(LuxForgeDLSS INTERFACE LUX_FORGE_NVIDIA_DLSS)
+        target_include_directories(LuxForgeDLSS SYSTEM INTERFACE "${LUX_DLSS_ROOT}/include")
+        target_link_libraries(LuxForgeDLSS INTERFACE debug "${_lux_ngx_lib}/nvsdk_ngx_d_dbg.lib"
             optimized "${_lux_ngx_lib}/nvsdk_ngx_d.lib")
         list(APPEND LUX_FORGE_RUNTIME_DLLS "${_lux_dlss_dll}")
         if(EXISTS "${LUX_DLSS_ROOT}/LICENSE.txt")
@@ -299,10 +305,14 @@ if(WIN32)
     foreach(dll IN LISTS LUX_FORGE_RUNTIME_DLLS)
         get_filename_component(_lux_dll_name "${dll}" NAME)
         list(APPEND LUX_FORGE_RUNTIME_DLL_NAMES "${_lux_dll_name}")
-        add_custom_command(TARGET LuxForge POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}" "$<TARGET_FILE_DIR:LuxForge>")
     endforeach()
     install(FILES ${LUX_FORGE_RUNTIME_DLLS} DESTINATION bin)
+endif()
+lux_add_forge_renderer(LuxForge)
+if(WIN32)
+    add_custom_command(TARGET LuxForge POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${LUX_FORGE_RUNTIME_DLLS} "$<TARGET_FILE_DIR:LuxForge>"
+        VERBATIM)
 endif()
 # FSL compiles to the native shader language for the selected OS.
 set(LUX_FORGE_SHADER_DIR "${CMAKE_SOURCE_DIR}/Engine/Renderer/Private/Forge/Shaders")
@@ -359,8 +369,48 @@ add_dependencies(LuxForge LuxForgeShaders LuxForgeGpuData)
 install(TARGETS LuxForge RUNTIME DESTINATION bin LIBRARY DESTINATION bin)
 install(DIRECTORY "${CMAKE_BINARY_DIR}/forge/shaders/bin/${LUX_FORGE_SHADER_TARGET}" DESTINATION bin)
 install(FILES "${LUX_FORGE_GPU_DATA}" DESTINATION bin RENAME gpu.data)
-# All executables share bin, so one dependency stages the renderer for them.
 add_dependencies(LuxRuntimeFiles LuxForge)
+
+if(LUX_BUILD_TESTS)
+    lux_add_forge_renderer(LuxForgeTesting)
+    target_compile_definitions(LuxForgeTesting PRIVATE LUX_FORGE_TESTING)
+    set(_forge_test_dir "${CMAKE_BINARY_DIR}/forge-tests")
+    foreach(target IN ITEMS LuxForgeTesting LuxForgeBackendTests LuxForgeInitializationTests)
+        if(NOT TARGET ${target})
+            continue()
+        endif()
+        foreach(kind IN ITEMS RUNTIME LIBRARY ARCHIVE)
+            set_target_properties(${target} PROPERTIES ${kind}_OUTPUT_DIRECTORY "${_forge_test_dir}/bin")
+            foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES)
+                string(TOUPPER "${config}" upper)
+                set_target_properties(${target} PROPERTIES
+                    ${kind}_OUTPUT_DIRECTORY_${upper} "${_forge_test_dir}/bin/${config}")
+            endforeach()
+        endforeach()
+    endforeach()
+
+    set(_forge_test_files "$<TARGET_FILE_DIR:LuxForge>/gpu.data" "$<TARGET_FILE_DIR:LuxForge>/gpu.cfg"
+        ${LUX_FORGE_RUNTIME_DLLS})
+    foreach(dependency IN ITEMS LuxEngine SDL3::SDL3 Jolt::Jolt)
+        get_target_property(kind ${dependency} TYPE)
+        if(kind STREQUAL "SHARED_LIBRARY")
+            list(APPEND _forge_test_files "$<TARGET_FILE:${dependency}>")
+        endif()
+    endforeach()
+    add_custom_target(LuxForgeTestFiles
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:LuxForgeTesting>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_forge_test_files} "$<TARGET_FILE_DIR:LuxForgeTesting>"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "$<TARGET_FILE_DIR:LuxForge>/${LUX_FORGE_SHADER_TARGET}"
+            "$<TARGET_FILE_DIR:LuxForgeTesting>/${LUX_FORGE_SHADER_TARGET}"
+        VERBATIM)
+    add_dependencies(LuxForgeTestFiles LuxForgeShaders LuxForgeGpuData)
+    add_dependencies(LuxForgeTesting LuxForgeTestFiles)
+    add_dependencies(LuxForgeBackendTests LuxForgeTesting)
+    if(WIN32)
+        add_dependencies(LuxForgeInitializationTests LuxForgeTesting)
+    endif()
+endif()
 
 install(FILES "${CMAKE_SOURCE_DIR}/Engine/Renderer/Private/Forge/gpu.cfg" DESTINATION bin)
 
