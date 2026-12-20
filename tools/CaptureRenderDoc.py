@@ -56,7 +56,7 @@ def main():
     options = parser.parse_args()
     if options.timeout <= 0:
         parser.error("--timeout must be positive")
-    executable = (options.exe or options.build_dir / "bin/LuxForgeBackendTests").resolve()
+    executable = (options.exe or options.build_dir / "forge-tests/bin/LuxForgeBackendTests").resolve()
     args = options.args
     if args[:1] == ["--"]:
         args = args[1:]
