@@ -124,7 +124,10 @@ EditorWindow::EditorWindow(LuxUI::Widget* parent)
         for (const auto& recovery : recoveries) {
             const auto id = recovery.tab ? recovery.tab : document_.NewTab();
             document_.ActivateTab(id);
-            if (document_.Recover(recovery.path, PathUtf8(recovery.autosave))) {
+            if (recovery.context.RecoverAutosave(
+                    PathFromUtf8(recovery.path), recovery.autosave, [&] {
+                        return document_.Recover(recovery.path, PathUtf8(recovery.autosave));
+                    })) {
                 tabSessions_[id].project = recovery.context;
                 RememberSceneBaseline(false);
                 undo_->resetClean();

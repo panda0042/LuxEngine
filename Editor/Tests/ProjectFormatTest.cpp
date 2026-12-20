@@ -2,6 +2,7 @@
 #include <LuxEditor/Project/PathEncoding.hpp>
 #include <LuxEditor/Project/ProjectArchive.hpp>
 #include <LuxEngine/Runtime/ProjectManifest.hpp>
+#include <LuxUI/Widgets.hpp>
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -40,6 +41,118 @@ std::string Read(const std::filesystem::path& path) {
 
 void Write(const std::filesystem::path& path, const std::string& data) {
     std::ofstream(path, std::ios::binary | std::ios::trunc) << data;
+}
+
+void TestConcurrentProjectEdits() {
+    Files files;
+    std::string error;
+    auto writer = EditorProject::Create(files.root / PathFromUtf8("동시 작업"), "Original",
+                                        ProjectTemplate::Empty, error);
+    Check(writer.has_value(), "project creates for concurrent edits");
+    const auto path = writer->GetFile();
+    const auto dependencies = path.parent_path() / "Dependencies.cmake";
+    const auto originalScene = writer->GetSceneFile();
+    const auto alternate = originalScene.parent_path() / "Alternate.lux";
+    std::filesystem::copy_file(originalScene, alternate);
+    auto stale = EditorProject::Open(path, error);
+    Check(stale.has_value(), "second project session opens");
+    auto settings = writer->GetSettings();
+    settings.version = "1.2.3";
+    settings.dependencies = {{"ExamplePackage", "1.2"}};
+    Check(writer->UpdateSettings(settings, error), "first session saves dependencies");
+    const auto manifest = Read(path);
+    const auto generated = Read(dependencies);
+    auto local = stale->GetSettings();
+    local.autosaveSeconds = 30;
+    Check(!stale->UpdateSettings(local, error) && !error.empty(),
+          "stale settings must not overwrite the first session");
+    Check(!stale->SetStartScene(alternate, error) && !error.empty() &&
+              !stale->Rename("Stale", error) && !error.empty() &&
+              stale->GetSceneFile() == originalScene && stale->GetName() == "Original" &&
+              stale->GetSettings().autosaveSeconds == 120 && local.autosaveSeconds == 30 &&
+              Read(path) == manifest && Read(dependencies) == generated,
+          "conflicts preserve both files, the stale snapshot and pending edits");
+
+    auto current = EditorProject::Open(path, error);
+    Check(current.has_value(), "reopen the current revision");
+    auto merged = current->GetSettings();
+    merged.autosaveSeconds = local.autosaveSeconds;
+    Check(current->UpdateSettings(merged, error) && current->SetStartScene(alternate, error) &&
+              current->BumpVersion(2, error) && current->GetSettings().version == "1.2.4" &&
+              current->GetSettings().dependencies == settings.dependencies &&
+              Read(dependencies) == generated,
+          "reapplied edits keep the first session's dependencies and advance the revision");
+    const auto latest = Read(path);
+    Check(!stale->SetStartScene(originalScene, error) && !error.empty() && Read(path) == latest,
+          "an unchanged local start scene must not hide a conflicting disk change");
+    const auto custom = generated + "include(LocalOverrides.cmake)\n";
+    Write(dependencies, custom);
+    merged = current->GetSettings();
+    merged.dependencies.push_back({"AnotherPackage", "2"});
+    Check(!current->UpdateSettings(merged, error) && !error.empty() && Read(path) == latest &&
+              Read(dependencies) == custom &&
+              current->GetSettings().dependencies == settings.dependencies,
+          "external dependency edits survive an attempted replacement");
+    Write(dependencies, generated);
+    {
+        LuxUI::LockFile lock(LuxUI::String::fromStdU16String(path.u16string()) +
+                             LUX_UI_TEXT(".lux-save-lock"));
+        Check(lock.tryLock() && !current->UpdateSettings(merged, error) && !error.empty() &&
+                  Read(path) == latest && Read(dependencies) == generated,
+              "a competing writer blocks the complete settings transaction");
+    }
+    Check(current->UpdateSettings(merged, error) && error.empty(),
+          "retry after releasing the lock");
+    auto reopened = EditorProject::Open(path, error);
+    Check(reopened && reopened->GetSettings().dependencies == merged.dependencies &&
+              reopened->GetSettings().autosaveSeconds == 30 &&
+              reopened->GetSceneFile() == alternate &&
+              Read(dependencies).find("AnotherPackage") != std::string::npos,
+          "retry persists all settings and the start scene");
+}
+
+void TestOccupiedTemporaryFiles() {
+    Files files;
+    std::string error;
+    const auto root = files.root / "project";
+    auto project = EditorProject::Create(root, "Original", ProjectTemplate::Empty, error);
+    Check(project.has_value(), "temporary file fixture");
+    const auto depTemp = root / "Dependencies.cmake.tmp";
+    const auto recentTemp = files.root / "recent.txt.tmp";
+    const auto indexTemp = root / ".lux/assets.index.tmp";
+    std::filesystem::create_directories(indexTemp.parent_path());
+    Write(depTemp, "unfinished dependencies");
+    Write(recentTemp, "unfinished recent list");
+    Write(indexTemp, "unfinished index");
+    auto settings = project->GetSettings();
+    settings.dependencies = {{"First", "1.0"}};
+    Check(project->UpdateSettings(settings, error) &&
+              Read(root / "Dependencies.cmake").find("First") != std::string::npos,
+          "save dependencies with occupied temporary path");
+    const auto storage = files.root / "recent.txt";
+    RecentProjects recent(storage);
+    Check(recent.Add(project->GetFile()) && Read(storage).find("LUXRECENT1") != std::string::npos,
+          "save recent projects with occupied temporary path");
+    Write(root / "Assets/marker.txt", "item");
+    project->RescanResources(error);
+    Check(error.empty() && Read(root / ".lux/assets.index").find("marker.txt") != std::string::npos,
+          "write resource index with occupied temporary path");
+    Check(Read(depTemp) == "unfinished dependencies" &&
+              Read(recentTemp) == "unfinished recent list" && Read(indexTemp) == "unfinished index",
+          "saving must preserve all pre-existing temporary files");
+
+    const auto blocked = files.root / "blocked.txt";
+    std::filesystem::create_directory(blocked);
+    RecentProjects retry(blocked);
+    Check(!retry.Add(project->GetFile()) && retry.Get().empty() &&
+              std::filesystem::is_directory(blocked),
+          "failed recent save leaves storage and memory untouched");
+    std::filesystem::remove(blocked);
+    Check(retry.Add(project->GetFile()) && retry.Get().size() == 1,
+          "recent save retries without duplication");
+    retry.Load();
+    Check(retry.Get().size() == 1 && retry.Get().front() == project->GetFile(),
+          "retry persists exactly one entry");
 }
 
 void Test() {
@@ -173,6 +286,8 @@ void Test() {
 int main() {
     try {
         Test();
+        TestConcurrentProjectEdits();
+        TestOccupiedTemporaryFiles();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

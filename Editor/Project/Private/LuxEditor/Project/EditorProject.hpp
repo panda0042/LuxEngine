@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -34,6 +36,7 @@ const char* ProjectTemplateName(ProjectTemplate value);
 
 class EditorProject final {
 public:
+    EditorProject();
     static constexpr const char* FileName = "project.luxproject";
     static std::optional<EditorProject> Create(const std::filesystem::path& directory,
                                                const std::string& name,
@@ -55,6 +58,9 @@ public:
                       std::string& error) const;
     bool ContainsScene(const std::filesystem::path& sceneFile) const;
     bool HasNewerAutosave(const std::filesystem::path& sceneFile) const;
+    bool RecoverAutosave(const std::filesystem::path& sceneFile,
+                         const std::filesystem::path& recovery,
+                         const std::function<bool()>& load) const;
     bool ClearAutosave(const std::filesystem::path& sceneFile) const;
     size_t RescanResources(std::string& error) const;
 
@@ -77,6 +83,12 @@ public:
 private:
     static std::optional<EditorProject> Read(const std::filesystem::path& file, std::string& error,
                                              bool allowRecovery);
+    bool CommitChanges(EditorProject next, std::string& error);
+    std::filesystem::path AutosaveBase(const std::filesystem::path& sceneFile) const;
+    struct AutosaveSession;
+    std::shared_ptr<AutosaveSession> autosaves_;
+    std::string manifestData_;
+    std::optional<std::string> dependencyData_;
     std::filesystem::path file_;
     std::filesystem::path scene_ = "Scenes/Main.lux";
     std::string engineVersion_ = "0.1.0";

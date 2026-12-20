@@ -538,6 +538,97 @@ void TestStartScene() {
           "failed project save preserves the selected start scene");
 }
 
+void TestIndependentAutosaves() {
+    Files files;
+    std::string error;
+    auto first =
+        EditorProject::Create(files.root / "autosaves", "Sessions", ProjectTemplate::Empty, error);
+    Check(bool(first), "first autosave session opens");
+    auto second = EditorProject::Open(first->GetFile(), error);
+    Check(bool(second), "second autosave session opens");
+    const auto source = first->GetSceneFile();
+    const auto original = Bytes(source);
+    Scene a, b;
+    a.CreateEntity("Only A");
+    b.CreateEntity("Only B");
+    const auto beforeA = Snapshot(&a);
+    const auto beforeB = Snapshot(&b);
+    Check(first->SaveAutosave(source, a, error), "first session autosaves");
+    const auto fileA = first->GetAutosaveFile(source);
+    const auto bytesA = Bytes(fileA);
+    Check(second->SaveAutosave(source, b, error), "second session autosaves");
+    const auto fileB = second->GetAutosaveFile(source);
+    const auto bytesB = Bytes(fileB);
+    Check(fileA != fileB && bytesA != bytesB && Bytes(fileA) == bytesA,
+          "independent sessions must keep both recovery copies");
+    fs::last_write_time(fileB, fs::last_write_time(fileA) + std::chrono::seconds(2));
+    auto observer = EditorProject::OpenForRecovery(first->GetFile(), error);
+    Check(observer && observer->HasNewerAutosave(source) &&
+              observer->GetAutosaveFile(source) == fileB && !observer->ClearAutosave(source) &&
+              Bytes(fileB) == bytesB,
+          "finding a recovery does not grant deletion rights");
+    auto tab = *first;
+    Check(tab.ClearAutosave(source) && !fs::exists(fileA) && Bytes(fileB) == bytesB &&
+              !first->ClearAutosave(source) && Bytes(fileB) == bytesB,
+          "a copied tab clears only its own recovery, even on repeat");
+    Check(observer->GetAutosaveFile(source) == fileB,
+          "recovery survives removal of the first slot");
+    {
+        LuxUI::LockFile lock(LuxUI::String::fromStdU16String(fileB.u16string()) +
+                             LUX_UI_TEXT(".lux-save-lock"));
+        Check(lock.tryLock() && !second->ClearAutosave(source) && Bytes(fileB) == bytesB,
+              "cleanup respects a concurrent writer");
+    }
+    std::ofstream(fileB, std::ios::binary | std::ios::trunc) << bytesA;
+    Check(!second->ClearAutosave(source) && Bytes(fileB) == bytesA &&
+              !second->SaveAutosave(source, b, error) && !error.empty() && Bytes(fileB) == bytesA,
+          "changed recovery cannot be removed or overwritten");
+    std::ofstream(fileB, std::ios::binary | std::ios::trunc) << bytesB;
+    Check(second->SaveAutosave(source, b, error) && second->GetAutosaveFile(source) == fileB &&
+              second->ClearAutosave(source) && !fs::exists(fileB) &&
+              !observer->HasNewerAutosave(source) && Bytes(source) == original &&
+              Snapshot(&a) == beforeA && Snapshot(&b) == beforeB,
+          "retry preserves both live scenes and the original file without duplicate autosaves");
+    LuxUI::LockFile writer(LuxUI::String::fromStdU16String(fileA.u16string()) +
+                           LUX_UI_TEXT(".lux-save-lock"));
+    Check(writer.tryLock() && observer->SaveAutosave(source, b, error) && error.empty() &&
+              observer->GetAutosaveFile(source) != fileA && !fs::exists(fileA) &&
+              observer->ClearAutosave(source),
+          "a second initial autosave can complete while the first writer still holds its lock");
+}
+
+void TestRecoveredAutosaveChanges() {
+    Files files;
+    std::string error;
+    auto writer =
+        EditorProject::Create(files.root / "recovery", "Recovery", ProjectTemplate::Empty, error);
+    Check(bool(writer), "create a project for concurrent recovery");
+    const auto source = writer->GetSceneFile();
+    Scene live;
+    live.CreateEntity("First version");
+    Check(writer->SaveAutosave(source, live, error), "write initial recovery");
+    const auto file = writer->GetAutosaveFile(source);
+    auto reader = EditorProject::OpenForRecovery(writer->GetFile(), error);
+    Check(reader && !reader->RecoverAutosave(source, file, [] { return false; }) &&
+              !reader->ClearAutosave(source) && fs::exists(file),
+          "failed recovery cannot authorize cleanup");
+    Scene restored;
+    const auto recover = [&] { return restored.Deserialize(PathUtf8(file)); };
+    Check(reader->RecoverAutosave(source, file, recover) && restored.GetEntityCount() == 1,
+          "read the first version");
+    live.CreateEntity("Second version");
+    Check(writer->SaveAutosave(source, live, error),
+          "replace recovery after another session read it");
+    const auto latest = Bytes(file);
+    Check(!reader->ClearAutosave(source) && Bytes(file) == latest && restored.GetEntityCount() == 1,
+          "a later recovery version survives stale cleanup");
+    Check(reader->RecoverAutosave(source, file, recover) && restored.GetEntityCount() == 2 &&
+              reader->ClearAutosave(source) && !fs::exists(file),
+          "only a successfully recovered matching version can be cleared");
+    Check(writer->SaveAutosave(source, live, error) && Bytes(file) == latest,
+          "the original session can autosave again after a recovery was cleared");
+}
+
 void TestAutosavePreservation() {
     Files files;
     std::string error;
@@ -717,6 +808,8 @@ int RunDocumentChecks(int, char**) {
         TestExternalAliasesAndNativePaths();
         TestExternalSceneChanges();
         TestStartScene();
+        TestIndependentAutosaves();
+        TestRecoveredAutosaveChanges();
         TestAutosavePreservation();
         TestBrokenReferenceRepair();
         std::cout << "씬 탭·저장·복제·시작 씬·자동 저장 검증을 통과했습니다.\n";
