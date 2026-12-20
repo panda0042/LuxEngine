@@ -211,7 +211,7 @@ bool PrepareDlssTargets(LuxForgeDevice* device) {
         addResource(&constants, nullptr);
         waitForAllResourceLoads();
     }
-    if (!dlss.set || !dlss.constants)
+    if (!dlss.set || !dlss.constants || !dlss.constants->pCpuMappedAddress)
         return false;
     if (!dlss.velocity.target &&
         !AddSceneTarget(device, dlss.velocity, dlss.renderWidth, dlss.renderHeight,
@@ -300,7 +300,7 @@ Texture* ResolveDlss(LuxForgeDevice* device, Cmd* cmd, const LuxForgeScene& scen
     cmdSetViewport(cmd, 0, 0, float(device->width), float(device->height), 0, 1);
     cmdSetScissor(cmd, 0, 0, device->width, device->height);
     BindPipeline(device, cmd, dlss.motionPipelines[useBias]);
-    BindDescriptors(device, cmd, device->frameSlot, temporal.set);
+    BindDescriptors(device, cmd, device->frameSlot, dlss.set);
     cmdDraw(cmd, 3, 0);
     cmdBindRenderTargets(cmd, nullptr);
     ++device->frameStats.drawCalls;

@@ -155,6 +155,40 @@ lux_patch_d3d12([[        swprintf(pipelineName, MAX_DEBUG_NAME_LENGTH + 32, L"%
             psoRenderHash = 0;
         swprintf(pipelineName, MAX_DEBUG_NAME_LENGTH + 32, L"%S_S%zuR%zu", (pMainDesc->pName ? pMainDesc->pName : "GRAPHICSPSO"),]])
 
+lux_patch_d3d12([[static DxDescriptorID consume_descriptor_handles(DescriptorHeap* pHeap, uint32_t descriptorCount)]]
+                [[static DxDescriptorID try_consume_descriptor_handles(DescriptorHeap* pHeap, uint32_t descriptorCount)]])
+lux_patch_d3d12([[    releaseMutex(&pHeap->mMutex);
+
+    ASSERT(result != D3D12_DESCRIPTOR_ID_NONE && "Out of descriptors");
+    return firstResult;]]
+                [[    return_descriptor_handles_unlocked(pHeap, firstResult, foundCount);
+    releaseMutex(&pHeap->mMutex);
+    return D3D12_DESCRIPTOR_ID_NONE;
+}
+
+static DxDescriptorID consume_descriptor_handles(DescriptorHeap* pHeap, uint32_t descriptorCount)
+{
+    DxDescriptorID result = try_consume_descriptor_handles(pHeap, descriptorCount);
+    ASSERT((!descriptorCount || result != D3D12_DESCRIPTOR_ID_NONE) && "Out of descriptors");
+    return result;]])
+
+foreach(kind CbvSrvUav Sampler)
+    if(kind STREQUAL "Sampler")
+        set(count samplerDescCount)
+    else()
+        set(count viewDescCount)
+    endif()
+    set(handle "pDescriptorSet->mDx.m${kind}Handle")
+    lux_patch_d3d12("${handle} = consume_descriptor_handles(pHeap, ${count} * pDesc->mMaxSets);"
+                    "${handle} = try_consume_descriptor_handles(pHeap, ${count} * pDesc->mMaxSets);
+            if (${handle} == D3D12_DESCRIPTOR_ID_NONE)
+            {
+                removeDescriptorSet(pRenderer, pDescriptorSet);
+                *ppDescriptorSet = NULL;
+                return;
+            }")
+endforeach()
+
 string(APPEND _forge_d3d12 [[
 
 void luxForgeRestoreD3D12Bindings(Cmd* pCmd)

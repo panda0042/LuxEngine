@@ -80,6 +80,27 @@ void RayTracedLighting() {
     Check(rayStats.rayTracedPasses > 0 && rayStats.accelerationStructureBuilds >= 2,
           "builds a BLAS and TLAS and submits the ray-traced scene pass");
     Check(light[0] > shade[0] + 25, "an off-screen caster blocks sunlight through the TLAS");
+    settings.shadowLightAngularRadius = .035f;
+    GpuFrameCapture soft;
+    if (!capture(soft, shadowScene))
+        return Check(false, "finite sun ray shadow renders without a raster map");
+    const auto penumbra = [&](const GpuFrameCapture& image) {
+        unsigned partial = 0;
+        for (uint32 x = 0; x < image.width; ++x) {
+            const auto p = (size_t(image.height / 2) * image.width + x) * 4;
+            const int value = image.rgba[p];
+            partial += value > shade[0] + 8 && value + 8 < unshadowed.rgba[p];
+        }
+        return partial;
+    };
+    std::printf("  finite sun penumbra pixels %u -> %u\n", penumbra(shadowed), penumbra(soft));
+    Check(penumbra(soft) >= penumbra(shadowed) + 4 &&
+              std::abs(At(soft, .5f, .5f)[0] - shade[0]) <= 3,
+          "finite angular radius softens ray shadow edges and preserves the umbra");
+    settings.shadowLightAngularRadius = 0;
+    GpuFrameCapture hard;
+    Check(capture(hard, shadowScene) && hard.rgba == shadowed.rgba,
+          "zero angular radius restores the single-ray shadow");
     {
         Mesh3D caster;
         std::array<Vertex3D, 81> vertices;
@@ -298,6 +319,35 @@ void RayTracedLighting() {
                 rasterColor[2], tracedColor[0], tracedColor[1], tracedColor[2]);
     Check(std::abs(rasterColor[0] - rasterColor[1]) < 10 && tracedColor[0] > tracedColor[1] + 25,
           "ray-traced water refraction sees geometry absent from opaque scene color");
+    settings.rayTracing = {};
+    settings.imageBasedLighting = true;
+    settings.environmentIntensity = .6f;
+    Material3D ceramic;
+    ceramic.alphaMode = MaterialAlphaMode::Opaque;
+    ceramic.albedoColor = {0, 0, 0, 1};
+    ceramic.roughness = 1;
+    ceramic.surface.emplace();
+    ceramic.surface->indexOfRefraction = 2.25f;
+    ceramic.surface->specularTint = {1, .1, .1};
+    const auto chart = [&] { context.DrawMesh(screenPlane, Mat4::Scale({3, 3, 1}), ceramic); };
+    GpuFrameCapture rasterIbl, tracedIbl;
+    const auto start = SDL_GetTicks();
+    do {
+        if (!capture(rasterIbl, chart))
+            return Check(false, "rough specular IBL fixture captures");
+    } while (!context.IsEnvironmentReady() && SDL_GetTicks() - start < 20000);
+    if (!context.IsEnvironmentReady() || !capture(rasterIbl, chart))
+        return Check(false, "rough specular environment ready");
+    settings.rayTracing.reflections = true;
+    if (!capture(tracedIbl, chart))
+        return Check(false, "rough specular ray fixture captures");
+    const auto before = At(rasterIbl, .5f, .5f);
+    const auto after = At(tracedIbl, .5f, .5f);
+    std::printf("  rough IBL RGB %d,%d,%d -> %d,%d,%d\n", before[0], before[1], before[2], after[0],
+                after[1], after[2]);
+    Check(session.gpu.GetFrameStats().rayTracedPasses == 1 && before[0] > before[1] + 5 &&
+              Near(before[0], after[0]) && Near(before[1], after[1]) && Near(before[2], after[2]),
+          "enabling ray reflections preserves IOR, tint and multiple scattering at full roughness");
     Check(session.gpu.GetCounters().validationErrors == 0,
           "ray queries and acceleration structure barriers validate");
 }

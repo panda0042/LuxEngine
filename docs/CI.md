@@ -62,4 +62,4 @@ PowerShell 배포 회귀는 `tools/Tests/TestPackagingIntegrity.ps1`, `TestSdkRe
 
 `.github/workflows/gpu.yml`은 기본 브랜치의 수동 실행과 매주 월요일 03시 17분 한국 시간에 실행하도록 정의했다. 저장소 변수 `LUX_GPU_CI=enabled`와 `lux-gpu` 라벨의 Windows x64 자체 호스팅 러너가 있어야 한다. 대화형 데스크톱, D3D12 드라이버, Visual Studio, CMake, Python, .NET, Qt 및 엔진 의존성이 준비된 전용 머신을 사용한다. PR에서 이 러너를 실행하지 않는다. 필수 테스트가 누락되거나 생략되면 실패하며 결과 XML과 어댑터 정보를 보관한다.
 
-`python tools/ci/CheckDelivery.py --gpu-regex`로 같은 테스트 목록을 확인한다. 필수 검사에는 GPU 시야 선별, 광선 추적 속성 압축 진단, 물체 움직임 벡터, 에디터에서 저장한 씬의 플레이어 실행이 포함된다. `ctest --output-junit gpu.xml`로 만든 결과는 `python tools/ci/CheckDelivery.py --gpu-report gpu.xml`로 검증한다.
+`python tools/ci/CheckDelivery.py --gpu-regex`로 같은 테스트 목록을 확인한다. 전용 GPU 검사에는 `Forge_scene_descriptors`, `Forge_taa_quality`, `Forge_postfx`, `Forge_nvidia_dlss`, `Forge_ray_traced_lighting`, `Forge_virtual_shadow_map`도 포함한다. 하드웨어 지원 여부는 각 실행의 장치 정보와 분기 결과로 확인한다. 필수 검사에는 GPU 시야 선별, 광선 추적 속성 압축 진단, 물체 움직임 벡터, 에디터에서 저장한 씬의 플레이어 실행이 포함된다. `ctest --output-junit gpu.xml`로 만든 결과는 `python tools/ci/CheckDelivery.py --gpu-report gpu.xml`로 검증한다.

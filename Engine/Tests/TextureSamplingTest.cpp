@@ -158,6 +158,41 @@ void AlphaMaskCoverage() {
     }
 }
 
+void MipPrecision() {
+    std::vector<TextureMipLevel> levels;
+    std::vector<uint8> pixels(256 * 4);
+    pixels[0] = 255;
+    pixels[3] = 1;
+    pixels[255 * 4 + 1] = 255;
+    pixels[255 * 4 + 3] = 255;
+    Check(BuildTextureMipChain(256, 1, pixels, TextureColorSpace::Srgb, false, levels),
+          "sparse alpha chain");
+    const auto& color = levels.back().pixels;
+    Check(color[0] == 13 && color[1] == 255 && color[3] == 1,
+          "small alpha cannot accumulate rounding bias across successive mip levels");
+
+    const std::array<uint8, 16> normals{255, 128, 128, 255, 0,   127, 127, 255,
+                                        128, 255, 128, 255, 128, 255, 128, 255};
+    Check(BuildTextureMipChain(4, 1, normals, TextureColorSpace::Linear, true, levels) &&
+              levels.back().pixels[1] == 255 && levels.back().pixels[2] <= 129,
+          "cancelled normals must not reintroduce the fallback axis into later mips");
+
+    for (auto width : {1u, 7u, 32u, 257u}) {
+        const uint32 height = 39;
+        pixels.resize(width * height * 4);
+        uint32 total = 0;
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+            pixels[i] = static_cast<uint8>((i * 13 + i / 3) % 251);
+            total += pixels[i];
+        }
+        const auto mean = static_cast<uint8>(std::lround(double(total) / (width * height)));
+        Check(
+            BuildTextureMipChain(width, height, pixels, TextureColorSpace::Linear, false, levels) &&
+                levels.back().pixels[0] == mean,
+            "odd and narrow mip chains preserve mean energy");
+    }
+}
+
 void AtomicFailure() {
     std::vector<TextureMipLevel> levels{{1, 1, {1, 2, 3, 4}}};
     const std::array<uint8, 4> pixel{};
@@ -181,6 +216,7 @@ int main() {
         Normals();
         NormalMean();
         AlphaMaskCoverage();
+        MipPrecision();
         AtomicFailure();
         std::cout << "Texture mip dimensions, colour space, normals and failure contracts passed\n";
         return 0;

@@ -211,6 +211,10 @@ foreach(suite environment_quality diagnostics basics misuse ownership resize lif
 endforeach()
 
 if(WIN32)
+    add_test(NAME Forge_scene_descriptors COMMAND LuxForgeBackendTests scene_descriptors)
+    set_tests_properties(Forge_scene_descriptors PROPERTIES LABELS "gpu;forge" TIMEOUT 180
+        SKIP_RETURN_CODE 77 WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxForgeBackendTests>"
+        ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
     add_test(NAME Forge_temporal_pipelines COMMAND LuxForgeBackendTests temporal_pipelines)
     set_tests_properties(Forge_temporal_pipelines PROPERTIES LABELS "gpu;forge" TIMEOUT 180
         SKIP_REGULAR_EXPRESSION "SKIP: temporal pipelines require DXR"

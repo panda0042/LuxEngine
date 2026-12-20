@@ -95,15 +95,7 @@ float4 PS_MAIN(FullscreenOutput In)
         const float3 s = EdgeTap(pixel + int2(0,1), upper, color);
         const float3 w = EdgeTap(pixel - int2(1,0), upper, color);
         const float3 e = EdgeTap(pixel + int2(1,0), upper, color);
-        const float l = PostLuma(color);
-        const float h = max(abs(PostLuma(w)-l), abs(PostLuma(e)-l));
-        const float v = max(abs(PostLuma(n)-l), abs(PostLuma(s)-l));
-        const float vertical = smoothstep(.35f, .65f, v / max(1e-5f, h + v));
-        const float3 pair = .5f * lerp(e + w, n + s, vertical);
-        const float neighbor = PostLuma(pair);
-        const float contrast = abs(neighbor - l) / max(.05f, max(l, neighbor));
-        const float hdrLimit = (1.0f + l) / (1.0f + max(l, neighbor));
-        color = lerp(color, pair, .45f * smoothstep(.1f, .65f, contrast) * hdrLimit);
+        color = ResolveSpatialEdge(color, n, s, w, e);
     }
     if (gPost.lens.x > 0.0f) {
         const float2 uv = sourceUv;

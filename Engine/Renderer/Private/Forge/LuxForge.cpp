@@ -353,10 +353,24 @@ struct LuxForgeDevice {
     Shader* shaderSky = nullptr;
     Shader* shaderTone = nullptr;
     Shader* shaderOpaqueCopy = nullptr;
-    DescriptorSet* materialSets[8][4] = {};
+#if defined(DIRECT3D12)
+    static constexpr uint32_t kMaterialBankSize = 256;
+
+    struct ScenePage {
+        DescriptorSet* set = nullptr;
+        uint32_t entries = 0;
+        uint64_t lastUse = 0;
+    };
+
+    ScenePage scenePages[8][kMaxScenePasses]{};
+    uint64_t materialLastUse[8][kMaxDraws / kMaterialBankSize]{};
+#else
+    static constexpr uint32_t kMaterialBankSize = 4096;
+#endif
+    static constexpr uint32_t kMaterialBanks = kMaxDraws / kMaterialBankSize;
+    DescriptorSet* materialSets[8][kMaterialBanks] = {};
     Sampler* materialSamplers[4] = {};
     float materialAnisotropy = 1;
-    static constexpr uint32_t kMaterialBankSize = 4096;
     Pipeline* materialPipelines[8] = {};
     Pipeline* screenDepthPipelines[8] = {};
     Pipeline* rayMaterialPipelines[8] = {};
@@ -905,6 +919,8 @@ constexpr char kAfterDepthTarget[] = "after depth target";
 std::atomic<bool> g_FailDeviceCheckAfterDepthTarget = false;
 std::atomic<uint32_t> g_SingleTargetPipelines = 0;
 std::atomic<uint32_t> g_RayPipelineJobs = 0;
+std::atomic<uint32_t> g_DlssMotionBindings = 0;
+std::atomic<bool> g_ExhaustSceneSamplers = false;
 std::atomic<bool> g_FailWaterHistory = false;
 #endif
 
@@ -2100,6 +2116,10 @@ void WriteDrawConstants(float* out, const float* viewProjection, const float* mo
 void BindDescriptors(LuxForgeDevice* device, Cmd* command, uint32_t index, DescriptorSet* set) {
     cmdBindDescriptorSet(command, index, set);
     ++device->frameStats.descriptorBinds;
+#if defined(LUX_FORGE_TESTING) && defined(LUX_FORGE_NVIDIA_DLSS)
+    if (set && set == device->dlss.set && index == device->frameSlot)
+        ++g_DlssMotionBindings;
+#endif
     if (set == device->lightSet || set == device->sceneSet || set == device->raySceneSet ||
         set == device->frames[device->frameSlot].drawSet)
         ++device->frameStats.uniformBinds;
@@ -2939,6 +2959,22 @@ void CollectSceneGarbage(LuxForgeDevice* device, bool everything) {
 void BeginSceneFrame(LuxForgeDevice* device) {
     device->scenePasses = 0;
     const uint64_t last = device->frameNumber; // last submitted frame
+#if defined(DIRECT3D12)
+    const auto slot = device->frameSlot;
+    device->sceneSet = device->raySceneSet = nullptr;
+    for (auto& page : device->scenePages[slot])
+        if (page.set && last >= page.lastUse + LuxForgeDevice::kSceneIdleFrames) {
+            removeDescriptorSet(device->renderer, page.set);
+            page = {};
+        }
+    for (uint32_t i = 0; i < LuxForgeDevice::kMaterialBanks; ++i) {
+        auto& bank = device->materialSets[slot][i];
+        if (bank && last >= device->materialLastUse[slot][i] + LuxForgeDevice::kSceneIdleFrames) {
+            removeDescriptorSet(device->renderer, bank);
+            bank = nullptr;
+        }
+    }
+#endif
     if (device->post.frame && last - device->post.frame >= LuxForgeDevice::kSceneIdleFrames)
         RetirePostTargets(device);
     if (device->screen.color.target &&
@@ -3182,16 +3218,14 @@ bool InitScene(LuxForgeDevice* device) {
         !device->shaderOpaqueCopy)
         return failed("LuxForge HDR scene shader files are missing next to the renderer library");
 
+#if !defined(DIRECT3D12)
     const uint32_t entries = device->framesInFlight * LuxForgeDevice::kMaxScenePasses *
                              LuxForgeDevice::kSceneDescriptors;
-    DescriptorSetDesc setDesc = SRT_SET_DESC(LuxSceneSrt, Persistent, entries, 0);
-#if defined(DIRECT3D12)
-    if (device->rayTracing)
-        setDesc = DescriptorSetDesc SRT_SET_DESC(LuxRaySceneSrt, Persistent, entries, 0);
-#endif
+    const DescriptorSetDesc setDesc = SRT_SET_DESC(LuxSceneSrt, Persistent, entries, 0);
     addDescriptorSet(device->renderer, &setDesc, &device->sceneSet);
     if (!device->sceneSet)
         return failed("Scene descriptor set could not be created");
+#endif
     for (uint32_t sampling = 0; sampling < 4; ++sampling) {
         SamplerDesc sampler = {};
         sampler.mMinFilter = FILTER_LINEAR;
@@ -3214,6 +3248,7 @@ bool InitScene(LuxForgeDevice* device) {
             return failed("Material sampler could not be created");
     }
     for (uint32_t frame = 0; frame < device->framesInFlight; ++frame) {
+#if !defined(DIRECT3D12)
         DescriptorSetDesc materialDesc =
             SRT_SET_DESC(LuxSceneSrt, PerBatch, LuxForgeDevice::kMaterialBankSize, 0);
         for (auto& bank : device->materialSets[frame]) {
@@ -3221,6 +3256,7 @@ bool InitScene(LuxForgeDevice* device) {
             if (!bank)
                 return failed("Material descriptors could not be created");
         }
+#endif
         BufferLoadDesc load = {};
         load.ppBuffer = &device->sceneUniforms[frame];
         load.mDesc.mSize = static_cast<uint64_t>(LuxForgeDevice::kMaxScenePasses) *
@@ -3234,6 +3270,7 @@ bool InitScene(LuxForgeDevice* device) {
         Buffer* uniforms = device->sceneUniforms[frame];
         if (!uniforms || !uniforms->pCpuMappedAddress)
             return failed("Scene constant buffer could not be created");
+#if !defined(DIRECT3D12)
         for (uint32_t pass = 0; pass < LuxForgeDevice::kMaxScenePasses; ++pass) {
             DescriptorDataRange range = {pass * LuxForgeDevice::kSceneStride,
                                          LuxForgeDevice::kSceneStride, 0};
@@ -3246,6 +3283,7 @@ bool InitScene(LuxForgeDevice* device) {
             for (uint32_t index = 0; index < LuxForgeDevice::kSceneDescriptors; ++index)
                 updateDescriptorSet(device->renderer, entry + index, device->sceneSet, 1, &param);
         }
+#endif
     }
 
     VertexLayout layout;
@@ -3395,9 +3433,19 @@ void ShutdownScene(LuxForgeDevice* device) {
             removeResource(uniforms);
             uniforms = nullptr;
         }
+#if defined(DIRECT3D12)
+    for (auto& slot : device->scenePages)
+        for (auto& page : slot) {
+            if (page.set)
+                removeDescriptorSet(device->renderer, page.set);
+            page = {};
+        }
+#else
     if (device->sceneSet)
         removeDescriptorSet(device->renderer, device->sceneSet);
+#endif
     device->sceneSet = nullptr;
+    device->raySceneSet = nullptr;
     for (Pipeline*& pipeline : device->materialPipelines) {
         if (pipeline)
             removePipeline(device->renderer, pipeline);
@@ -3864,6 +3912,7 @@ uint8_t* WriteSceneConstants(LuxForgeDevice* device, const LuxForgeScene& scene,
                              const VirtualShadowPlan& shadowPlan, bool dlss) {
     LuxSceneData constants{};
     constants.materialRasterScale[0] = constants.materialRasterScale[1] = 1.f;
+    constants.materialRasterScale[2] = std::tan(scene.shadowLightAngularRadius);
 #ifdef LUX_FORGE_NVIDIA_DLSS
     if (dlss) {
         constants.materialRasterScale[0] = float(device->width) / device->dlss.width;
@@ -4083,6 +4132,71 @@ struct SceneRasterSize {
 };
 #endif
 
+#if defined(DIRECT3D12)
+bool PrepareSceneDescriptors(LuxForgeDevice* device, uint32_t firstDraw, uint32_t count,
+                             uint32_t entries) {
+    const auto slot = device->frameSlot;
+    const auto pass = device->scenePasses;
+    auto& page = device->scenePages[slot][pass];
+    auto& materials = device->materialSets[slot];
+    constexpr auto capacity = LuxForgeDevice::kMaterialBankSize;
+    const auto first = firstDraw / capacity;
+    const auto end = count ? (firstDraw + count + capacity - 1) / capacity : first;
+    std::bitset<LuxForgeDevice::kMaterialBanks> created;
+    const auto rollback = [&] {
+        for (auto i = first; i < end; ++i)
+            if (created.test(i)) {
+                removeDescriptorSet(device->renderer, materials[i]);
+                materials[i] = nullptr;
+            }
+    };
+    for (auto i = first; i < end; ++i) {
+        if (materials[i])
+            continue;
+        const DescriptorSetDesc desc = SRT_SET_DESC(LuxSceneSrt, PerBatch, capacity, 0);
+        addDescriptorSet(device->renderer, &desc, &materials[i]);
+        if (!materials[i]) {
+            rollback();
+            return Fail(device, "Material descriptor heap exhausted");
+        }
+        created.set(i);
+    }
+    if (page.entries < entries) {
+        DescriptorSetDesc desc = SRT_SET_DESC(LuxSceneSrt, Persistent, entries, 0);
+        if (device->rayTracing)
+            desc = DescriptorSetDesc SRT_SET_DESC(LuxRaySceneSrt, Persistent, entries, 0);
+#if defined(LUX_FORGE_TESTING)
+        if (g_ExhaustSceneSamplers.exchange(false))
+            desc.mMaxSets = 513;
+#endif
+        DescriptorSet* next = nullptr;
+        addDescriptorSet(device->renderer, &desc, &next);
+        if (!next) {
+            rollback();
+            return Fail(device, "Scene descriptor heap exhausted");
+        }
+        if (page.set)
+            removeDescriptorSet(device->renderer, page.set);
+        page.set = next;
+        page.entries = entries;
+        DescriptorDataRange range{pass * LuxForgeDevice::kSceneStride, LuxForgeDevice::kSceneStride,
+                                  0};
+        DescriptorData param{};
+        param.mIndex = SRT_RES_IDX(LuxSceneSrt, Persistent, gScene);
+        param.ppBuffers = &device->sceneUniforms[slot];
+        param.pRanges = &range;
+        for (uint32_t i = 0; i < entries; ++i)
+            updateDescriptorSet(device->renderer, i, page.set, 1, &param);
+    }
+    page.lastUse = device->frameNumber + 1;
+    for (auto i = first; i < end; ++i)
+        device->materialLastUse[slot][i] = page.lastUse;
+    device->sceneSet = page.set;
+    device->raySceneSet = device->shaderRayScene ? page.set : nullptr;
+    return true;
+}
+#endif
+
 int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxForgeSceneDraw* draws,
                 uint32_t drawCount, uint32_t* drawn) {
     if (drawn)
@@ -4157,6 +4271,19 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
     auto shadowPlan = PlanVirtualShadow(device, *scene, visible, colorEnd);
     shadowPlan.cascaded = shadows && scene->shadowCascades[3][3] > 0.f;
     shadowPlan.denseCascadeMasks = shadowPlan.cascaded && !scene->virtualShadows;
+    const bool screenSnapshot =
+        opaqueEnd && (scene->gtaoRadius > 0.f || scene->contactShadowDistance > 0.f ||
+                      scene->hierarchicalReflections);
+    const bool water = opaqueEnd < waterEnd;
+#if defined(DIRECT3D12)
+    const uint32_t entries = shadowPlan.cascaded ? LuxForgeDevice::kSceneDescriptors
+                             : screenSnapshot    ? 4u
+                             : water             ? 3u
+                                                 : 2u;
+    if (!PrepareSceneDescriptors(device, frame.draws, static_cast<uint32_t>(visible.size()),
+                                 entries))
+        return 0;
+#endif
     if (shadowPlan.cascaded)
         shadowPlan.atlasWidth = shadowPlan.atlasHeight = 2 * scene->shadowResolution;
     if (shadows &&
@@ -4168,7 +4295,6 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
                             kDepthFormat, 4, "LuxForge shadow map"))
             return Fail(device, "Shadow map could not be created");
     }
-    const bool water = opaqueEnd < waterEnd;
     if (water && !device->waterHdr.target &&
         (!AddSceneTarget(device, device->waterHdr, device->width, device->height, kHdrFormat, 8,
                          "LuxForge water HDR composition") ||
@@ -4195,10 +4321,10 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
     LuxForgeScene jittered;
     if (temporal || (trackMotion && dlss)) {
         jittered = *scene;
-        const unsigned sample = unsigned((thisFrame - 1) % 8) + 1;
+        const auto sample = TemporalJitter(thisFrame - 1, dlss ? scene->dlss : 0);
         const float jitterScale = water ? .55f : 1.f;
-        jitter = {(RadicalInverse(sample, 2) - 0.5f) * (2.f * jitterScale) / device->width,
-                  (RadicalInverse(sample, 3) - 0.5f) * (2.f * jitterScale) / device->height};
+        jitter = {sample[0] * (2.f * jitterScale) / device->width,
+                  sample[1] * (2.f * jitterScale) / device->height};
         for (unsigned col = 0; col < 4; ++col) {
             auto* column = jittered.viewProjection + col * 4;
             column[0] += jitter[0] * column[3];
@@ -4285,8 +4411,12 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
         params[8 + sampler].mIndex = samplerBindings[sampler];
         params[8 + sampler].ppSamplers = &device->materialSamplers[sampler];
     }
+#if defined(DIRECT3D12)
+    constexpr uint32_t entry = 0;
+#else
     const uint32_t entry = (device->frameSlot * LuxForgeDevice::kMaxScenePasses + pass) *
                            LuxForgeDevice::kSceneDescriptors;
+#endif
     const uint32_t toneEntry = entry + 1;
     const uint32_t waterEntry = entry + 2;
     const uint32_t captureEntry = entry + 3;
@@ -4328,9 +4458,6 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
         std::memcpy(sceneUniforms + offsetof(LuxSceneData, shadowMetrics) + 2 * sizeof(float),
                     &phase, sizeof phase);
     }
-    const bool screenSnapshot =
-        opaqueEnd && (scene->gtaoRadius > 0.f || scene->contactShadowDistance > 0.f ||
-                      scene->hierarchicalReflections);
     const bool hierarchy = screenSnapshot && scene->hierarchicalReflections;
     if (screenSnapshot && !PrepareScreen(device, hierarchy))
         return Fail(device,
@@ -4831,6 +4958,14 @@ extern "C" LUX_FORGE_EXPORT void LuxForgeTestFailNextSwapChainCreation() {
 #if defined(DIRECT3D12)
 extern "C" LUX_FORGE_EXPORT uint32_t LuxForgeTestSingleTargetPipelines() {
     return g_SingleTargetPipelines.load();
+}
+
+extern "C" LUX_FORGE_EXPORT void LuxForgeTestExhaustSceneSamplers() {
+    g_ExhaustSceneSamplers.store(true);
+}
+
+extern "C" LUX_FORGE_EXPORT uint32_t LuxForgeTestDlssMotionBindings() {
+    return g_DlssMotionBindings.load();
 }
 
 extern "C" LUX_FORGE_EXPORT uint32_t LuxForgeTestRayPipelineJobs() {

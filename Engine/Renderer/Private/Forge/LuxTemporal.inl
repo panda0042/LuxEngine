@@ -162,7 +162,7 @@ bool PrepareTemporal(LuxForgeDevice* device, bool taa, bool composite, bool blur
     return true;
 }
 
-float RadicalInverse(unsigned index, unsigned base) {
+constexpr float RadicalInverse(unsigned index, unsigned base) {
     float value = 0, place = 1;
     while (index) {
         place /= float(base);
@@ -170,6 +170,38 @@ float RadicalInverse(unsigned index, unsigned base) {
         index /= base;
     }
     return value;
+}
+
+template <unsigned N> constexpr auto CenteredHalton() {
+    std::array<std::array<float, 2>, N> offsets{};
+    std::array<float, 2> sum{};
+    for (unsigned i = 0; i < N; ++i) {
+        offsets[i] = {RadicalInverse(i + 1, 2), RadicalInverse(i + 1, 3)};
+        for (unsigned axis = 0; axis < 2; ++axis)
+            sum[axis] += offsets[i][axis];
+    }
+    for (auto& offset : offsets)
+        for (unsigned axis = 0; axis < 2; ++axis)
+            offset[axis] -= sum[axis] / N;
+    return offsets;
+}
+
+template <unsigned N> std::array<float, 2> TemporalSample(uint64_t index) {
+    static constexpr auto samples = CenteredHalton<N>();
+    return samples[index % N];
+}
+
+std::array<float, 2> TemporalJitter(uint64_t index, uint32_t mode) {
+    switch (mode) {
+    case 2:
+        return TemporalSample<18>(index);
+    case 3:
+        return TemporalSample<32>(index);
+    case 4:
+        return TemporalSample<72>(index);
+    default:
+        return TemporalSample<8>(index);
+    }
 }
 
 // Screen-space velocity is previous UV minus current UV. Reusing the final opaque/water

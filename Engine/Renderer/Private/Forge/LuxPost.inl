@@ -261,6 +261,8 @@ void RenderPost(LuxForgeDevice* device, const LuxForgeScene& scene, uint32_t pas
         auto& level = post.pyramid[i];
         constants.dimensions[0] = 1.f / level.target->mWidth;
         constants.dimensions[1] = 1.f / level.target->mHeight;
+        constants.dimensions[2] = 1.f / inputs[0]->mWidth;
+        constants.dimensions[3] = 1.f / inputs[0]->mHeight;
         constants.grading[3] = i == 0;
         DrawPost(device, pass, i, 0, constants, inputs, &level);
         inputs[0] = level.target->pTexture;

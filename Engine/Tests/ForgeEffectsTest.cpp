@@ -385,6 +385,18 @@ void NvidiaDlss() {
         return;
     }
 
+#if defined(_WIN32)
+    const std::unique_ptr<SDL_SharedObject, decltype(&SDL_UnloadObject)> module(
+        SDL_LoadObject((std::string(SDL_GetBasePath()) + "LuxForge.dll").c_str()),
+        SDL_UnloadObject);
+    if (!module)
+        return Check(false, "load the DLSS motion probe");
+    const auto binds = reinterpret_cast<uint32 (*)()>(
+        SDL_LoadFunction(module.get(), "LuxForgeTestDlssMotionBindings"));
+    const uint32 initialBindings = binds ? binds() : 0;
+    if (!binds)
+        return Check(false, "DLSS motion probe available");
+#endif
     if (!capture(frame) || !validPixels(frame))
         return Check(false, "NVIDIA DLAA outputs color with transparent scene coverage");
     auto native = stats();
@@ -397,6 +409,10 @@ void NvidiaDlss() {
     settings.dlssQuality = true;
     if (!capture(frame) || !validPixels(frame))
         return Check(false, "DLSS Quality outputs color with transparent scene coverage");
+#if defined(_WIN32)
+    Check(binds() == initialBindings + 3,
+          "each DLAA and DLSS motion pass binds its own depth, motion, and jitter constants");
+#endif
     const auto quality = stats();
     Check(quality.dlssPasses == 1 && quality.dlssRenderWidth < frame.width &&
               quality.dlssRenderHeight < frame.height && quality.temporalHistoryPasses == 0,

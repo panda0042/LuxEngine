@@ -16,6 +16,7 @@
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/RayCast.h>
@@ -24,6 +25,7 @@
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 #include <LuxEngine/Core/Log.hpp>
@@ -241,6 +243,12 @@ struct PairFilter final : JPH::ObjectLayerPairFilter {
     }
 };
 
+struct StaticTriggerFilter final : JPH::BodyFilter {
+    bool ShouldCollideLocked(const JPH::Body& body) const override {
+        return body.IsStatic() && body.IsSensor();
+    }
+};
+
 struct BodyQueryFilter final : JPH::BodyFilter {
     uint32 ignored;
     bool sensors;
@@ -262,6 +270,7 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
         bool movingToTarget = false;
         bool staticPoseDirty = true;
         Vec3 staticRotation;
+        float innerRadius = 0;
     };
 
     struct CharacterEntry {
@@ -286,11 +295,20 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
     std::mutex contactMutex;
     uint32 workers = 0;
     bool wakeSleeping = false;
+    size_t staticTriggers = 0;
     std::map<uint32, Entry> entries;
     std::vector<const PhysicsBodyDescription*> incoming;
     std::map<uint32, CharacterEntry> characters;
     std::vector<Collision3DEvent> contacts, began;
-    std::set<std::tuple<uint32, uint32, bool>> previousContacts;
+    using ContactKey = std::tuple<uint32, uint32, bool>;
+    std::set<ContactKey> previousContacts;
+    std::vector<Collision3DEvent> lastContacts;
+
+    static ContactKey Key(const Collision3DEvent& contact) {
+        return {std::min(contact.entityA, contact.entityB),
+                std::max(contact.entityA, contact.entityB), contact.isTrigger};
+    }
+
     std::string error;
     std::string characterError;
 
@@ -324,16 +342,64 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
         auto& bodies = system.GetBodyInterface();
         bodies.RemoveBody(it->second.body);
         bodies.DestroyBody(it->second.body);
+        if (it->second.description.type == BodyType::Static && it->second.description.trigger)
+            --staticTriggers;
         entries.erase(it);
         const auto involves = [id](const auto& event) {
             return event.entityA == id || event.entityB == id;
         };
         std::erase_if(contacts, involves);
+        std::erase_if(lastContacts, involves);
         std::erase_if(began, involves);
         if (!preserveContactIdentity)
             std::erase_if(previousContacts, [id](const auto& pair) {
                 return std::get<0>(pair) == id || std::get<1>(pair) == id;
             });
+    }
+
+    void ReportTriggerCrossings(const Entry& entry, JPH::RVec3Arg end) {
+        const auto& p = entry.state.position;
+        const JPH::RVec3 start(p.x, p.y, p.z);
+        const JPH::Vec3 travel(end - start);
+        if (travel.IsNearZero() || travel.LengthSq() < entry.innerRadius * entry.innerRadius)
+            return;
+        const auto& bodies = system.GetBodyInterface();
+        const auto shape = bodies.GetShape(entry.body);
+        const auto pose = JPH::RMat44::sRotationTranslation(
+            JPH::Quat::sEulerAngles(Vector(entry.state.rotation)), start);
+        const auto cast =
+            JPH::RShapeCast::sFromWorldTransform(shape, JPH::Vec3::sReplicate(1.f), pose, travel);
+        const JPH::SpecifiedBroadPhaseLayerFilter layer(JPH::BroadPhaseLayer(0));
+        const StaticTriggerFilter sensors;
+        const auto& query = system.GetNarrowPhaseQuery();
+        JPH::AllHitCollisionCollector<JPH::CastShapeCollector> hits;
+        query.CastShape(cast, {}, start, hits, layer, {}, sensors);
+        if (!hits.HadHit())
+            return;
+
+        // Only a positive hit from both ends is a complete transit. Jolt owns lasting overlaps.
+        const JPH::RShapeCast reverse(shape, cast.mScale,
+                                      cast.mCenterOfMassStart.PostTranslated(JPH::RVec3(travel)),
+                                      -travel);
+        JPH::AllHitCollisionCollector<JPH::CastShapeCollector> back;
+        query.CastShape(reverse, {}, start, back, layer, {}, sensors);
+        std::set<JPH::BodyID> crossed;
+        for (const auto& hit : back.mHits)
+            if (hit.mFraction > 0.f)
+                crossed.insert(hit.mBodyID2);
+        hits.Sort();
+        for (const auto& hit : hits.mHits) {
+            if (hit.mFraction <= 0.f || !crossed.erase(hit.mBodyID2))
+                continue;
+            const auto mover = entry.description.entity;
+            const auto sensor = static_cast<uint32>(bodies.GetUserData(hit.mBodyID2));
+            if (previousContacts.contains({std::min(mover, sensor), std::max(mover, sensor), true}))
+                continue;
+            const auto normal = hit.mPenetrationAxis.NormalizedOr(travel.Normalized());
+            const auto point = start + hit.mContactPointOn2;
+            began.push_back(
+                {mover, sensor, Vector(normal), {point.GetX(), point.GetY(), point.GetZ()}, true});
+        }
     }
 
     void RestoreKinematicVelocity(Entry& entry) {
@@ -596,7 +662,10 @@ bool PhysicsWorld::Synchronize(std::span<const PhysicsBodyDescription> input, do
                                                  {description.position, description.rotation,
                                                   description.velocity, false}})
                         .first;
+            if (description.type == BodyType::Static && description.trigger)
+                ++impl_->staticTriggers;
             found->second.staticRotation = description.rotation;
+            found->second.innerRadius = shape->GetInnerRadius();
         }
         auto& entry = found->second;
         const auto& previousRotation =
@@ -671,6 +740,10 @@ void PhysicsWorld::Step(double dt, Vec3 gravity, bool keepKinematicTargetVelocit
     if (sleeping && (impl_->wakeSleeping || impl_->system.GetGravity() != acceleration))
         impl_->WakeAll();
     impl_->system.SetGravity(acceleration);
+    const auto idle = [&] {
+        return impl_->system.GetNumActiveBodies(JPH::EBodyType::RigidBody) == 0;
+    };
+    const bool resting = sleeping && !impl_->lastContacts.empty() && idle();
     JPH::JobSystem* jobs = impl_->parallelJobs
                                ? static_cast<JPH::JobSystem*>(impl_->parallelJobs.get())
                                : &impl_->jobs;
@@ -678,6 +751,10 @@ void PhysicsWorld::Step(double dt, Vec3 gravity, bool keepKinematicTargetVelocit
         JPH::EPhysicsUpdateError::None) {
         impl_->error = "Jolt 물리 시뮬레이션 버퍼가 부족합니다.";
         throw std::runtime_error(impl_->error);
+    }
+    if (resting && impl_->contacts.empty() && idle()) {
+        impl_->contacts = impl_->lastContacts;
+        return;
     }
     if (impl_->workers)
         std::sort(impl_->contacts.begin(), impl_->contacts.end(), [](const auto& a, const auto& b) {
@@ -687,10 +764,9 @@ void PhysicsWorld::Step(double dt, Vec3 gravity, bool keepKinematicTargetVelocit
             };
             return key(a) < key(b);
         });
-    std::set<std::tuple<uint32, uint32, bool>> currentContacts;
+    std::set<Impl::ContactKey> currentContacts;
     for (const auto& contact : impl_->contacts) {
-        const auto pair = std::tuple{std::min(contact.entityA, contact.entityB),
-                                     std::max(contact.entityA, contact.entityB), contact.isTrigger};
+        const auto pair = Impl::Key(contact);
         auto retained = impl_->previousContacts.extract(pair);
         if (retained)
             currentContacts.insert(std::move(retained));
@@ -698,16 +774,22 @@ void PhysicsWorld::Step(double dt, Vec3 gravity, bool keepKinematicTargetVelocit
             impl_->began.push_back(contact);
     }
     auto& bodies = impl_->system.GetBodyInterface();
-    if (sleeping)
-        for (auto it = impl_->previousContacts.begin(); it != impl_->previousContacts.end();) {
-            const auto retained = it++;
-            const auto& pair = *retained;
+    if (sleeping) {
+        std::erase_if(impl_->previousContacts, [&](const auto& pair) {
             const auto a = impl_->entries.find(std::get<0>(pair));
             const auto b = impl_->entries.find(std::get<1>(pair));
-            if (a != impl_->entries.end() && b != impl_->entries.end() &&
-                !bodies.IsActive(a->second.body) && !bodies.IsActive(b->second.body))
-                currentContacts.insert(impl_->previousContacts.extract(retained));
+            return a == impl_->entries.end() || b == impl_->entries.end() ||
+                   bodies.IsActive(a->second.body) || bodies.IsActive(b->second.body);
+        });
+        if (!impl_->previousContacts.empty()) {
+            for (const auto& contact : impl_->lastContacts)
+                if (impl_->previousContacts.contains(Impl::Key(contact)))
+                    impl_->contacts.push_back(contact);
+            currentContacts.merge(impl_->previousContacts);
         }
+        impl_->lastContacts = impl_->contacts;
+    } else
+        impl_->lastContacts.clear();
     impl_->previousContacts = std::move(currentContacts);
     for (auto& [id, entry] : impl_->entries) {
         if (entry.description.type == BodyType::Static && !entry.staticPoseDirty)
@@ -716,6 +798,9 @@ void PhysicsWorld::Step(double dt, Vec3 gravity, bool keepKinematicTargetVelocit
             impl_->RestoreKinematicVelocity(entry);
         const bool wasGrounded = entry.state.grounded;
         const auto p = bodies.GetPosition(entry.body);
+        if (impl_->staticTriggers && entry.description.type == BodyType::Dynamic &&
+            !entry.description.trigger)
+            impl_->ReportTriggerCrossings(entry, p);
         entry.state = {{static_cast<double>(p.GetX()), static_cast<double>(p.GetY()),
                         static_cast<double>(p.GetZ())},
                        Vector(bodies.GetRotation(entry.body).GetEulerAngles()),

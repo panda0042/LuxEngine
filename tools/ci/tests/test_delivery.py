@@ -35,6 +35,8 @@ class DeliveryTests(unittest.TestCase):
 
     def test_required_scene_paths(self):
         required = {"Forge_gpu_visibility", "Forge_diagnostics", "Forge_object_motion",
+                    "Forge_scene_descriptors", "Forge_taa_quality", "Forge_postfx",
+                    "Forge_nvidia_dlss", "Forge_ray_traced_lighting", "Forge_virtual_shadow_map",
                     "Editor_gltf_player", "SampleFrontierCounty_smoke", "Engine_render_lifetime",
                     "Engine_hdr", "Engine_shadows", "Engine_longrun", "SampleAsterRidge_winter",
                     "SampleHaeundae_capture", "SampleLakesideOcean_showcase_smoke",

@@ -3,6 +3,7 @@
 #include <LuxEngine/Physics/PhysicsWorld.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
@@ -13,6 +14,148 @@ namespace {
 void Check(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
+}
+
+void FastTriggers() {
+    using namespace LuxEngine;
+    for (bool planar : {false, true}) {
+        for (uint32 workers : {0u, 3u}) {
+            PhysicsWorld world(planar);
+            world.ConfigureSimulation(workers, true);
+            std::array<PhysicsBodyDescription, 4> bodies;
+            const double origin = 1e9;
+            for (size_t i = 0; i < 3; ++i) {
+                bodies[i].entity = static_cast<uint32>(i + 1);
+                bodies[i].trigger = true;
+                bodies[i].size = {.1, 1, 1};
+                bodies[i].position = {origin + double(i) - .5, i == 2 ? 2. : 0., 0};
+            }
+            auto& mover = bodies.back();
+            mover.entity = 4;
+            mover.type = BodyType::Dynamic;
+            mover.position = {origin - 2, 0, 0};
+            mover.size = {.2, .2, .2};
+            mover.velocity = {240, 0, 0};
+            for (int direction : {1, -1}) {
+                Check(world.Synchronize(bodies), "fast trigger fixture");
+                world.Step(1.0 / 60, {});
+                const auto& events = world.BeganContacts();
+                Check(events.size() == 2 && world.Contacts().empty(),
+                      "one substep reports both crossed triggers but no resting overlap");
+                for (size_t i = 0; i < events.size(); ++i) {
+                    const auto& hit = events[i];
+                    const auto id = direction > 0 ? 1u + i : 2u - i;
+                    Check(hit.entityA == mover.entity && hit.entityB == id && hit.isTrigger &&
+                              direction * hit.normal.x > .9 &&
+                              std::abs(hit.point.x - bodies[id - 1].position.x) < .06,
+                          "swept events preserve order, position and normal");
+                }
+                const auto state = world.GetState(mover.entity);
+                Check(state && std::abs(state->position.x - (origin + direction * 2)) < .01 &&
+                          !state->grounded,
+                      "sensor crossings do not change motion");
+                mover.position = state->position;
+                mover.velocity.x *= -1;
+            }
+            mover.velocity = {};
+            Check(world.Synchronize(bodies), "stop outside triggers");
+            world.Step(1.0 / 60, {});
+            Check(world.BeganContacts().empty(), "no ghost crossing after stopping");
+            mover.position.x = origin + 2;
+            Check(world.Synchronize(bodies), "teleport across triggers");
+            world.Step(1.0 / 60, {});
+            Check(world.BeganContacts().empty(), "synchronization is not a swept movement");
+
+            mover.velocity.x = -90;
+            Check(world.Synchronize(bodies), "land inside a sensor");
+            world.Step(1.0 / 60, {});
+            size_t touches = world.BeganContacts().size();
+            mover.position = world.GetState(mover.entity)->position;
+            mover.velocity = {};
+            Check(world.Synchronize(bodies), "rest inside the sensor");
+            for (int i = 0; i < 5; ++i) {
+                world.Step(1.0 / 60, {});
+                touches += world.BeganContacts().size();
+            }
+            Check(touches == 1 && world.Contacts().size() == 1,
+                  "landing inside a trigger must not double-count the subsequent Jolt contact");
+
+            auto& wall = bodies[2];
+            wall.trigger = false;
+            wall.position = {origin - 1.5, 0, 0};
+            mover.position.x = origin - 2;
+            mover.velocity.x = 240;
+            Check(world.Synchronize(bodies), "blocking wall before the gates");
+            world.Step(1.0 / 60, {});
+            Check(world.GetState(mover.entity)->position.x < origin - 1 &&
+                      std::none_of(
+                          world.BeganContacts().begin(), world.BeganContacts().end(),
+                          [](const auto& hit) { return hit.isTrigger; }),
+                  "sweep uses actual movement stopped by a wall, not the requested displacement");
+        }
+    }
+}
+
+void RestingContacts() {
+    using namespace LuxEngine;
+    for (bool planar : {false, true}) {
+        for (uint32 workers : {0u, 3u}) {
+            PhysicsWorld world(planar);
+            world.ConfigureSimulation(workers, true);
+            std::array<PhysicsBodyDescription, 2> bodies;
+            bodies[0].entity = 10;
+            bodies[0].position = {0, -.5, 0};
+            bodies[0].size = {10, 1, 10};
+            bodies[1].entity = 20;
+            bodies[1].type = BodyType::Dynamic;
+            bodies[1].position = {0, 2, 0};
+            Check(world.Synchronize(bodies), "resting contact setup");
+            const auto step = [&] { world.Step(1.0 / 60, {0, -9.81, 0}); };
+            size_t starts = 0;
+            for (int i = 0; i < 240; ++i) {
+                step();
+                starts += world.BeganContacts().size();
+            }
+            Check(starts == 1 && world.Contacts().size() == 1 && world.GetState(20)->grounded,
+                  "sleep preserves the current contact without a second begin event");
+            const auto last = world.Contacts().front();
+            world.Step(0, {});
+            Check(world.Contacts().empty() && world.BeganContacts().empty(),
+                  "invalid steps do not publish contacts");
+            step();
+            Check(world.Contacts().size() == 1 && world.BeganContacts().empty() &&
+                      world.Contacts().front().entityA == last.entityA &&
+                      world.Contacts().front().entityB == last.entityB &&
+                      world.Contacts().front().normal.y == last.normal.y &&
+                      world.Contacts().front().point.y == last.point.y,
+                  "the last sleeping point and normal survive a skipped step");
+            for (int i = 0; i < 60; ++i) {
+                step();
+                Check(world.Contacts().size() == 1 && world.BeganContacts().empty() &&
+                          world.GetState(20)->grounded,
+                      "an idle world retains contact without repeated starts");
+            }
+            world.Step(1.0 / 60, {0, 9.81, 0});
+            for (int i = 0; i < 30; ++i)
+                world.Step(1.0 / 60, {0, 9.81, 0});
+            Check(world.Contacts().empty() && !world.GetState(20)->grounded &&
+                      world.GetState(20)->position.y > 1,
+                  "gravity changes invalidate idle contact state");
+            for (int i = 0; i < 240; ++i)
+                step();
+            Check(world.Contacts().size() == 1 && world.GetState(20)->grounded,
+                  "the body settles again after restoring gravity");
+            world.ConfigureSimulation(workers, false);
+            step();
+            Check(!world.Contacts().empty() && world.BeganContacts().empty(),
+                  "waking a retained pair does not emit a new collision");
+            world.Remove(10);
+            Check(world.Contacts().empty(), "removed body cannot retain a sleeping contact");
+            step();
+            Check(world.Contacts().empty() && !world.GetState(20)->grounded,
+                  "missing support clears both contact and grounding");
+        }
+    }
 }
 
 void StackStability() {
@@ -243,6 +386,8 @@ int Run(int, char**) {
                   "continued contact after a skipped update must not restart the trigger");
         }
     }
+    RestingContacts();
+    FastTriggers();
     StackStability();
     RecoverFromColliderConflict();
     GravityFactorWakesBody();

@@ -17,7 +17,7 @@ if(TESTING)
         list(APPEND probes RayTrianglePacking)
     endif()
     if(WIN32)
-        list(APPEND probes SingleTargetPipelines RayPipelineJobs FailNextWaterHistory
+        list(APPEND probes SingleTargetPipelines RayPipelineJobs DlssMotionBindings ExhaustSceneSamplers FailNextWaterHistory
             FailDeviceCheckAfterDepthTarget)
     endif()
     foreach(probe IN LISTS probes)

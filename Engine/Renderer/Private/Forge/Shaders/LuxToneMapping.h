@@ -24,4 +24,28 @@ float3 ToneMapSdr(float3 color, float exposure, float aces) {
                 step(0.0031308f, color));
 }
 
+float3 ResolveSpatialEdge(float3 color, float3 n, float3 s, float3 w, float3 e) {
+    const float3 weights = float3(0.2126f, 0.7152f, 0.0722f);
+    const float l = dot(color, weights);
+    const float4 delta =
+        float4(dot(w, weights), dot(e, weights), dot(n, weights), dot(s, weights)) - l;
+    const float2 edge = max(abs(delta.xz), abs(delta.yw));
+    const float range = max(edge.x, edge.y);
+    if (range > max(0.005f, l * 0.06f)) {
+        const float2 slope = abs(delta.xz - delta.yw);
+        const float gradient = max(slope.x, slope.y);
+        const float wireGuard = smoothstep(0.05f, 0.6f, gradient / range);
+        const float diagonal = min(edge.x, edge.y) / range;
+        const float vertical = slope.y / max(1e-5f, slope.x + slope.y);
+        const float3 pair = 0.5f * lerp(e + w, n + s, vertical);
+        const float neighbor = dot(pair, weights);
+        const float contrast = abs(neighbor - l) / max(0.05f, max(l, neighbor));
+        const float hdrLimit = (1.0f + l) / (1.0f + max(l, neighbor));
+        const float blend = lerp(0.20f, 0.56f, smoothstep(0.05f, 0.8f, diagonal));
+        color =
+            lerp(color, pair, blend * wireGuard * smoothstep(0.08f, 0.55f, contrast) * hdrLimit);
+    }
+    return color;
+}
+
 #endif

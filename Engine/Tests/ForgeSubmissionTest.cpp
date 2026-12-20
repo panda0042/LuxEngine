@@ -558,6 +558,95 @@ void PassTimings() {
 }
 
 #if defined(_WIN32)
+void SceneDescriptors() {
+    Session first(160, 120, {}, true);
+    if (!first.ok)
+        return Check(false, "first 3D device initializes");
+    const std::unique_ptr<SDL_SharedObject, decltype(&SDL_UnloadObject)> module(
+        SDL_LoadObject((std::string(SDL_GetBasePath()) + "LuxForge.dll").c_str()),
+        SDL_UnloadObject);
+    const auto exhaust =
+        module ? SDL_LoadFunction(module.get(), "LuxForgeTestExhaustSceneSamplers") : nullptr;
+    if (!exhaust)
+        return Check(false, "descriptor exhaustion probe available");
+
+    PerspectiveCamera camera(ToRadians(60), 4.0 / 3, .1, 100);
+    camera.SetPosition({0, 0, 3});
+    camera.SetTarget({0, 0, 0});
+    Render3DSettings settings;
+    settings.shadows = settings.imageBasedLighting = settings.toneMapping = false;
+    settings.sun.intensity = settings.environmentIntensity = 0;
+    Material3D red, green;
+    red.emissive = {1, 0, 0};
+    green.emissive = {0, 1, 0};
+    const auto render = [&](Session& session, Renderer3D::Context& context,
+                            const Material3D& material, bool rejected = false) {
+        GpuFrameCapture pixels;
+        if (!CaptureFrame(session, pixels, [&] {
+                if (!session.gpu.Clear(0, 0, 1, 1))
+                    return false;
+                context.BeginScene(camera, SceneRenderView(settings, 1));
+                context.DrawMesh(Mat4::Identity(), material);
+                context.EndScene();
+                return true;
+            }))
+            return false;
+        const auto& error = context.GetLastAssetError();
+        if (rejected)
+            return session.gpu.IsReady() && error.find("descriptor") != std::string::npos;
+        const auto pixel = At(pixels, .5f, .5f);
+        return error.empty() && pixel[2] < 8 && pixel[0] == (material.emissive.x > 0 ? 255 : 0) &&
+               pixel[1] == (material.emissive.y > 0 ? 255 : 0);
+    };
+
+    Renderer3D::Context a(&first.gpu);
+    Check(render(first, a, red) && render(first, a, red), "render both slots of the first device");
+    {
+        Session second(160, 120, {}, true);
+        if (!second.ok)
+            return Check(false, "second 3D device initializes");
+        Renderer3D::Context b(&second.gpu);
+        for (int i = 0; i < 4; ++i) {
+            exhaust();
+            Check(render(second, b, green, true) && render(first, a, red),
+                  "rejected sampler allocations preserve the peer and return descriptor ranges");
+        }
+        for (int i = 0; i < 4; ++i)
+            Check(render(second, b, green) && render(first, a, red),
+                  "two default 3D devices render independent colors after a retry");
+    }
+    Check(render(first, a, red), "peer teardown preserves the first device");
+    for (uint32 slots : {4u, 5u, 8u}) {
+        GpuDeviceConfig config;
+        config.framesInFlight = slots;
+        Session peer(160, 120, config, true);
+        if (!peer.ok)
+            return Check(false, "high slot count device initializes");
+        Renderer3D::Context context(&peer.gpu);
+        for (uint32 i = 0; i <= slots; ++i)
+            Check(render(peer, context, green), "all 3D frame slots render including wraparound");
+        if (slots == 8) {
+            for (uint32 frame = 0; frame < slots; ++frame) {
+                GpuFrameCapture pixels;
+                const auto complete = CaptureFrame(peer, pixels, [&] {
+                    if (!peer.gpu.Clear(0, 0, 1, 1))
+                        return false;
+                    for (uint32 pass = 0; pass < 16; ++pass) {
+                        context.BeginScene(camera, SceneRenderView(settings, 1));
+                        context.DrawMesh(Mat4::Identity(), pass % 2 ? green : red);
+                        context.EndScene();
+                        if (!context.GetLastAssetError().empty())
+                            return false;
+                    }
+                    return true;
+                });
+                Check(complete && At(pixels, .5f, .5f)[1] == 255,
+                      "sixteen simple views on every slot use only the required descriptors");
+            }
+        }
+    }
+}
+
 void TemporalPipelineSelection(bool mixed) {
     Session session(192, 144, {}, true);
     if (!session.ok)

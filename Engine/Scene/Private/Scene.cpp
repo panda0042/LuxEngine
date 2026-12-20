@@ -1319,7 +1319,9 @@ bool Scene::ValidateForSerialization() {
             if (!Finite(mesh->material.normalScale) || mesh->material.normalScale < 0 ||
                 mesh->material.normalScale > 16 || !Finite(mesh->material.occlusionStrength) ||
                 mesh->material.occlusionStrength < 0 || mesh->material.occlusionStrength > 1 ||
-                static_cast<unsigned>(mesh->material.textureSampling.addressMode) > 1)
+                static_cast<unsigned>(mesh->material.textureSampling.addressMode) > 1 ||
+                static_cast<unsigned>(mesh->material.textureSampling.mipSemantic) >
+                    static_cast<unsigned>(TextureMipSemantic::OpaqueColor))
                 return invalid(id, "MeshRendererComponent");
             if (!Finite(mesh->material.albedoColor) || !Finite(mesh->material.metallic) ||
                 !Finite(mesh->material.roughness) ||
