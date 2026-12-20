@@ -346,6 +346,7 @@ void SceneSubmission();
 void ScreenLighting();
 void Stress();
 void TemporalDetails();
+void SceneDescriptors();
 void TemporalPipelineSelection(bool mixed);
 void TemporalSilhouette();
 void VirtualShadowMap();

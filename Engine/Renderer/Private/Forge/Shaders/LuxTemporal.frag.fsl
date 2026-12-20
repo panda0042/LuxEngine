@@ -99,7 +99,7 @@ bool ResolveOpaqueSilhouette(int2 pixel, int2 size, float depth, float4 current,
     if (!stable)
         return false;
     const float4 previous = LoadTex2D(gPreviousColor, NO_SAMPLER, pixel, 0);
-    color = lerp(sum, clamp(previous, low, high), .82f);
+    color = lerp(sum, clamp(previous, low, high), .88f);
     return true;
 }
 

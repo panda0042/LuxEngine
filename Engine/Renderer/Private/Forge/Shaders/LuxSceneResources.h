@@ -158,15 +158,8 @@ float3 MaterialDielectricF0() {
     return term * term * gDraw.specular.rgb;
 }
 
-float3 EnvironmentLighting(float3 base, float metal, float rough, float3 n, float3 v, float4 screen,
-                           float3 bent, float3 diffuseVisibility, float specularVisibility) {
-    const float nv = saturate(dot(n, v));
-    const float3 f0 = lerp(MaterialDielectricF0(), base, metal);
+float3 SurfaceIrradiance(float3 bent) {
     const bool dynamicSky = gScene.skyLighting.x > 0.5f;
-    if (!dynamicSky && gScene.options.y < 0.5f)
-        return diffuseVisibility * base * (1.0f - metal) * gScene.environment.rgb *
-                   gScene.environment.w +
-               screen.rgb * screen.a * f0;
     float3 irradiance = dynamicSky ? SkyDiffuseLighting(bent)
                                    : SampleLvlTexCube(gDiffuseEnv, gSamplerTrilinearClamp,
                                                       RotateEnvironment(bent), 0.0f)
@@ -180,22 +173,41 @@ float3 EnvironmentLighting(float3 base, float metal, float rough, float3 n, floa
             -gDraw.textureOptions.w / max(gDraw.foliage.yzw, float3(.000001f, .000001f, .000001f)));
         irradiance = lerp(irradiance, backside, .5f * gDraw.optics.z * transmission);
     }
+    return irradiance * gScene.environment.w;
+}
+
+float3 EnvironmentFresnel(float3 f0, float nv, float rough) {
+    return f0 +
+           (max(float3(1.0f - rough, 1.0f - rough, 1.0f - rough), f0) - f0) * pow(1.0f - nv, 5.0f);
+}
+
+float3 EnvironmentSpecular(float3 f0, float nv, float rough) {
+    const float2 brdf =
+        SampleLvlTex2D(gBrdfLut, gSamplerTrilinearClamp, float2(nv, rough), 0.0f).rg;
+    // Recover microfacet multiple scattering from the directional albedo of the split-sum LUT.
+    const float3 energy = gDraw.lobes.x > 0 ? 1.0f + f0 * (1.0f / max(.20f, brdf.x + brdf.y) - 1.0f)
+                                            : float3(1, 1, 1);
+    return (f0 * brdf.x + brdf.y) * energy;
+}
+
+float3 EnvironmentLighting(float3 base, float metal, float rough, float3 n, float3 v, float4 screen,
+                           float3 bent, float3 diffuseVisibility, float specularVisibility) {
+    const float nv = saturate(dot(n, v));
+    const float3 f0 = lerp(MaterialDielectricF0(), base, metal);
+    const bool dynamicSky = gScene.skyLighting.x > 0.5f;
+    if (!dynamicSky && gScene.options.y < 0.5f)
+        return diffuseVisibility * base * (1.0f - metal) * gScene.environment.rgb *
+                   gScene.environment.w +
+               screen.rgb * screen.a * f0;
     const float3 reflected = dynamicSky
                                  ? SkySpecularLighting(reflect(-v, n), rough)
                                  : SampleLvlTexCube(gSpecularEnv, gSamplerTrilinearClamp,
                                                     RotateEnvironment(reflect(-v, n)), rough * 7.0f)
                                        .rgb;
-    const float2 brdf =
-        SampleLvlTex2D(gBrdfLut, gSamplerTrilinearClamp, float2(nv, rough), 0.0f).rg;
-    const float3 f = f0 + (max(float3(1.0f - rough, 1.0f - rough, 1.0f - rough), f0) - f0) *
-                              pow(1.0f - nv, 5.0f);
-    // Recover microfacet multiple scattering from the directional albedo of the split-sum LUT.
-    const float3 energy = gDraw.lobes.x > 0 ? 1.0f + f0 * (1.0f / max(.20f, brdf.x + brdf.y) - 1.0f)
-                                            : float3(1, 1, 1);
-    return diffuseVisibility * (1.0f - f) * (1.0f - metal) * base * irradiance *
-               gScene.environment.w +
+    const float3 f = EnvironmentFresnel(f0, nv, rough);
+    return diffuseVisibility * (1.0f - f) * (1.0f - metal) * base * SurfaceIrradiance(bent) +
            lerp(reflected * (gScene.environment.w * specularVisibility), screen.rgb, screen.a) *
-               (f0 * brdf.x + brdf.y) * energy;
+               EnvironmentSpecular(f0, nv, rough);
 }
 
 #if defined(STAGE_FRAG)
@@ -219,7 +231,8 @@ float2 ShadowDiskTap(int i, int count) {
 // Compare against the local receiver plane at the actual shadow texel center.
 float ShadowSeparation(float2 texel, float2 offset, float depth, float2 gradient, int resolution,
                        int cascade) {
-    const int2 tap = int2(floor(texel + offset));
+    const int2 tap =
+        clamp(int2(floor(texel + offset)), int2(0, 0), int2(resolution - 1, resolution - 1));
     return depth + dot(gradient, float2(tap) + 0.5f - texel) -
            ShadowDepthAt(tap, resolution, cascade);
 }
@@ -270,20 +283,24 @@ float FilterShadow(float3 world, float3 normal, float3 outer, float2 outerGradie
                 return diskVisibility;
         }
     }
-    float visibility = 0.0f, total = 0.0f;
+    const float2 f = frac(texel);
+    const float2 left = 0.5f * (1.0f - f) * (1.0f - f);
+    const float2 right = 0.5f * f * f;
+    const float2 middle = 1.0f - left - right;
+    const float3 wx = float3(left.x, middle.x, right.x);
+    const float3 wy = float3(left.y, middle.y, right.y);
+    float visibility = 0.0f;
     UNROLL for (int y = -1; y <= 1; ++y) {
         UNROLL for (int x = -1; x <= 1; ++x) {
             const float2 offset = float2(x, y);
-            const float2 w = max(1.5f - abs(floor(texel) + offset + 0.5f - texel), 0.0f);
-            const float tap = w.x * w.y;
-            total += tap;
+            const float tap = wx[x + 1] * wy[y + 1];
             visibility +=
                 ShadowSeparation(texel, offset, receiver, gradient, resolution, cascade) <= 0.0f
                     ? tap
                     : 0.0f;
         }
     }
-    return lerp(visibility / total, diskVisibility, diskWeight);
+    return lerp(visibility, diskVisibility, diskWeight);
 }
 
 bool HasDirectLight(float3 rgb) {

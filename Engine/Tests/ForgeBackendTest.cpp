@@ -133,6 +133,7 @@ int main(int argc, char** argv) {
         {"pass_timings", PassTimings},
         {"gltf_scene_snapshot", GltfSceneSnapshot},
 #if defined(_WIN32)
+        {"scene_descriptors", SceneDescriptors},
         {"temporal_pipelines",
          [] {
              TemporalPipelineSelection(false);

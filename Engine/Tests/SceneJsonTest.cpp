@@ -1,6 +1,7 @@
 #include <LuxEngine/Renderer/Renderer3D/Renderer3D.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -24,6 +25,54 @@ namespace {
 void Check(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
+}
+
+void MaterialSamplingRoundTrip() {
+    Scene scene;
+    auto& material = scene.CreateEntity("Paint").AddComponent<MeshRendererComponent>().material;
+    material.alphaMode = MaterialAlphaMode::Blend;
+    material.baseColorTexture = "paint.png";
+    auto& sampling = material.textureSampling;
+    sampling = {true, TextureAddressMode::Repeat, true, false, TextureMipSemantic::OpaqueColor};
+    std::string text;
+    Check(scene.SerializeToString(text), "serialize explicit color filtering");
+    Scene restored;
+    Check(restored.DeserializeFromString(text), "read explicit color filtering");
+    const auto read = [&] {
+        return restored.GetComponent<MeshRendererComponent>(1).material.textureSampling;
+    };
+    Check(read().mipSemantic == TextureMipSemantic::OpaqueColor && !read().normalMap &&
+              read().anisotropic && read().mipmaps &&
+              read().addressMode == TextureAddressMode::Repeat,
+          "sampling must preserve explicit alpha-independent mip filtering");
+    const std::array<uint8, 8> texels{255, 0, 0, 255, 0, 255, 0, 0};
+    std::vector<TextureMipLevel> mips;
+    Check(BuildTextureMipChain(2, 1, texels, TextureColorSpace::Srgb, false, mips, 0,
+                               read().mipSemantic) &&
+              mips.back().pixels[1] == 188,
+          "transparent green retains its contribution to an explicit opaque-color mip");
+    auto json = Json::parse(text);
+    auto& options = json["entities"][0]["components"]["mesh"]["sampling"];
+    options.erase("mip_semantic");
+    Check(restored.DeserializeFromString(json.dump()) &&
+              read().mipSemantic == TextureMipSemantic::Default,
+          "older scenes retain default sampling");
+    for (int value : {-1, 5, 256}) {
+        options["mip_semantic"] = value;
+        Check(!restored.DeserializeFromString(json.dump()) &&
+                  read().mipSemantic == TextureMipSemantic::Default,
+              "invalid mip semantics cannot replace the live scene");
+    }
+    options["mip_semantic"] = 0;
+    options["normal_map"] = 1;
+    Check(!restored.DeserializeFromString(json.dump()), "normal map flag must be boolean");
+    sampling.normalMap = true;
+    sampling.mipSemantic = TextureMipSemantic::NormalMean;
+    Check(scene.SerializeToString(text) && restored.DeserializeFromString(text) &&
+              read().normalMap && read().mipSemantic == TextureMipSemantic::NormalMean,
+          "packed normal filtering survives a corrected save");
+    sampling.mipSemantic = static_cast<TextureMipSemantic>(99);
+    Check(!scene.SerializeToString(text), "reject an unknown in-memory mip semantic");
 }
 
 void SceneInputIntegrity() {
@@ -951,6 +1000,7 @@ void Test() {
 
 int main() {
     try {
+        MaterialSamplingRoundTrip();
         SceneInputIntegrity();
         PhysicsSaveValidation();
         RenderOptionsRoundTrip();

@@ -67,13 +67,38 @@ float3 RestirDirectLighting(float4 reservoir, float3 position, float3 base, floa
            radiance.rgb * (max(radiance.w, 0.0f) * attenuation * attenuation * reservoir.y);
 }
 
-float RayDirectionalShadow(float3 position, float3 normal, bool contributes) {
+float RayDirectionalShadow(float3 position, float3 normal, bool contributes, bool primary) {
     const float visibility = DirectionalShadow(position, normal, contributes);
     const float3 towardSun = -gLights.direction.xyz;
     if (!RayEffect(1u) || visibility <= 0.0f || dot(normal, towardSun) <= 0.0f)
         return visibility;
     const float3 origin = BiasRayOrigin(position, normal, towardSun);
-    return RayOccluded(origin, towardSun, gScene.rayOptions.y) ? 0.0f : visibility;
+    const float radius = gScene.materialRasterScale.z;
+    const bool blocked = RayOccluded(origin, towardSun, gScene.rayOptions.y);
+    if (!primary || radius <= 0.0f)
+        return blocked ? 0.0f : visibility;
+    if (gScene.shadowOptions.x > 0.5f && visibility >= 1.0f && !blocked)
+        return 1.0f;
+
+    const float3 axis = abs(towardSun.y) < 0.95f ? float3(0, 1, 0) : float3(1, 0, 0);
+    const float3 tangent = normalize(cross(axis, towardSun));
+    const float3 bitangent = cross(towardSun, tangent);
+    float lit = blocked ? 0.0f : 1.0f;
+    for (int i = 0; i < 4; ++i) {
+        const float3 axisOffset = (i < 2 ? tangent : bitangent) * ((i & 1) == 0 ? radius : -radius);
+        lit += RayOccluded(origin, normalize(towardSun + axisOffset), gScene.rayOptions.y) ? 0.0f
+                                                                                           : 1.0f;
+    }
+    if (lit == 0.0f || lit == 5.0f)
+        return lit == 0.0f ? 0.0f : visibility;
+
+    // Only a mixed footprint needs the inner disk samples.
+    for (int i = 0; i < 20; ++i) {
+        const float2 disk = ShadowDiskTap(i, 20) * (0.92f * radius);
+        const float3 direction = normalize(towardSun + tangent * disk.x + bitangent * disk.y);
+        lit += RayOccluded(origin, direction, gScene.rayOptions.y) ? 0.0f : 1.0f;
+    }
+    return min(visibility, lit * 0.04f);
 }
 
 struct LuxRayHit {
@@ -298,7 +323,7 @@ float3 ShadeRayHit(float3 position, float3 normal, float3 view, LuxRayHit surfac
     const float roughness = clamp(surface.roughness, 0.045f, 1.0f);
     float3 radiance =
         Brdf(surface.base, surface.metal, roughness, normal, view, -gLights.direction.xyz) * sun;
-    radiance *= RayDirectionalShadow(position, normal, HasDirectLight(radiance));
+    radiance *= RayDirectionalShadow(position, normal, HasDirectLight(radiance), false);
     for (uint i = 0u; i < min(gLights.count.x, 16u); ++i) {
         const float4 light = gLights.pointPositionRadius[i];
         const float4 color = gLights.pointColorIntensity[i];
@@ -500,14 +525,14 @@ float3 RayEnvironmentLighting(float3 base, float metal, float roughness, float3 
     guide = float4(0, 0, 0, 0);
 #endif
     const float nv = saturate(dot(normal, view));
-    const float3 f0 = lerp(float3(0.04f, 0.04f, 0.04f), base, metal);
-    const float3 fresnel =
-        f0 + (max(float3(1.0f - roughness, 1.0f - roughness, 1.0f - roughness), f0) - f0) *
-                 pow(1.0f - nv, 5.0f);
+    const float3 f0 = lerp(MaterialDielectricF0(), base, metal);
+    const float3 fresnel = EnvironmentFresnel(f0, nv, roughness);
     const bool useIbl = gScene.options.y > 0.5f || gScene.skyLighting.x > 0.5f;
     const float3 diffuseWeight =
         (useIbl ? 1.0f - fresnel : float3(1.0f, 1.0f, 1.0f)) * (1.0f - metal) * base;
-    float3 irradiance = RayDiffuseEnvironment(bent) * diffuseVisibility;
+    float3 irradiance =
+        (useIbl ? SurfaceIrradiance(bent) : gScene.environment.rgb * gScene.environment.w) *
+        diffuseVisibility;
     const bool useCascades = RayEffect(64u);
     const bool traceDiffuse = RayEffect(8u);
     if (useCascades)
@@ -561,12 +586,7 @@ float3 RayEnvironmentLighting(float3 base, float metal, float roughness, float3 
             reflected = lerp(reflected, reflectedRay.rgb, weight);
         }
     }
-    float3 specularWeight = fresnel;
-    if (useIbl) {
-        const float2 brdf =
-            SampleLvlTex2D(gBrdfLut, gSamplerTrilinearClamp, float2(nv, roughness), 0.0f).rg;
-        specularWeight = f0 * brdf.x + brdf.y;
-    }
+    const float3 specularWeight = useIbl ? EnvironmentSpecular(f0, nv, roughness) : fresnel;
     return diffuseWeight * irradiance + reflected * specularWeight;
 }
 

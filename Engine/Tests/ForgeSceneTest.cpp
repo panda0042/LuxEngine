@@ -161,7 +161,67 @@ void FogAndGlassAntialiasing() {
           "fog attenuates the scene while spatial AA acts only near the opaque edge");
 
     settings.fog.density = 0;
+    double wireX = .5;
+    const auto wire = [&](GpuFrameCapture& image) {
+        return CaptureFrame(session, image, [&] {
+            if (!session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            context.BeginScene(camera, SceneRenderView(settings, 1));
+            Material3D wall;
+            wall.albedoColor = {0, 0, 0, 1};
+            context.DrawMesh(plane, Mat4::Translate({0, 0, -5}) * Mat4::Scale({12, 12, 1}), wall);
+            const auto pixel = 8.0 * std::tan(ToRadians(30)) / 128.0;
+            wall.albedoColor = {1, 1, 1, 1};
+            context.DrawMesh(
+                plane, Mat4::Translate({pixel * wireX, 0, -4}) * Mat4::Scale({pixel, 8, 1}), wall);
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        });
+    };
+    GpuFrameCapture wireAA, wireRaw;
+    if (!wire(wireAA))
+        return Check(false, "filtered wire capture");
     settings.screenSpaceAntialiasing = false;
+    if (!wire(wireRaw))
+        return Check(false, "unfiltered wire capture");
+    const auto sharp = At(wireRaw, .5f, .5f)[0];
+    const auto filtered = At(wireAA, .5f, .5f)[0];
+    std::printf("  one pixel wire %d -> %d\n", sharp, filtered);
+    Check(sharp > 150 && filtered >= sharp - 10,
+          "spatial antialiasing preserves straight one-pixel details");
+    settings.physicallyBasedBloom = true;
+    settings.bloomIntensity = 1;
+    settings.bloomScatter = 0;
+    settings.bloomFireflySuppression = 0;
+    const auto centroid = [](const GpuFrameCapture& image) {
+        double total = 0, weighted = 0;
+        for (uint32 x = 0; x < image.width; ++x) {
+            const double luma = Pixel(image, x, image.height / 2)[0] / 255.;
+            const double linear =
+                luma <= .04045 ? luma / 12.92 : std::pow((luma + .055) / 1.055, 2.4);
+            weighted += x * linear;
+            total += linear;
+        }
+        return weighted / std::max(1e-6, total);
+    };
+    GpuFrameCapture firstWire, secondWire;
+    if (!wire(firstWire))
+        return Check(false, "first bloom wire capture");
+    settings.screenSpaceAntialiasing = true;
+    if (!wire(wireAA))
+        return Check(false, "HDR spatial edge capture");
+    Check(std::abs(At(firstWire, .5f, .5f)[0] - At(wireAA, .5f, .5f)[0]) <= 10,
+          "spatial AA protects a one-pixel feature during physical bloom");
+    settings.screenSpaceAntialiasing = false;
+    wireX += 1.;
+    if (!wire(secondWire))
+        return Check(false, "second bloom wire capture");
+    const auto shift = centroid(secondWire) - centroid(firstWire);
+    std::printf("  one pixel physical bloom shift %.4f\n", shift);
+    Check(std::abs(shift - 1.) < .08,
+          "physical bloom follows a single pixel without a two-pixel snap");
+    settings.bloomIntensity = 0;
+    settings.physicallyBasedBloom = false;
     settings.temporalAntialiasing = true;
     GpuFrameCapture opaque, glass, movedGlass, foggedGlass;
     if (!capture(opaque) || !capture(glass, 1))

@@ -12,6 +12,8 @@ GPU_CASES = {
     "Runtime_gltf_gpu", "Runtime_scene_management_gpu", "Runtime_material_streaming_gpu",
     "Forge_drawing", "Forge_meshes", "Forge_material_textures", "Forge_scene_submission",
     "Forge_gpu_visibility", "Forge_diagnostics", "Forge_object_motion", "Editor_gltf_player",
+    "Forge_scene_descriptors", "Forge_taa_quality", "Forge_postfx", "Forge_nvidia_dlss",
+    "Forge_ray_traced_lighting", "Forge_virtual_shadow_map",
     "Engine_render_lifetime", "Engine_hdr", "Engine_shadows", "Engine_longrun",
     "SampleFrontierCounty_smoke", "SampleAsterRidge_winter", "SampleHaeundae_capture",
     "SampleLakesideOcean_showcase_smoke", "Editor_haeundae", "Runtime_haeundae",

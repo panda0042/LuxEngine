@@ -47,7 +47,7 @@ float3 AerialPerspective(float3 radiance,float3 pos) {
 float SurfaceDirectionalShadow(float3 position, float3 normal, bool contributes)
 {
 #ifdef LUX_RAY_QUERY
-    return CloudVisibility(position) * RayDirectionalShadow(position, normal, contributes) * (RayEffect(1u) ? 1.0f : ScreenContactShadow(position, normal));
+    return CloudVisibility(position) * RayDirectionalShadow(position, normal, contributes, true) * (RayEffect(1u) ? 1.0f : ScreenContactShadow(position, normal));
 #else
     return CloudVisibility(position) * DirectionalShadow(position, normal, contributes) * ScreenContactShadow(position, normal);
 #endif

@@ -471,6 +471,11 @@ Json ComponentData(const Scene& scene, uint32 id,
             {"mipmaps", component->material.textureSampling.mipmaps},
             {"address", static_cast<int>(component->material.textureSampling.addressMode)},
             {"anisotropic", component->material.textureSampling.anisotropic}};
+        const auto& sampling = component->material.textureSampling;
+        if (sampling.normalMap)
+            value["sampling"]["normal_map"] = true;
+        if (sampling.mipSemantic != TextureMipSemantic::Default)
+            value["sampling"]["mip_semantic"] = static_cast<int>(sampling.mipSemantic);
         components["mesh"] = std::move(value);
     }
     if (const auto* component = scene.TryGetComponent<ModelAnimationComponent>(id)) {
@@ -1422,6 +1427,18 @@ bool Scene::DeserializeJson(const std::string& data) {
                         RequireValidScene(address >= 0 && address <= 1);
                         component.material.textureSampling.addressMode =
                             static_cast<TextureAddressMode>(address);
+                        if (sampling.contains("normal_map"))
+                            ReadJsonValue(sampling.at("normal_map"),
+                                          component.material.textureSampling.normalMap);
+                        if (sampling.contains("mip_semantic")) {
+                            int semantic = 0;
+                            ReadJsonValue(sampling.at("mip_semantic"), semantic);
+                            RequireValidScene(
+                                semantic >= 0 &&
+                                semantic <= static_cast<int>(TextureMipSemantic::OpaqueColor));
+                            component.material.textureSampling.mipSemantic =
+                                static_cast<TextureMipSemantic>(semantic);
+                        }
                     }
                     if (value.contains("specular_antialiasing"))
                         ReadJsonValue(value.at("specular_antialiasing"),
