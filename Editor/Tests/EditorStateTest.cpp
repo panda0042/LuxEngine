@@ -57,7 +57,7 @@ struct ProjectFixture {
     }
 };
 
-void OpenViaMenu(EditorWindow& window, const fs::path& scene) {
+void OpenViaMenu(EditorWindow& window, const fs::path& file, const char* actionName = "openScene") {
     LuxUI::Timer chooser;
     bool configured = false, accepted = false, timedOut = false, inputAvailable = false;
     const auto start = std::chrono::steady_clock::now();
@@ -73,31 +73,31 @@ void OpenViaMenu(EditorWindow& window, const fs::path& scene) {
             return;
         if (!configured) {
             configured = true;
-            dialog->setDirectory(Q(scene.parent_path()));
+            dialog->setDirectory(Q(file.parent_path()));
             auto* filename = dialog->findChild<LuxUI::LineEdit*>(LUX_UI_TEXT("fileNameEdit"));
             inputAvailable = filename != nullptr;
             if (!filename) {
                 dialog->reject();
                 return;
             }
-            LuxUI::Object::connect(dialog, &LuxUI::FileDialog::accepted, &window,
+            LuxUI::Object::connect(dialog, &LuxUI::FileDialog::accepted, &chooser,
                                    [&] { accepted = true; });
             filename->setFocus();
-            filename->setText(Q(scene));
+            filename->setText(Q(file));
             return;
         }
         const auto selected = dialog->selectedFiles();
         if (selected.size() == 1 && LuxUI::FileInfo(selected.front()).canonicalFilePath() ==
-                                        LuxUI::FileInfo(Q(scene)).canonicalFilePath())
+                                        LuxUI::FileInfo(Q(file)).canonicalFilePath())
             LuxUI::MetaObject::invokeMethod(dialog, "accept", LuxUI::Flags::DirectConnection);
     });
     chooser.start(5);
-    auto* action = window.findChild<LuxUI::Action*>("openScene");
-    Check(action, "scene open action exists");
+    auto* action = window.findChild<LuxUI::Action*>(actionName);
+    Check(action && action->isEnabled(), "file open action is available");
     action->trigger();
-    Check(!timedOut, "scene chooser did not accept the existing fixture file within ten seconds");
-    Check(inputAvailable, "non-native scene chooser exposes its filename input");
-    Check(configured && accepted, "scene chooser accepted the exact requested file");
+    Check(!timedOut, "file chooser did not accept the existing fixture file within ten seconds");
+    Check(inputAvailable, "non-native file chooser exposes its filename input");
+    Check(configured && accepted, "file chooser accepted the exact requested file");
 }
 
 void DropScene(EditorWindow& window, const fs::path& path) {
@@ -395,12 +395,8 @@ void TestReopenCurrentProject(LuxUI::Application& app) {
     int discardPrompts = 0, errors = 0;
     LuxUI::Timer answer;
     LuxUI::Object::connect(&answer, &LuxUI::Timer::timeout, &app, [&] {
-        if (auto* dialog =
-                qobject_cast<LuxUI::FileDialog*>(LuxUI::Application::activeModalWidget())) {
-            dialog->selectFile(Q(fixture.project.GetFile()));
-            LuxUI::MetaObject::invokeMethod(dialog, "accept", LuxUI::Flags::DirectConnection);
-        } else if (auto* message =
-                       qobject_cast<LuxUI::MessageBox*>(LuxUI::Application::activeModalWidget())) {
+        if (auto* message =
+                qobject_cast<LuxUI::MessageBox*>(LuxUI::Application::activeModalWidget())) {
             if (auto* button = message->button(cancelReopen ? LuxUI::MessageBox::Cancel
                                                             : LuxUI::MessageBox::No)) {
                 ++discardPrompts;
@@ -412,14 +408,12 @@ void TestReopenCurrentProject(LuxUI::Application& app) {
         }
     });
     answer.start(5);
-    auto* action = window->findChild<LuxUI::Action*>("openProject");
-    Check(action && action->isEnabled(), "project open action is available");
-    action->trigger();
+    OpenViaMenu(*window, fixture.project.GetFile(), "openProject");
     Check(discardPrompts == 1 && errors == 0 && document.GetActiveTabId() == startTab &&
               document.IsDirty(secondaryTab) && window->GetRuntimeScene() == runtime,
           "cancelling project reopen preserves the existing tabs and preview");
     cancelReopen = false;
-    action->trigger();
+    OpenViaMenu(*window, fixture.project.GetFile(), "openProject");
     answer.stop();
     const auto entities = document.GetScene().GetEntities();
     Check(discardPrompts == 2 && errors == 0 && !window->GetRuntimeScene() &&
@@ -461,12 +455,8 @@ void TestRestoreOpenedProject(LuxUI::Application& app) {
     int discardPrompts = 0, restorePrompts = 0, errors = 0;
     LuxUI::Timer answer;
     LuxUI::Object::connect(&answer, &LuxUI::Timer::timeout, &app, [&] {
-        if (auto* dialog =
-                qobject_cast<LuxUI::FileDialog*>(LuxUI::Application::activeModalWidget())) {
-            dialog->selectFile(Q(backup));
-            LuxUI::MetaObject::invokeMethod(dialog, "accept", LuxUI::Flags::DirectConnection);
-        } else if (auto* message =
-                       qobject_cast<LuxUI::MessageBox*>(LuxUI::Application::activeModalWidget())) {
+        if (auto* message =
+                qobject_cast<LuxUI::MessageBox*>(LuxUI::Application::activeModalWidget())) {
             if (message->text().contains(LUX_UI_TEXT("저장하지 않은"))) {
                 ++discardPrompts;
                 message->button(LuxUI::MessageBox::No)->click();
@@ -480,9 +470,7 @@ void TestRestoreOpenedProject(LuxUI::Application& app) {
         }
     });
     answer.start(5);
-    auto* action = window->findChild<LuxUI::Action*>("restoreProject");
-    Check(action && action->isEnabled(), "project restore action is available");
-    action->trigger();
+    OpenViaMenu(*window, backup, "restoreProject");
     answer.stop();
     const auto entities = document.GetScene().GetEntities();
     LuxEngine::Scene disk, secondary;
