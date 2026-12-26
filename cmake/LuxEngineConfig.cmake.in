@@ -1,4 +1,5 @@
 @PACKAGE_INIT@
+include("${CMAKE_CURRENT_LIST_DIR}/LuxMsvcNinjaDeps.cmake")
 set(LuxEngine_RUNTIME_DIR "${PACKAGE_PREFIX_DIR}/bin")
 set(LuxEngine_RENDERER_DATA_DIR "${PACKAGE_PREFIX_DIR}/share/LuxEngine/renderer")
 set(LuxEngine_MANAGED_DIR "${PACKAGE_PREFIX_DIR}/share/LuxEngine/managed")

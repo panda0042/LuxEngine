@@ -3,7 +3,8 @@ param(
     [string]$BuildDir = "build/local",
     [string]$SdkPrefix = "",
     [string]$SdkArchive = "",
-    [string]$DepsDir = "C:/LuxDeps"
+    [string]$DepsDir = "C:/LuxDeps",
+    [switch]$CheckNinja
 )
 
 . (Join-Path $PSScriptRoot "Utf8.ps1")
@@ -132,6 +133,13 @@ try {
     Write-Host "Running $debugExe..."
     & $debugExe
     if ($LASTEXITCODE -ne 0) { throw "MinimalGame.exe (Debug) execution failed: exit code $LASTEXITCODE" }
+
+    if ($CheckNinja) {
+        $fixture = Join-Path $root 'cmake/tests/SdkNinjaDependencies.cmake'
+        $work = Join-Path $consumerTestDir 'Ninja Header Dependencies'
+        & $cmakeExe "-DSDK_PREFIX=$SdkPrefix" "-DTEST_ROOT=$work" -P $fixture
+        if ($LASTEXITCODE -ne 0) { throw "Ninja did not track an indirect consumer header" }
+    }
 
     Write-Host "`n=== SDK Relocation & MinimalGame Verification: ALL PASSED ==="
 }

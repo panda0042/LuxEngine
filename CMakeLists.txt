@@ -2,9 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 
 project(LuxEngine VERSION 0.1.0 LANGUAGES CXX C)
 
-if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_GENERATOR MATCHES "^Ninja")
-    include(cmake/LuxMsvcNinjaDeps.cmake)
-endif()
+include(cmake/LuxMsvcNinjaDeps.cmake)
 
 # -------------------------------------------------------------
 # C++20 Standard Configuration
@@ -140,11 +138,13 @@ install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/LuxEngineConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/LuxEngineConfigVersion.cmake"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/LuxStage.cmake"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/LuxMsvcNinjaDeps.cmake"
     DESTINATION lib/cmake/LuxEngine
 )
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/LuxEngineConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/LuxEngineConfigVersion.cmake"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/LuxStage.cmake"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/LuxMsvcNinjaDeps.cmake"
     DESTINATION cmake/LuxEngine
 )
