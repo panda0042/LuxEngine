@@ -870,10 +870,7 @@ bool Scene::SerializeToString(std::string& output) {
         std::vector<uint32> ids(entities_.begin(), entities_.end());
         std::sort(ids.begin(), ids.end());
         const auto firstFreeId = ids.empty() ? 1u : ids.back() + 1;
-        if (nextEntityId_ > firstFreeId && std::any_of(ids.begin(), ids.end(), [&](const auto id) {
-                const auto* reference = TryGetComponent<SceneReferenceComponent>(id);
-                return reference && !reference->suspended.empty();
-            }))
+        if (nextEntityId_ > firstFreeId)
             root["next_entity_id"] = nextEntityId_;
         for (auto id : ids) {
             auto components = ComponentData(*this, id, nullptr);
@@ -1221,6 +1218,7 @@ bool Scene::DeserializeJson(const std::string& data) {
         const auto& entities = root.at("entities");
         RequireValidScene(entities.is_array() && entities.size() <= MaxEntities);
         std::set<uint32> ids;
+        uint32 lastReferencedId = 0;
         for (const auto& item : entities) {
             currentEntity = 0;
             componentName.clear();
@@ -1250,6 +1248,11 @@ bool Scene::DeserializeJson(const std::string& data) {
                     if (value.contains("fields"))
                         RequireValidScene(
                             DeserializeScriptFields(value.at("fields").dump(), component.fields));
+                    for (const auto& [field, fieldValue] : component.fields) {
+                        const auto* ref = std::get_if<ScriptEntityReference>(&fieldValue);
+                        if (ref && !ref->identity && ref->id < std::numeric_limits<uint32>::max())
+                            lastReferencedId = std::max(lastReferencedId, ref->id);
+                    }
                     entity.AddComponent<ScriptComponent>(std::move(component));
                 } else if (name == "tag") {
                     TagComponent component;
@@ -1637,6 +1640,8 @@ bool Scene::DeserializeJson(const std::string& data) {
             ReadJsonValue(root.at("next_entity_id"), nextId);
             RequireValidScene(nextId >= parsed.nextEntityId_);
             parsed.nextEntityId_ = nextId;
+        } else {
+            parsed.nextEntityId_ = std::max(parsed.nextEntityId_, lastReferencedId + 1);
         }
         if (!parsed.ValidateForSerialization())
             throw std::runtime_error(parsed.GetLastSerializationError());

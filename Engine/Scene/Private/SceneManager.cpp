@@ -629,7 +629,7 @@ struct SceneManager::State {
 
     struct StreamJob {
         Scene* owner = nullptr;
-        std::weak_ptr<int> lifetime;
+        std::weak_ptr<void> lifetime;
         uint32 root = 0;
         std::string path;
         std::future<StreamLoad> future;
@@ -638,7 +638,7 @@ struct SceneManager::State {
 
     struct FailedStream {
         Scene* owner = nullptr;
-        std::weak_ptr<int> lifetime;
+        std::weak_ptr<void> lifetime;
         uint32 root = 0;
         std::string path;
         std::chrono::steady_clock::time_point retry;
@@ -654,7 +654,7 @@ struct SceneManager::State {
     std::vector<StreamJob> streams;
     std::vector<FailedStream> failedStreams;
     SceneStreamingStats streamingStats;
-    std::weak_ptr<int> observerLifetime;
+    std::weak_ptr<void> observerLifetime;
     Vec3 lastObserver;
 
     void Store(std::map<std::string, CacheEntry>& cache, const std::string& key, std::string data,
@@ -1705,9 +1705,8 @@ bool SceneManager::UpdateStreamingImpl(Scene& target, Vec3 observer, bool spatia
         if (!finite(observer) || !finite(observer + lookAhead))
             throw std::runtime_error("스트리밍 관찰 좌표가 올바르지 않습니다.");
         if (spatial) {
-            const auto lifetime = target.Lifetime();
-            if (lookAhead.Dot(lookAhead) == 0 &&
-                state_->observerLifetime.lock() == lifetime.lock()) {
+            const auto& lifetime = target.lifetime_;
+            if (lookAhead.Dot(lookAhead) == 0 && state_->observerLifetime.lock() == lifetime) {
                 const auto movement = observer - state_->lastObserver;
                 const auto length = std::hypot(movement.x, movement.y, movement.z);
                 if (length > 0 && length < 100)
@@ -1817,7 +1816,7 @@ bool SceneManager::UpdateStreamingImpl(Scene& target, Vec3 observer, bool spatia
                     state_->streams.size() >= MaxPendingStreamRegions)
                     continue;
                 state_->streams.push_back({&target,
-                                           target.Lifetime(),
+                                           target.lifetime_,
                                            root,
                                            pathText,
                                            LoadStreamAsync(path, root, reference),
@@ -1826,7 +1825,7 @@ bool SceneManager::UpdateStreamingImpl(Scene& target, Vec3 observer, bool spatia
             }
             const auto defer = [&](const std::string& reason) {
                 state_->failedStreams.push_back(
-                    {&target, target.Lifetime(), root, pathText, now + std::chrono::seconds(3)});
+                    {&target, target.lifetime_, root, pathText, now + std::chrono::seconds(3)});
                 if (error.empty())
                     error = reason;
             };
@@ -1891,7 +1890,7 @@ bool SceneManager::UpdateStreamingImpl(Scene& target, Vec3 observer, bool spatia
                         error = failure.what();
                     const auto& reference = target.GetComponent<SceneReferenceComponent>(root);
                     state_->failedStreams.push_back(
-                        {&target, target.Lifetime(), root,
+                        {&target, target.lifetime_, root,
                          source ? source->source.scene->GetSourcePath() : reference.path,
                          now + std::chrono::seconds(3), !source});
                 }

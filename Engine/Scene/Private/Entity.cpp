@@ -2,7 +2,7 @@
 
 namespace LuxEngine {
 Entity::Entity(uint32 id, Scene* scene)
-    : id_(id), scene_(scene), lifetime_(scene ? scene->Lifetime() : std::weak_ptr<int>{}) {}
+    : id_(id), scene_(scene), lifetime_(scene ? scene->lifetime_ : nullptr) {}
 
 uint32 Entity::GetId() const {
     return id_;

@@ -49,6 +49,14 @@ Scene::Scene()
 
 Scene::~Scene() = default;
 
+void Scene::BeginImportedGeneration() {
+    lifetime_ = std::make_shared<Generation>();
+    ++*scriptLifetime_;
+    renderInstanceScope_ = nextRenderInstanceScope.fetch_add(1, std::memory_order_relaxed);
+    collisionEvents2D_.clear();
+    collisionEvents3D_.clear();
+}
+
 uint64 Scene::GetRenderInstanceId(uint32 id) const {
     return (static_cast<uint64>(renderInstanceScope_) << 32) | id;
 }
@@ -1788,8 +1796,8 @@ bool Scene::DeserializeStream(std::istream& in, const std::string& source,
 }
 
 void Scene::AdoptLoadedScene(Scene& parsed) {
-    auto nextLifetime = std::make_shared<int>(0);
-    auto nextScriptLifetime = std::make_shared<int>(0);
+    auto nextLifetime = std::make_shared<Generation>();
+    auto nextScriptLifetime = std::make_shared<uint64>(0);
     pools_.swap(parsed.pools_);
     entities_.swap(parsed.entities_);
     referenceIdentities_.swap(parsed.referenceIdentities_);
@@ -1943,7 +1951,7 @@ void Scene::RefreshScriptReferenceIds() {
 }
 
 std::weak_ptr<int> Scene::Lifetime() const {
-    return lifetime_;
+    return lifetime_->observer;
 }
 
 void Scene::RequireAlive(uint32 id) const {
