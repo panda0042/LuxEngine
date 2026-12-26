@@ -6,6 +6,9 @@
 #include "LuxRadianceCascadesLighting.h"
 
 bool RayEffect(uint effect) {
+#if defined(DIRECT3D12)
+    effect &= LUX_DXR_SCENE_EFFECTS | LUX_DXR_DIFFUSE_FILTER | LUX_DXR_SPECULAR_FILTER;
+#endif
     return (uint(gScene.rayOptions.x) & effect) != 0u;
 }
 
@@ -172,10 +175,13 @@ LuxRayIntersection QuerySurfaceIntersection(float3 origin, float3 direction) {
     ray.TMax = gScene.rayOptions.y;
     RayQueryClosestHit(gRayScene, RAY_TRAVERSAL_FLAG_DEFAULT, LUX_TRIANGLE_RAY_FLAGS, ray, 0x3u,
                        hit);
+#if !defined(DIRECT3D12)
     RayQueryBeginForEachCandidate(hit) {
         RayQueryProceed(hit);
     }
-    RayQueryEndForEachCandidate(hit) if (RayQueryIsHitTriangle(hit)) {
+    RayQueryEndForEachCandidate(hit)
+#endif
+        if (RayQueryIsHitTriangle(hit)) {
         result.instance = LUX_RAY_INSTANCE_STRIDE * RayQueryInstanceID(hit);
         const uint primitive =
             asuint(gRayInstances[result.instance + 1u].z) + RayQueryPrimitiveIndex(hit);
@@ -551,7 +557,7 @@ float3 RayEnvironmentLighting(float3 base, float metal, float roughness, float3 
         const float3 a = TraceRayRadiance(origin, first, 1.0f, 1u).rgb;
         float3 bounce;
 #if defined(DIRECT3D12)
-        if (RayEffect(512u))
+        if (RayEffect(LUX_DXR_DIFFUSE_FILTER))
             bounce = FilterDiffuseQuad(a, position, normal);
         else
 #endif
@@ -572,7 +578,7 @@ float3 RayEnvironmentLighting(float3 base, float metal, float roughness, float3 
     if (RayEffect(2u)) {
         float weight = 1.0f - smoothstep(0.25f, 0.85f, roughness);
 #if defined(DIRECT3D12)
-        if (RayEffect(1024u) && useIbl) {
+        if (RayEffect(LUX_DXR_SPECULAR_FILTER) && useIbl) {
             const float gloss = 1.0f - smoothstep(.24f, .48f, roughness);
             weight *= lerp(gloss, 1.0f, smoothstep(.05f, .5f, metal));
         }

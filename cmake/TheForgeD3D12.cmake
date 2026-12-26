@@ -204,3 +204,39 @@ file(WRITE "${LUX_FORGE_CONFIG_DIR}/Direct3D12.c.tmp" "${_forge_d3d12}")
 configure_file("${LUX_FORGE_CONFIG_DIR}/Direct3D12.c.tmp" "${LUX_FORGE_CONFIG_DIR}/Direct3D12.c" COPYONLY)
 list(REMOVE_ITEM LUX_FORGE_SOURCES "${TF}/Graphics/Direct3D12/Direct3D12.c")
 list(APPEND LUX_FORGE_SOURCES "${LUX_FORGE_CONFIG_DIR}/Direct3D12.c")
+
+# Keep the private acceleration structure layout and instance flag conversion inside The Forge.
+file(CONFIGURE OUTPUT "${LUX_FORGE_CONFIG_DIR}/LuxD3D12Raytracing.c" CONTENT [[
+#include "Graphics/Direct3D12/Direct3D12Raytracing.c"
+
+bool luxForgeRefreshDxrInstances(AccelerationStructure* scene, const AccelerationStructureDesc* desc)
+{
+#ifdef D3D12_RAYTRACING_AVAILABLE
+    if (scene->mType != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL ||
+        scene->mDescCount != desc->mTop.mDescCount ||
+        scene->mFlags != util_to_dx_acceleration_structure_build_flags(desc->mFlags) ||
+        !scene->pScratchBuffer || !scene->pInstanceDescBuffer || !scene->pInstanceDescBuffer->pCpuMappedAddress)
+        return false;
+
+    D3D12_RAYTRACING_INSTANCE_DESC* dst = scene->pInstanceDescBuffer->pCpuMappedAddress;
+    for (uint32_t i = 0; i < scene->mDescCount; ++i)
+    {
+        const AccelerationStructureInstanceDesc* src = &desc->mTop.pInstanceDescs[i];
+        D3D12_RAYTRACING_INSTANCE_DESC instance = {
+            .InstanceID = src->mInstanceID,
+            .InstanceMask = src->mInstanceMask,
+            .InstanceContributionToHitGroupIndex = src->mInstanceContributionToHitGroupIndex,
+            .Flags = util_to_dx_instance_flags(src->mFlags),
+            .AccelerationStructure = COM_CALL(GetGPUVirtualAddress, src->pBottomAS->pASBuffer->mDx.pResource),
+        };
+        memcpy(instance.Transform, src->mTransform, sizeof(instance.Transform));
+        memcpy(&dst[i], &instance, sizeof(instance));
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+]])
+list(REMOVE_ITEM LUX_FORGE_SOURCES "${TF}/Graphics/Direct3D12/Direct3D12Raytracing.c")
+list(APPEND LUX_FORGE_SOURCES "${LUX_FORGE_CONFIG_DIR}/LuxD3D12Raytracing.c")

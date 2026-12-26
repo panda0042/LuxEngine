@@ -647,6 +647,98 @@ void SceneDescriptors() {
     }
 }
 
+static void MatteBlendPipelines(Session& session, SDL_SharedObject* module) {
+    const auto draws =
+        reinterpret_cast<uint32 (*)()>(SDL_LoadFunction(module, "LuxForgeTestMatteBlendDraws"));
+    const auto fail = SDL_LoadFunction(module, "LuxForgeTestFailNextMatteBlend");
+    if (!draws || !fail)
+        return Check(false, "matte blend pipeline probes available");
+
+    Renderer3D::Context context(&session.gpu);
+    PerspectiveCamera camera(ToRadians(60), 4. / 3., .1, 100);
+    camera.SetPosition({0, 0, 0});
+    camera.SetTarget({0, 0, -1});
+    Render3DSettings settings;
+    settings.sun.direction = {-.5, -.4, -1};
+    settings.sun.intensity = 3;
+    settings.shadowResolution = 1024;
+    settings.shadowLightAngularRadius = .015f;
+    settings.rayTracing.shadows = settings.rayTracing.indirectDiffuse = true;
+    settings.rayTracing.reflections = settings.rayTracing.denoiser = true;
+    Material3D matte;
+    matte.alphaMode = MaterialAlphaMode::Blend;
+    matte.roughness = 1;
+    matte.albedoColor = {.8f, .4f, .3f, .6f};
+    matte.emissive = {.02, .04, .08};
+    GpuFrameCapture frame;
+    const auto capture = [&](const Material3D* overlay, bool mixed = false) {
+        if (!ValidateRender3DSettings(settings))
+            return false;
+        const auto draw = [&] {
+            if (!session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            context.BeginScene(camera, SceneRenderView(settings, 1));
+            context.DrawMesh(Mat4::Translate({0, 0, -5}), Material3D{});
+            if (overlay)
+                context.DrawMesh(Mat4::Translate({0, 0, -3}), *overlay);
+            if (mixed)
+                context.DrawMesh(Mat4::Translate({.2, 0, -2}), matte);
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        };
+        return CaptureFrame(session, frame, draw) &&
+               session.gpu.GetFrameStats().rayTracedPasses == 1;
+    };
+    const auto preparationStart = SDL_GetTicks();
+    do {
+        if (!capture(nullptr))
+            return Check(false, "prepare the environment for the blend comparison");
+    } while (!context.IsEnvironmentReady() && SDL_GetTicks() - preparationStart < 20000);
+    if (!context.IsEnvironmentReady() || !capture(nullptr) || frame.rgba.empty())
+        return Check(false, "capture the opaque background for the blend comparison");
+    const auto background = frame.rgba;
+    const auto start = draws();
+    fail();
+    if (!capture(&matte) || frame.rgba.empty() || frame.rgba == background)
+        return Check(false, "matte pipeline failure keeps the general DXR path");
+    const auto reference = frame.rgba;
+    Check(draws() == start, "failed specialization draws through the general pipeline");
+    const auto matchesReference = [&] {
+        return frame.rgba.size() == reference.size() &&
+               std::equal(reference.begin(), reference.end(), frame.rgba.begin(),
+                          [](uint8 a, uint8 b) { return std::abs(int(a) - int(b)) <= 1; });
+    };
+    for (int i = 1; i < 60; ++i) {
+        if (!capture(&matte) || draws() != start || !matchesReference())
+            return Check(false, "missing shader keeps the general pipeline until the retry frame");
+    }
+    Check(capture(&matte) && draws() == start + 1 && matchesReference(),
+          "retry shades both faces within one channel step of the general pipeline");
+    auto other = matte;
+    other.roughness = .8f;
+    Check(capture(&other, true) && draws() == start + 2,
+          "glossy and matte overlays sharing textures retain their own pipelines");
+    other = matte;
+    other.metallic = .2f;
+    Check(capture(&other) && draws() == start + 2, "metallic overlays keep their reflections");
+    other = matte;
+    other.surface.emplace();
+    Check(capture(&other) && draws() == start + 2, "authored surface lobes use general shading");
+    other = matte;
+    other.wettingResponse = 1;
+    settings.surfaceWetness = 1;
+    Check(capture(&other) && draws() == start + 2, "wet overlays keep the rain film");
+    settings.surfaceWetness = 0;
+    settings.postDebugView = PostDebugView::WorldNormal;
+    Check(capture(&matte) && draws() == start + 2, "diagnostics use general shading");
+    settings.postDebugView = PostDebugView::Off;
+    Check(capture(&matte) && draws() == start + 3 && !session.gpu.GetCounters().validationErrors,
+          "matte pipeline can be reused after mixed draws and diagnostics");
+    matte.albedoColor.w = 0;
+    Check(capture(&matte) && frame.rgba == background,
+          "zero-alpha matte fragments leave the background unchanged");
+}
+
 void TemporalPipelineSelection(bool mixed) {
     Session session(192, 144, {}, true);
     if (!session.ok)
@@ -689,6 +781,7 @@ void TemporalPipelineSelection(bool mixed) {
             if (blend) {
                 Material3D overlay;
                 overlay.alphaMode = MaterialAlphaMode::Blend;
+                overlay.roughness = mixed ? 1.f : .5f;
                 overlay.albedoColor = {1, 0, 0, .5f};
                 context.DrawMesh(Mat4::Translate({0, 0, -2}), overlay);
             }
@@ -735,6 +828,7 @@ void TemporalPipelineSelection(bool mixed) {
     const auto raster = count();
     Check(capture() && count() == raster && !session.gpu.GetCounters().validationErrors,
           "stable raster frames reuse pipelines without validation errors");
+    MatteBlendPipelines(session, module);
     SDL_UnloadObject(module);
 }
 #endif

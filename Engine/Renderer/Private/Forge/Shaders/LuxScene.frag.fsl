@@ -1126,6 +1126,15 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
     if (gDraw.options.y <= 0.5f)
         return float4(0, 0, 0, 1);
 #endif
+    float2 materialUV = In.uv;
+    TriplanarProjection projection;
+#ifdef LUX_RAY_MATTE_BLEND
+    const uint maps = 0u, debug = 0u;
+    const bool palette = false, triplanar = false;
+    float4 color = In.color * SampleMaterial(gTexture, materialUV);
+    if (color.a == 0.0f)
+        discard;
+#else
     const uint maps = uint(round(gDraw.options.w));
 #ifndef LUX_RAY_QUERY
     if (maps == 2048u && gScene.shadowMetrics.w == 0.0f && gLights.count.x == 0u &&
@@ -1148,7 +1157,6 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
     }
 #endif
     float weight = (maps & 16u) != 0u ? saturate(In.color.a) : 0.0f;
-    float2 materialUV = In.uv;
     const bool palette = (maps & 256u) != 0u;
     if (!palette && (gDraw.relief.z > 0.5f || gDraw.relief.w > 0.5f)) {
         const float2 dx = ddx(In.uv), dy = ddy(In.uv);
@@ -1172,7 +1180,6 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
         }
     }
     const bool triplanar = gDraw.projectionOptions.x > 0.0f;
-    TriplanarProjection projection;
     float4 texel;
     if (triplanar) {
         projection = MakeTriplanar(In.objectPosition, In.normal);
@@ -1210,6 +1217,7 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
     const uint debug = uint(gScene.shadowMetrics.w);
     if (debug == 0u && gDraw.options.y > 1.5f && gDraw.water.w <= 1.0f && color.a == 0.0f)
         discard;
+#endif
     const bool authoredNormal = dot(In.normal, In.normal) > 1e-10f;
     const float3 faceNormal = authoredNormal ? In.normal : cross(ddy(In.world), ddx(In.world));
     const float lenSq = dot(faceNormal, faceNormal);
@@ -1225,13 +1233,17 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
         }
     }
     const float3 waveNormal = normal;
+    float foamDetail = 1.0f;
+    float3 coatNormal = normal;
+#ifdef LUX_RAY_MATTE_BLEND
+    const uint extraMaps = 0u;
+    const float3 surfaceTangent = float3(0, 0, 0);
+#else
     float paletteRoughness = 1.0f;
     float normalLength=1.0f;
     float coastalNormalVariance = 0.0f;
-    float foamDetail = 1.0f;
     const uint extraMaps = uint(gDraw.specular.w);
     float3 surfaceTangent = abs(normal.y) < .9f ? normalize(cross(float3(0,1,0), normal)) : normalize(cross(float3(1,0,0), normal));
-    float3 coatNormal = normal;
     const float2 detailUV = materialUV * gDraw.optics.w;
     const bool coastalWater = gDraw.water.w > 1.0f && gScene.waterReflection.w >= 1.0f;
     if (palette)
@@ -1290,6 +1302,7 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
             }
         }
     }
+#endif
     // Derivative fallback normals already face the viewer. Authored/normal-mapped normals
     // retain the mesh's outward orientation and must be reversed for a double-sided back face.
     if (authoredNormal && gDraw.materialOptions.w > 0.5f && !frontFacing) {
@@ -1304,6 +1317,7 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
             return (diagnostic);
     }
     const uint pointCount = min(gLights.count.x, 16u);
+#if !defined(LUX_DIFFUSE_TEMPORAL) && !defined(LUX_RAY_MATTE_BLEND)
     if (gDraw.water.w > 1.0f)
     {
         float unresolvedVariance;
@@ -1330,10 +1344,16 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
             surface : AerialPerspective(surface, In.world);
         return (float4(clamp(litWater, 0.0f, 65504.0f), 1.0f));
     }
+#endif
 #ifdef LUX_WATER_TEMPORAL
     return color;
 #else
     const float3 v = SafeDirection(gLights.camera.xyz - In.world, normal);
+#ifdef LUX_RAY_MATTE_BLEND
+    const float metal = 0.0f, rough = 1.0f, thickness = 0.0f, skinFraction = 1.0f, snow = 0.0f;
+    const float3 geometric = normal;
+    const bool scattering = false;
+#else
     const float metal = saturate(In.options.y * ((maps & 2u) != 0u ? (triplanar ? SampleTriplanar(gMetallicTexture, projection) : SampleMaterial(gMetallicTexture, materialUV)).r : 1.0f));
     float roughnessMap = (maps & 4u) != 0u ? (triplanar ? SampleTriplanar(gRoughnessTexture, projection) : SampleMaterial(gRoughnessTexture, materialUV)).r : 1.0f;
     if ((maps & 16u) != 0u) {
@@ -1381,9 +1401,10 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
         const float alpha=rough*rough;
         rough=sqrt(sqrt(saturate(alpha*alpha+variance)));
     }
+    const bool scattering = int(gDraw.lobes.x) != 2 && max(gDraw.foliage.y, max(gDraw.foliage.z, gDraw.foliage.w)) > 0.0f;
+#endif
     float3 result = PrincipledLighting(color.rgb, metal, rough, normal, v, -gLights.direction.xyz, surfaceTangent, coatNormal, thickness, geometric, skinFraction, snow) *
                     gLights.colorIntensity.rgb * max(gLights.colorIntensity.w, 0.0f);
-    const bool scattering = int(gDraw.lobes.x) != 2 && max(gDraw.foliage.y, max(gDraw.foliage.z, gDraw.foliage.w)) > 0.0f;
     float curvature = 0.0f;
     if (scattering) {
         const float3 smoothN = SafeDirection(faceNormal, normal);
@@ -1586,6 +1607,9 @@ RayTemporalOutput PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
 }
 #else
 ROOT_SIGNATURE(DefaultRootSignature)
+#ifdef LUX_RAY_MATTE_BLEND
+EARLY_FRAGMENT_TESTS
+#endif
 float4 PS_MAIN(MeshOutput In, SV_ISFRONTFACE(bool) frontFacing)
 {
     INIT_MAIN;

@@ -56,6 +56,14 @@
 #include "LuxScene.frag.fsl"
 #end
 
+#if defined(DIRECT3D12)
+#frag FT_RAYTRACING luxscene_rt_matte_blend.frag
+#define LUX_RAY_QUERY
+#define LUX_RAY_MATTE_BLEND
+#include "LuxScene.frag.fsl"
+#end
+#endif
+
 #frag FT_RAYTRACING luxscene_diffuse_temporal.frag
 #define LUX_RAY_QUERY
 #if defined(DIRECT3D12)
