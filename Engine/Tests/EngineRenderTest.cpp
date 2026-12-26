@@ -107,7 +107,13 @@ void MaterialAssetReloading(Graphics& graphics) {
     Check(IsColor(Pixel(draw(), .5f, .5f), 50, 50, 50, 4),
           "external edits remain stable until explicit reload");
     std::string error;
+    const auto beforeReload = AssetManager::GetTextureRevision(imagePath);
     Check(AssetManager::ReloadTexture(imagePath, error), "texture CPU reload succeeds");
+    for (int i = 0; i < 8192; ++i)
+        AssetManager::UnloadTexture(
+            files.Path(("unrelated-" + std::to_string(i) + ".bmp").c_str()));
+    Check(AssetManager::GetTextureRevision(imagePath) != beforeReload,
+          "retiring texture history cannot undo an unseen change");
     Check(IsColor(Pixel(draw(), .5f, .5f), 108, 0, 0, 4),
           "explicit texture reload updates pixels even with an unchanged timestamp and size");
     const auto imageRevision = AssetManager::GetTextureRevision(imagePath);
@@ -657,6 +663,28 @@ void RenderOutput(Graphics& graphics) {
 
 void TextureFiltering() {
     Graphics graphics;
+    {
+        Files files;
+        const auto path = files.Path("repaired.bmp");
+        const auto missing = files.Path("still-missing.bmp");
+        std::string error;
+        Check(!AssetManager::ReloadTexture(path, error) &&
+                  !AssetManager::ReloadTexture(missing, error) &&
+                  !AssetManager::GetTextureState(path).error.empty(),
+              "failed explicit reload reports each missing texture");
+        auto* surface = SDL_CreateSurface(2, 2, SDL_PIXELFORMAT_RGBA32);
+        Check(surface && SDL_SaveBMP(surface, path.c_str()), "write recovered image");
+        SDL_DestroySurface(surface);
+        AssetManager::UnloadTexture(path);
+        const auto serial = AssetManager::GetTextureChangeSerial();
+        const auto loaded = AssetManager::LoadTexture(path, &graphics.gpu);
+        Check(loaded && loaded->IsValid() && AssetManager::HasTexture(path) &&
+                  AssetManager::GetTextureState(path).error.empty() &&
+                  AssetManager::GetTextureChangeSerial() != serial &&
+                  !AssetManager::GetTextureState(missing).error.empty(),
+              "a successful upload clears only its own diagnostic and notifies observers");
+        AssetManager::UnloadTexture(path);
+    }
     const std::array<uint8, 8> pixels{255, 0, 0, 255, 0, 0, 255, 255};
     GpuTexture smoothDefault, smoothExplicit, nearest, nearestPeer;
     Check(smoothDefault.Initialize(&graphics.gpu, 2, 1, pixels.data()), "default filter texture");
@@ -999,6 +1027,13 @@ void HdrEnvironment() {
     replacement.replace(replacement.size() - 8, 8, reinterpret_cast<const char*>(green), 8);
     files.Binary("environment.HDR", replacement.data(), replacement.size());
     Check(EnvironmentData::Reload(path, error), "valid HDR reload starts new generation");
+    for (int i = 0; i < 128; ++i) {
+        const auto name = "other-" + std::to_string(i) + ".hdr";
+        files.Binary(name.c_str(), hdr.data(), hdr.size());
+        Check(EnvironmentData::Reload(files.Path(name.c_str()), error), "publish another HDR");
+    }
+    Check(EnvironmentData::Revision(path) != originalRevision,
+          "retiring HDR history cannot undo an unseen change");
     frame();
 #if defined(LUX_GPU_FAULT_INJECTION) && LUX_GPU_FAULT_INJECTION
     const auto uploadDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(100);

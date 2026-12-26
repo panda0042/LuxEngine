@@ -23,7 +23,7 @@ constexpr int MaxPanoramaWidth = 8192;
 constexpr uint64 MaxEnvironmentFileBytes = 128ull << 20;
 std::mutex revisionsMutex;
 std::unordered_map<std::string, uint64> revisions;
-uint64 nextRevision = 1;
+uint64 nextRevision = 1, retiredRevision = 0;
 
 std::string Key(const std::string& path) {
     if (path.empty())
@@ -339,18 +339,22 @@ bool EnvironmentData::ValidateFile(const std::string& path, std::string& error) 
 }
 
 uint64 EnvironmentData::Revision(const std::string& path) {
+    const auto key = Key(path);
     std::lock_guard lock(revisionsMutex);
-    auto it = revisions.find(Key(path));
-    return it == revisions.end() ? 0 : it->second;
+    const auto it = revisions.find(key);
+    return it == revisions.end() ? retiredRevision : it->second;
 }
 
 bool EnvironmentData::Reload(const std::string& path, std::string& error) {
     if (!path.empty() && !ValidateFile(path, error))
         return false;
+    const auto key = Key(path);
     std::lock_guard lock(revisionsMutex);
-    if (revisions.size() >= 128 && !revisions.contains(Key(path)))
+    if (revisions.size() >= 128 && !revisions.contains(key)) {
+        retiredRevision = nextRevision++;
         revisions.clear();
-    revisions[Key(path)] = nextRevision++;
+    }
+    revisions[key] = nextRevision++;
     return true;
 }
 } // namespace LuxEngine

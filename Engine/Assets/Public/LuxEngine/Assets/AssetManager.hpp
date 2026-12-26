@@ -80,6 +80,8 @@ public:
     static size_t GetCacheMemoryBudget();
 
 private:
+    friend class GpuDevice;
+    static void DetachDevice(const GpuDevice& device);
     static bool LoadMeshImpl(const std::string& filepath, Ref<const RawMeshData>& outMesh,
                              bool reload, std::string& error, bool requireTexCoords = false);
     static bool FitsCacheBudget(size_t incomingBytes);
