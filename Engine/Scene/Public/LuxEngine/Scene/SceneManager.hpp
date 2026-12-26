@@ -79,6 +79,7 @@ private:
     friend class PrefabLibrary;
     struct StreamLoad;
     struct StreamRegion;
+    std::future<SceneLoadResult> LoadAsyncImpl(const std::filesystem::path& path, bool preload);
     std::future<StreamLoad> LoadStreamAsync(std::filesystem::path path, uint32 root,
                                             const SceneReferenceComponent& reference);
     bool UpdateStreamingImpl(Scene& target, Vec3 observer, bool spatial, Vec3 lookAhead,
