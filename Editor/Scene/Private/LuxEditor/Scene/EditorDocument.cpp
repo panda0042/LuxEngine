@@ -1,6 +1,7 @@
 #include <LuxEditor/Project/PathEncoding.hpp>
 #include <LuxEditor/Scene/EditorDocument.hpp>
 #include <LuxEditor/Scene/SceneAuthoringIO.hpp>
+#include <LuxEngine/Scene/PrefabLibrary.hpp>
 #include <LuxEngine/Scene/SceneManager.hpp>
 
 #include <algorithm>
@@ -172,7 +173,17 @@ bool EditorDocument::CanSave(TabId tab, std::string& error) const {
         return false;
     }
     std::string data;
-    if (!state->scene->SerializeToString(data)) {
+    if (!state->path.empty() &&
+        (!state->scene->GetComponentEntityIds<LuxEngine::SceneReferenceComponent>().empty() ||
+         LuxEngine::PrefabLibrary::IsPrefabPath(PathFromUtf8(state->path)))) {
+        const auto path = PathFromUtf8(state->path);
+        if (!SerializeAuthoredScene(*state->scene, path, data, error))
+            return false;
+        if (!LuxEngine::SceneManager::ValidateForLoad(path, data, error) &&
+            (state->loadWarning.empty() || LuxEngine::SceneManager().Load(path)))
+            return false;
+        error.clear();
+    } else if (!state->scene->SerializeToString(data)) {
         error = state->scene->GetLastSerializationError();
         return false;
     }
@@ -201,7 +212,7 @@ bool EditorDocument::Save(TabId tab) {
     }
     auto sourcePath = SourcePath(state->path);
     if (!SaveAuthoredScene(*state->scene, PathFromUtf8(state->path), PathFromUtf8(state->path),
-                           error_, false, &state->diskRevision))
+                           error_, false, &state->diskRevision, nullptr, &state->loadWarning))
         return false;
     state->scene->SetSourcePath(std::move(sourcePath));
     state->dirty = false;
@@ -227,7 +238,7 @@ bool EditorDocument::SaveAs(TabId tab, const std::string& path) {
     if (!disk)
         return false;
     if (!SaveAuthoredScene(*state->scene, PathFromUtf8(nextPath), PathFromUtf8(state->path), error_,
-                           true, &*disk))
+                           true, &*disk, nullptr, &state->loadWarning))
         return false;
     state->path.swap(nextPath);
     state->diskRevision = std::move(*disk);
@@ -355,15 +366,16 @@ EditorDocument::TabId EditorDocument::DuplicateTab(TabId tab, const std::string&
         return 0;
     }
     std::string data, disk;
+    auto warning = source->loadWarning;
     auto scene = std::make_shared<LuxEngine::Scene>();
     if (!source->scene->SerializeToString(data) || !scene->DeserializeFromString(data) ||
         !SaveAuthoredScene(*scene, PathFromUtf8(path), PathFromUtf8(source->path), error_, false,
-                           &disk)) {
+                           &disk, nullptr, &warning)) {
         if (error_.empty())
             error_ = "씬을 복제할 수 없습니다.";
         return 0;
     }
-    return AdoptTab(path, std::move(scene), false, source->loadWarning, std::move(disk));
+    return AdoptTab(path, std::move(scene), false, std::move(warning), std::move(disk));
 }
 
 bool EditorDocument::ActivateTab(TabId tab) noexcept {

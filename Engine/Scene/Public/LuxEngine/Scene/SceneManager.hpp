@@ -65,6 +65,9 @@ public:
                            bool* changed = nullptr, Vec3 lookAhead = {});
     SceneStreamingStats GetStreamingStats() const;
 
+    static bool ValidateForLoad(const std::filesystem::path& targetPath,
+                                const std::string& serialized, std::string& error);
+
     // Canonical absolute paths are kept in memory. Disk copies use paths relative to their scene
     // file so Save As and project relocation retain reference meaning. Saving never rewrites the
     // live scene or its undo history, and a failed save leaves the original file intact.

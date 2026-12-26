@@ -720,7 +720,8 @@ struct SceneManager::State {
 
     std::shared_ptr<Scene> LoadResolved(const fs::path& requested, LoadContext& context,
                                         const fs::path& spriteAssetRoot = {},
-                                        std::string* validated = nullptr);
+                                        std::string* validated = nullptr,
+                                        const std::string* candidate = nullptr);
     void RefreshOne(Scene& target, uint32 root, Scene& source, bool reset = false);
     SceneLoadResult LoadTop(const fs::path& requested, bool preload,
                             std::optional<uint64> submittedGeneration = std::nullopt);
@@ -1055,7 +1056,8 @@ void SceneManager::State::RefreshOne(Scene& target, uint32 root, Scene& source, 
 std::shared_ptr<Scene> SceneManager::State::LoadResolved(const fs::path& requested,
                                                          LoadContext& context,
                                                          const fs::path& spriteAssetRoot,
-                                                         std::string* validated) {
+                                                         std::string* validated,
+                                                         const std::string* candidate) {
     const auto path = Canonical(requested);
     if (context.stack.size() >= MaxDepth)
         throw std::runtime_error("씬 참조의 중첩 한도 16단계를 넘었습니다.");
@@ -1065,7 +1067,10 @@ std::shared_ptr<Scene> SceneManager::State::LoadResolved(const fs::path& request
     context.stack.push_back(path);
     try {
         auto result = std::make_shared<Scene>();
-        if (!result->DeserializeWithSource(Read(path, context), Utf8(path), Utf8(spriteAssetRoot)))
+        const auto decode = [&](const std::string& data) {
+            return result->DeserializeWithSource(data, Utf8(path), Utf8(spriteAssetRoot));
+        };
+        if (!(candidate ? decode(*candidate) : decode(Read(path, context))))
             throw std::runtime_error("씬 파일 형식이 올바르지 않습니다: " + Utf8(path) + " " +
                                      result->GetLastSerializationError());
         if (PrefabLibrary::IsPrefabPath(path) && result->GetChildren(0).size() != 1)
@@ -1910,6 +1915,22 @@ SceneStreamingStats SceneManager::GetStreamingStats() const {
     return state_->streamingStats;
 }
 
+bool SceneManager::ValidateForLoad(const fs::path& targetPath, const std::string& serialized,
+                                   std::string& error) {
+    error.clear();
+    try {
+        if (serialized.size() > MaxFileBytes)
+            throw std::runtime_error("씬 파일이 읽기 한도 64 MiB를 넘었습니다.");
+        LoadContext context;
+        context.bytes = serialized.size();
+        State{}.LoadResolved(targetPath, context, {}, nullptr, &serialized);
+        return true;
+    } catch (const std::exception& failure) {
+        error = failure.what();
+        return false;
+    }
+}
+
 bool SceneManager::Save(Scene& scene, const fs::path& targetPath, const fs::path& previousPath,
                         std::string& error) {
     error.clear();
@@ -1926,7 +1947,7 @@ bool SceneManager::Save(Scene& scene, const fs::path& targetPath, const fs::path
         CheckSaveDependencies(scene, owner, dependencies, bytes, references, validated);
         auto diskCopy = CloneAuthoredScene(scene);
         RewritePaths(*diskCopy, owner, &destination);
-        if (!diskCopy->Serialize(Utf8(destination))) {
+        if (!diskCopy->Serialize(Utf8(destination), nullptr, SceneSaveMode::RequireLoadable)) {
             error = Scene::GetLastSaveError();
             if (error.empty())
                 error = "씬 파일을 저장할 수 없습니다.";

@@ -2,6 +2,7 @@
 #include <LuxEngine/Scene/Entity.hpp>
 #include <LuxEngine/Scene/SceneManager.hpp>
 #include <LuxEngine/Testing/SceneSaveFault.hpp>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -1171,6 +1172,124 @@ void TestCyclesAndFailurePreservation(const fs::path& directory) {
           "repairing a corrupt dependency allows the full staged refresh to be retried");
 }
 
+void TestComposedSaveBudget(const fs::path& directory) {
+    const auto a = directory / "left.lux", b = directory / "right.lux";
+    const auto file = directory / "composed.lux";
+    Scene source, parent, sentinel;
+    source.CreateEntity("Child");
+    sentinel.CreateEntity("Original");
+    Save(source, a);
+    Save(source, b);
+    SceneManager manager;
+    std::string error;
+    for (const auto& path : {a, b})
+        Check(manager.AddSceneInstance(parent, path, SceneReferenceMode::Nested, error) != 0,
+              "prepare two separate children");
+    Save(parent, file);
+    const auto memory = Snapshot(parent);
+    const auto valid = ReadFile(file);
+    const auto fill = [](const fs::path& target, std::uintmax_t size) {
+        const auto initial = fs::file_size(target);
+        Check(initial < size && size <= 64 * 1024 * 1024, "each referenced file fits");
+        std::ofstream stream(target, std::ios::binary | std::ios::app);
+        const std::string spaces(64 * 1024, ' ');
+        for (auto left = size - initial; left;) {
+            const auto count = std::min<std::uintmax_t>(left, spaces.size());
+            stream.write(spaces.data(), static_cast<std::streamsize>(count));
+            left -= count;
+        }
+        stream.close();
+        Check(stream.good() && fs::file_size(target) == size, "pad a scene with JSON whitespace");
+    };
+    fill(a, 64 * 1024 * 1024);
+    fill(b, 64 * 1024 * 1024 - valid.size());
+    Check(SceneManager::Save(parent, file, file, error) && ReadFile(file) == valid &&
+              SceneManager().Load(file),
+          "the root and both dependencies may use exactly 128 MiB");
+    std::ofstream(b, std::ios::binary | std::ios::app).put(' ');
+    Save(sentinel, file);
+    const auto before = ReadFile(file);
+    Check(!SceneManager::Save(parent, file, file, error) && !error.empty() &&
+              ReadFile(file) == before && Snapshot(parent) == memory,
+          "one excess byte including the root must reject save and preserve the file and scene");
+    Save(source, b);
+    Check(SceneManager::Save(parent, file, file, error) && error.empty(), "retry after trimming");
+    const auto reopened = SceneManager().Load(file);
+    Check(reopened && reopened.scene->GetEntityCount() == parent.GetEntityCount() &&
+              Snapshot(parent) == memory,
+          "retry composes each instance once");
+}
+
+void TestRepeatedSaveVisits(const fs::path& directory) {
+    const auto leaf = directory / "leaf.lux", branch = directory / "branch.lux";
+    const auto edge = directory / "edge.lux", file = directory / "repeated.lux";
+    Scene child, parent;
+    child.CreateEntity("Leaf");
+    Save(child, leaf);
+    SceneManager manager;
+    std::string error;
+    const auto add = [&](Scene& scene, const fs::path& target) {
+        Check(manager.AddSceneInstance(scene, target, SceneReferenceMode::Nested, error) != 0,
+              "compose repeated reference");
+    };
+    const auto writeBranch = [&](const fs::path& path, int count) {
+        Scene scene;
+        scene.CreateEntity("Branch");
+        for (int i = 0; i < count; ++i)
+            add(scene, leaf);
+        Save(scene, path);
+    };
+    writeBranch(branch, 0);
+    writeBranch(edge, 0);
+    for (int i = 0; i < 15; ++i)
+        add(parent, branch);
+    add(parent, edge);
+    writeBranch(branch, 7);
+    writeBranch(edge, 7);
+    Save(parent, file);
+    const auto loaded = SceneManager().Load(file);
+    Check(loaded && loaded.scene->GetEntityCount() == 256, "128 reference visits can be saved");
+    const auto memory = Snapshot(parent);
+    parent.GetComponent<TagComponent>(1).tag = "Unsaved";
+    const auto changed = Snapshot(parent);
+    const auto before = ReadFile(file);
+    writeBranch(edge, 8);
+    Check(!SceneManager::Save(parent, file, file, error) && !error.empty() && memory != changed &&
+              Snapshot(parent) == changed && ReadFile(file) == before,
+          "129 visits through shared dependencies must not publish");
+    writeBranch(edge, 7);
+    Check(SceneManager::Save(parent, file, file, error) && error.empty() &&
+              SceneManager().Load(file) && ReadFile(file) != before,
+          "the same edit can be saved once the shared dependency is repaired");
+}
+
+void TestSaveDepthOrder(const fs::path& directory) {
+    const auto shared = directory / "shared.lux", file = directory / "world.lux";
+    const auto level = [&](int i) { return directory / ("level-" + std::to_string(i) + ".lux"); };
+    Scene leaf;
+    leaf.CreateEntity("Leaf");
+    Save(leaf, shared);
+    for (int i = 0; i < 15; ++i) {
+        Scene line;
+        auto node = line.CreateEntity("Reference");
+        node.AddComponent<SceneReferenceComponent>().path = Utf8(i == 14 ? shared : level(i + 1));
+        Check(line.Serialize(Utf8(level(i))), "serialize a single link without resolving it");
+    }
+    Save(leaf, file);
+    const auto original = ReadFile(file);
+    for (bool shallowFirst : {true, false}) {
+        Scene parent;
+        for (bool shallow : {shallowFirst, !shallowFirst})
+            parent.CreateEntity("Root").AddComponent<SceneReferenceComponent>().path =
+                Utf8(shallow ? shared : level(0));
+        const auto before = Snapshot(parent);
+        std::string error;
+        Check(!SceneManager::Save(parent, file, {}, error) && !error.empty() &&
+                  ReadFile(file) == original && Snapshot(parent) == before,
+              "a shallow first visit cannot mask excessive depth on a second path");
+    }
+}
+
 void TestReferenceLimits(const fs::path& directory) {
     Scene excessive;
     for (int index = 0; index < 129; ++index) {
@@ -1269,6 +1388,9 @@ int RunSceneManagerTests(int, char**) {
         {
             Files files;
             TestReferenceLimits(files.root);
+            TestRepeatedSaveVisits(files.root);
+            TestSaveDepthOrder(files.root);
+            TestComposedSaveBudget(files.root);
         }
         std::cout << "Scene loading, cache, inheritance and nested-reference checks passed\n";
         return 0;

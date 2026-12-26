@@ -342,9 +342,12 @@ private:
 
 Json ParseSceneJson(const std::string& data) {
     RequireValidScene(data.find('\0') == std::string::npos);
+    const auto last = data.find_last_not_of(" \t\r\n");
+    RequireValidScene(last != std::string::npos);
+    const auto* end = data.data() + last + 1;
     SceneJsonValidator validator;
-    RequireValidScene(Json::sax_parse(data, &validator));
-    return Json::parse(data);
+    RequireValidScene(Json::sax_parse(data.data(), end, &validator));
+    return Json::parse(data.data(), end);
 }
 
 Json ComponentData(const Scene& scene, uint32 id,
