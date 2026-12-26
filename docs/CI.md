@@ -38,6 +38,8 @@ Windows 배포에는 `LuxForge.dll`, `DIRECT3D12/`, `gpu.data`, `gpu.cfg`, Forge
 
 샘플을 포함한 빌드는 `LuxSampleContent.txt`에 렌더 레이어가 사용하는 배포 파일을 기록한다. SDK 설치와 Windows 에디터·플레이어 패키지는 `bin` 또는 실행 파일 옆에 같은 상대 경로로 파일을 둔다. 성륜의 호수는 `scenes/AstralMere.lux`로 연다. Windows 패키징은 파일이 누락되거나 비어 있으면 기존 패키지를 교체하기 전에 중단한다. `Samples_installed_layer_content`는 별도 폴더에 설치해서 파일 목록과 빌드 결과의 바이트가 일치하는지 검사한다.
 
+Windows CI는 MSVC 개발자 셸에서 `VerifySdkRelocation.ps1 -CheckNinja`로 재배치한 SDK의 간접 헤더 추적도 검사한다. 초기 컴파일러 탐지에서 잘못된 접두사를 받은 상황을 만들고, 헤더만 바꿔 실행값이 10에서 20으로 바뀌는지 확인한다. 무변경 재빌드는 실행 파일을 다시 연결하면 안 된다.
+
 Windows SDK에 `LuxEditor.exe`가 포함된 경우 `VerifySdkRelocation.ps1`은 재배치한 `bin`에서 개발 도구 경로를 제외하고 에디터 버전·도움말·초기화도 검사한다. Qt와 libzip의 전이 DLL이 빠지면 게임 소비자가 정상이어도 이 검사에서 실패한다. 에디터를 빌드하지 않은 SDK에는 이 검사를 적용하지 않는다.
 
 로컬에서 CI 자체를 검사하려면 다음 명령을 사용한다.

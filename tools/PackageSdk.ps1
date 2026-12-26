@@ -128,6 +128,8 @@ try {
         "share/sdl3/SDL3Config.cmake",
         "share/sdl3/SDL3ConfigVersion.cmake",
         "lib/cmake/LuxEngine/LuxEngineConfig.cmake",
+        "lib/cmake/LuxEngine/LuxMsvcNinjaDeps.cmake",
+        "cmake/LuxEngine/LuxMsvcNinjaDeps.cmake",
         "share/LuxEngine/shaders/DIRECT3D12/default.rootsig",
         "share/LuxEngine/shaders/DIRECT3D12/lux2d.vert",
         "share/LuxEngine/shaders/DIRECT3D12/lux2d.frag",
