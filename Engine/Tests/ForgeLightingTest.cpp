@@ -365,6 +365,20 @@ void RayInstancePool() {
         if (!info.rayTracing)
             return;
 
+#if defined(_WIN32)
+        const std::unique_ptr<SDL_SharedObject, decltype(&SDL_UnloadObject)> module(
+            SDL_LoadObject((std::string(SDL_GetBasePath()) + "LuxForge.dll").c_str()),
+            SDL_UnloadObject);
+        if (!module)
+            return Check(false, "load the DXR scene probes");
+        const auto tlasAllocations = reinterpret_cast<uint32 (*)()>(
+            SDL_LoadFunction(module.get(), "LuxForgeTestTlasAllocations"));
+        const auto failRefresh = SDL_LoadFunction(module.get(), "LuxForgeTestFailNextTlasRefresh");
+        if (!tlasAllocations || !failRefresh)
+            return Check(false, "DXR scene probes available");
+        const auto initial = tlasAllocations();
+#endif
+
         constexpr std::array<Vertex3D, 4> vertices{{
             {{-.5, -.5, 0}, {0, 0, 1}, {0, 0}},
             {{.5, -.5, 0}, {0, 0, 1}, {1, 0}},
@@ -391,7 +405,7 @@ void RayInstancePool() {
         mirror.metallic = 1;
         light.albedoColor = {0, 0, 0, 1};
 
-        const auto draw = [&](unsigned emitterCopies) {
+        const auto draw = [&](unsigned emitterCopies, double rightOffset = 0.) {
             if (!session.gpu.Clear(0, 0, 0, 1))
                 return false;
             for (int side : {-1, 1}) {
@@ -400,10 +414,11 @@ void RayInstancePool() {
                     plane, Mat4::Translate({.43 * side, 0, 0}) * Mat4::Scale({.5, .5, .5}), mirror);
                 light.emissive = side < 0 ? Vec3{4, 0, 0} : Vec3{0, 4, 0};
                 const unsigned copies = side < 0 ? 1 : emitterCopies;
+                const double offset = side < 0 ? 0. : rightOffset;
                 for (unsigned i = 0; i < copies; ++i)
-                    context.DrawMesh(plane,
-                                     Mat4::Translate({0, 0, 4 + .02 * i}) * Mat4::Scale({4, 4, 4}),
-                                     light);
+                    context.DrawMesh(
+                        plane, Mat4::Translate({offset, 0, 4 + .02 * i}) * Mat4::Scale({4, 4, 4}),
+                        light);
                 context.EndScene();
                 if (!context.GetLastAssetError().empty())
                     return false;
@@ -436,15 +451,52 @@ void RayInstancePool() {
         Check(left[0] > 170 && left[1] < 25 && right[0] < 25 && right[1] > 170 &&
                   counts(pooled ? 0 : 2, pooled ? 2 : 0),
               "same-frame ray passes preserve separate metadata with and without pooling");
+#if defined(_WIN32)
+        Check(tlasAllocations() - initial == 2 * (info.framesInFlight + (pooled ? 0 : 2)),
+              "DXR allocates one TLAS per pass and completed slot when pooling");
+        const auto allocated = tlasAllocations();
+        Check(CaptureFrame(session, frame, [&] { return draw(1, 12); }) &&
+                  At(frame, .27f, .5f)[0] > 170 && At(frame, .73f, .5f)[1] < 25 &&
+                  session.gpu.GetFrameStats().accelerationStructureBuilds == 2 &&
+                  tlasAllocations() - allocated == (pooled ? 0u : 2u),
+              "rebuilt TLAS follows a moving emitter without changing the other view");
+        if (pooled) {
+            failRefresh();
+            Check(CaptureFrame(session, frame, [&] { return draw(1); }) &&
+                      At(frame, .27f, .5f)[0] > 170 && At(frame, .73f, .5f)[1] > 170 &&
+                      tlasAllocations() == allocated + 1,
+                  "failed TLAS refresh replaces just the affected pass");
+            for (uint32 i = 0; i < info.framesInFlight; ++i)
+                if (!submit(1))
+                    return Check(false, "replay both ray passes after a failed TLAS refresh");
+            Check(tlasAllocations() == allocated + 1,
+                  "replacement TLAS is reusable on the next visit");
+        }
+#endif
         if (pooled) {
             bool grew = true;
-            for (uint32 frame = 0; frame <= info.framesInFlight; ++frame) {
+            for (uint32 iteration = 0; iteration <= info.framesInFlight; ++iteration) {
                 if (!submit(5))
                     return Check(false, "ray pass grows its metadata capacity");
-                const bool needsCapacity = frame < info.framesInFlight;
+                const bool needsCapacity = iteration < info.framesInFlight;
                 grew &= counts(needsCapacity ? 1 : 0, needsCapacity ? 1 : 2);
             }
             Check(grew, "only the growing ray pass reallocates each completed frame slot");
+#if defined(_WIN32)
+            Check(tlasAllocations() == allocated + 1 + info.framesInFlight,
+                  "only the pass that gained instances needs new TLAS storage");
+            const auto beforeShrink = tlasAllocations();
+            Check(submit(1) && tlasAllocations() == beforeShrink + 1 && counts(0, 2),
+                  "shrinking a TLAS does not shrink the independently sized metadata");
+            if (info.framesInFlight == 1) {
+                for (int i = 0; i < 62; ++i)
+                    if (!Begin(session.window, session.gpu) || !session.gpu.Clear(0, 0, 0, 1) ||
+                        !session.gpu.EndFrame())
+                        return Check(false, "complete idle frames before ray scene eviction");
+                Check(submit(1) && tlasAllocations() == beforeShrink + 3 && counts(2, 0),
+                      "idle ray passes release TLAS storage and metadata together");
+            }
+#endif
         }
         Check(session.gpu.WaitIdle() && session.gpu.GetCounters().validationErrors == 0,
               "ray instance buffers complete without validation errors");

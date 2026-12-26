@@ -24,7 +24,11 @@ float3 EllipticalSpecular(float3 n, float3 t, float3 v, float3 l, float rough, f
 float3 PrincipledLighting(float3 base, float metal, float rough, float3 n, float3 v, float3 l,
                           float3 tangent, float3 coatNormal, float thickness, float3 geometric,
                           float skinFraction, float snow) {
+#ifdef LUX_RAY_MATTE_BLEND
+    const int model = 0;
+#else
     const int model = int(gDraw.lobes.x);
+#endif
     if (model == 0)
         return Brdf(base, metal, rough, n, v, l);
     const float nl = saturate(dot(n, l)), nv = max(.0001f, saturate(dot(n, v)));

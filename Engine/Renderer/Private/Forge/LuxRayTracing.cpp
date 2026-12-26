@@ -8,6 +8,7 @@
 #include "Shaders/LuxRayMaterialTypes.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -21,6 +22,11 @@
 #include "Resources/ResourceLoader/Interfaces/IResourceLoader.h"
 #include "Resources/ResourceLoader/ThirdParty/OpenSource/tinyimageformat/tinyimageformat_base.h"
 // clang-format on
+
+#if defined(DIRECT3D12)
+extern "C" bool luxForgeRefreshDxrInstances(AccelerationStructure* scene,
+                                            const AccelerationStructureDesc* desc);
+#endif
 
 namespace {
 using Float3 = std::array<float, 3>;
@@ -93,6 +99,7 @@ struct FrameScene {
 
 struct InstanceSlot {
     Buffer* buffer = nullptr;
+    AccelerationStructure* tlas = nullptr;
     uint32_t capacity = 0;
     uint64_t lastFrame = 0;
 };
@@ -275,6 +282,19 @@ void SynchronizeBuild(Cmd* cmd, VkPipelineStageFlags source, VkAccessFlags write
 }
 #endif
 } // namespace
+
+#if defined(LUX_FORGE_TESTING) && defined(DIRECT3D12)
+static std::atomic<uint32_t> g_TlasAllocations = 0;
+static std::atomic<bool> g_FailNextTlasRefresh = false;
+
+extern "C" LUX_FORGE_EXPORT uint32_t LuxForgeTestTlasAllocations() {
+    return g_TlasAllocations.load();
+}
+
+extern "C" LUX_FORGE_EXPORT void LuxForgeTestFailNextTlasRefresh() {
+    g_FailNextTlasRefresh.store(true);
+}
+#endif
 
 #if defined(LUX_FORGE_TESTING)
 extern "C" LUX_FORGE_EXPORT uint32_t LuxForgeTestRayTrianglePacking() {
@@ -496,7 +516,7 @@ void CollectForgeRayTracing(ForgeRayTracing* ray, uint64_t completedFrame) {
                                   [&](const auto& item) { return release(item, completedFrame); }),
                    list.end());
     };
-    // A TLAS references the original BLAS allocation for its entire lifetime.
+    // Referenced BLAS buffers must outlive every in-flight TLAS build and query.
     collect(ray->scenes, [ray](const FrameScene& scene, uint64_t complete) {
         if (scene.frame > complete)
             return false;
@@ -509,6 +529,8 @@ void CollectForgeRayTracing(ForgeRayTracing* ray, uint64_t completedFrame) {
         if (slot.buffer && slot.lastFrame <= completedFrame &&
             (completedFrame == UINT64_MAX ||
              completedFrame - slot.lastFrame >= InstanceBufferIdleFrames)) {
+            if (slot.tlas)
+                removeAccelerationStructure(ray->backend, slot.tlas);
             removeResource(slot.buffer);
             slot = {};
         }
@@ -602,6 +624,36 @@ void ForgetForgeRayBuffer(ForgeRayTracing* ray, Buffer* buffer, uint64_t frame) 
         return;
     ray->Invalidate(source->second, buffer, frame);
     ray->sources.erase(source);
+}
+
+static AccelerationStructure* AcquireTlas(ForgeRayTracing* ray, InstanceSlot* slot,
+                                          const AccelerationStructureDesc& desc) {
+#if defined(DIRECT3D12)
+    if (slot && slot->tlas) {
+#if defined(LUX_FORGE_TESTING)
+        const bool refresh = !g_FailNextTlasRefresh.exchange(false);
+#else
+        constexpr bool refresh = true;
+#endif
+        if (refresh && luxForgeRefreshDxrInstances(slot->tlas, &desc))
+            return slot->tlas;
+    }
+#if defined(LUX_FORGE_TESTING)
+    ++g_TlasAllocations;
+#endif
+#else
+    (void)slot;
+#endif
+    AccelerationStructure* tlas = nullptr;
+    addAccelerationStructure(ray->backend, &desc, &tlas);
+#if defined(DIRECT3D12)
+    if (slot && tlas) {
+        if (slot->tlas)
+            removeAccelerationStructure(ray->backend, slot->tlas);
+        slot->tlas = tlas;
+    }
+#endif
+    return tlas;
 }
 
 ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
@@ -701,8 +753,7 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
     desc.mFlags = ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
 #endif
     desc.mTop = {static_cast<uint32_t>(instances.size()), instances.data()};
-    AccelerationStructure* tlas = nullptr;
-    addAccelerationStructure(ray->backend, &desc, &tlas);
+    auto* tlas = AcquireTlas(ray, slot, desc);
     if (!tlas) {
         if (!reuse)
             removeResource(instanceBuffer);
@@ -755,7 +806,8 @@ ForgeRayScene BuildForgeRayScene(ForgeRayTracing* ray, Cmd* cmd, uint64_t frame,
                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                      VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
 #endif
-    ray->scenes.push_back({tlas, slot ? nullptr : instanceBuffer, frame});
+    if (!slot || !slot->tlas)
+        ray->scenes.push_back({tlas, slot ? nullptr : instanceBuffer, frame});
     return {tlas, instanceBuffer, ray->triangles, builds + 1, reuse ? 0u : 1u, reuse ? 1u : 0u};
 }
 

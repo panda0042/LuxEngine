@@ -17,8 +17,9 @@ if(TESTING)
         list(APPEND probes RayTrianglePacking)
     endif()
     if(WIN32)
-        list(APPEND probes SingleTargetPipelines RayPipelineJobs DlssMotionBindings ExhaustSceneSamplers FailNextWaterHistory
-            FailDeviceCheckAfterDepthTarget)
+        list(APPEND probes SingleTargetPipelines RayPipelineJobs DlssMotionBindings ExhaustSceneSamplers
+            FailNextWaterHistory MatteBlendDraws FailNextMatteBlend FailDeviceCheckAfterDepthTarget
+            TlasAllocations FailNextTlasRefresh)
     endif()
     foreach(probe IN LISTS probes)
         if(NOT exports MATCHES "LuxForgeTest${probe}([^a-zA-Z0-9_]|$)")
