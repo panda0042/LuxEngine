@@ -39,7 +39,8 @@ static_assert(offsetof(Managed::ScriptRaycastHit3D, distance) == 56);
 
 struct WorldState {
     Scene* scene = nullptr;
-    std::weak_ptr<int> lifetime;
+    std::weak_ptr<uint64> lifetime;
+    uint64 generation = 0;
     std::thread::id owner;
 };
 
@@ -54,7 +55,10 @@ std::shared_ptr<WorldState> FindWorld(uint64 id) {
     if (found == worlds.end())
         return {};
     auto world = found->second.lock();
-    if (!world || world->owner != std::this_thread::get_id() || world->lifetime.expired())
+    if (!world || world->owner != std::this_thread::get_id())
+        return {};
+    const auto generation = world->lifetime.lock();
+    if (!generation || *generation != world->generation)
         return {};
     return world;
 }
@@ -532,7 +536,7 @@ struct ScriptRuntime::Impl {
     std::shared_ptr<WorldState> world;
     uint64 nativeId = 0;
     uint64 context = 0;
-    bool isolateUpdateFailures = false;
+    ScriptRuntimeConfig config;
 
     struct Instance {
         std::string typeName;
@@ -567,17 +571,21 @@ bool ScriptRuntime::Initialize(Scene& scene, const ScriptRuntimeConfig& config) 
         std::lock_guard managedLock(managedMutex);
         if (!Host().Initialize(config, impl_->error))
             return false;
-        const auto assembly = Utf8(std::filesystem::canonical(config.assemblyPath));
+        impl_->config = config;
+        impl_->config.assemblyPath = std::filesystem::canonical(config.assemblyPath);
+        if (!impl_->config.coreDirectory.empty())
+            impl_->config.coreDirectory = std::filesystem::weakly_canonical(config.coreDirectory);
+        const auto assembly = Utf8(impl_->config.assemblyPath);
         impl_->world = std::make_shared<WorldState>();
         impl_->world->scene = &scene;
         impl_->world->lifetime = scene.scriptLifetime_;
+        impl_->world->generation = *scene.scriptLifetime_;
         impl_->world->owner = std::this_thread::get_id();
         impl_->nativeId = ++nextWorld;
         {
             std::lock_guard registryLock(registryMutex);
             worlds[impl_->nativeId] = impl_->world;
         }
-        impl_->isolateUpdateFailures = config.isolateUpdateFailures;
         impl_->context =
             Host().api.load(impl_->nativeId, assembly.data(), static_cast<int>(assembly.size()));
         if (!impl_->context) {
@@ -600,10 +608,16 @@ bool ScriptRuntime::PrepareInstances() {
         impl_->error = "C# 스크립트는 씬을 소유한 스레드에서 실행해야 합니다.";
         return false;
     }
-    if (impl_->world->lifetime.expired()) {
+    const auto generation = impl_->world->lifetime.lock();
+    if (!generation) {
         impl_->error = "스크립트가 연결된 씬이 교체되거나 종료되었습니다.";
         Shutdown();
         return false;
+    }
+    if (*generation != impl_->world->generation) {
+        const auto config = impl_->config;
+        if (!Initialize(*impl_->world->scene, config))
+            return false;
     }
     std::lock_guard lock(managedMutex);
     impl_->error.clear();
@@ -665,7 +679,8 @@ bool ScriptRuntime::Update(double deltaTime) {
     if (!PrepareInstances())
         return false;
     std::lock_guard lock(managedMutex);
-    const int result = Host().api.update(impl_->context, deltaTime, impl_->isolateUpdateFailures);
+    const int result =
+        Host().api.update(impl_->context, deltaTime, impl_->config.isolateUpdateFailures);
     if (result != 1)
         impl_->error = ManagedError();
     return result != 0;

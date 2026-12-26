@@ -75,6 +75,54 @@ void MaterialSamplingRoundTrip() {
     Check(!scene.SerializeToString(text), "reject an unknown in-memory mip semantic");
 }
 
+void EntityIdWatermark() {
+    Scene scene;
+    const auto actor = scene.CreateEntity("Actor");
+    const auto victim = scene.CreateEntity("Deleted");
+    scene.AddComponent<ScriptComponent>(actor.GetId(), "Fixture.Actor", true).fields["Target"] =
+        ScriptEntityReference{victim.GetId()};
+    scene.DestroyEntity(victim);
+    std::string text, second;
+    Check(scene.SerializeToString(text), "serialize after deletion");
+    auto data = Json::parse(text);
+    Check(data.value("next_entity_id", 0u) == 3,
+          "retain the next ID after removing the largest ID");
+    Scene copy;
+    Check(copy.DeserializeFromString(text) && copy.SerializeToString(second) && text == second,
+          "preserve the next ID across repeated round trips");
+    data.erase("next_entity_id");
+    Check(copy.DeserializeFromString(data.dump()) && copy.CreateEntity("Fresh").GetId() == 3,
+          "a dangling legacy script ID reserves the deleted target");
+    const auto& value = copy.GetComponent<ScriptComponent>(1).fields.at("Target");
+    Check(!copy.ResolveScriptEntityReference(std::get<ScriptEntityReference>(value)),
+          "legacy numeric reference stays unresolved");
+
+    scene.DestroyEntity(actor);
+    Check(scene.SerializeToString(text) && copy.DeserializeFromString(text) &&
+              copy.CreateEntity().GetId() == 3,
+          "an empty scene remembers IDs even without remaining script fields");
+    data["next_entity_id"] = std::numeric_limits<uint32>::max() - 1;
+    Check(copy.DeserializeFromString(data.dump()) && copy.SerializeToString(text) &&
+              scene.DeserializeFromString(text),
+          "read a large saved next ID");
+    auto last = scene.CreateEntity();
+    Check(last.GetId() == std::numeric_limits<uint32>::max() - 1, "last allocatable ID");
+    scene.DestroyEntity(last);
+    Check(scene.SerializeToString(text) && copy.DeserializeFromString(text),
+          "an exhausted scene still loads");
+    bool exhausted = false;
+    try {
+        copy.CreateEntity();
+    } catch (const std::overflow_error&) {
+        exhausted = true;
+    }
+    Check(exhausted && copy.GetEntityCount() == 1, "exhaustion must not wrap or add an object");
+    data["next_entity_id"] = 1;
+    Check(!copy.DeserializeFromString(data.dump()) && copy.SerializeToString(second) &&
+              second == text,
+          "reject a backwards next ID without replacing live data");
+}
+
 void SceneInputIntegrity() {
     Scene scene;
     auto entity = scene.CreateEntity("Unsaved");
@@ -1010,6 +1058,7 @@ int main() {
     try {
         MaterialSamplingRoundTrip();
         SceneInputIntegrity();
+        EntityIdWatermark();
         PhysicsSaveValidation();
         RenderOptionsRoundTrip();
         PointLightRoundTrip();

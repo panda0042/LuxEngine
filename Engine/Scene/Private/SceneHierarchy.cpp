@@ -516,19 +516,19 @@ bool Scene::CanKeepPhysicsBody(const Scene& replacement, uint32 id) const {
 bool Scene::ApplyState(Scene& prepared, bool preserveScriptRuntime) {
     if (&prepared == this)
         return true;
-    std::shared_ptr<int> nextLifetime, preparedLifetime;
-    std::shared_ptr<int> nextScriptLifetime, preparedScriptLifetime;
+    std::shared_ptr<Generation> nextLifetime, preparedLifetime;
+    std::shared_ptr<uint64> nextScriptLifetime, preparedScriptLifetime;
     std::vector<uint32> removedBodies;
     try {
         std::string validation;
         if ((!preserveScriptRuntime && !SerializeToString(validation)) ||
             !prepared.SerializeToString(validation))
             return false;
-        nextLifetime = std::make_shared<int>(0);
-        preparedLifetime = std::make_shared<int>(0);
+        nextLifetime = std::make_shared<Generation>();
+        preparedLifetime = std::make_shared<Generation>();
         if (!preserveScriptRuntime)
-            nextScriptLifetime = std::make_shared<int>(0);
-        preparedScriptLifetime = std::make_shared<int>(0);
+            nextScriptLifetime = std::make_shared<uint64>(0);
+        preparedScriptLifetime = std::make_shared<uint64>(0);
         if (preserveScriptRuntime) {
             for (const auto& [type, pool] : pools_)
                 if (pool->RuntimeOnly() && prepared.pools_.contains(type))
@@ -870,7 +870,7 @@ std::unordered_map<uint32, uint32> Scene::ImportEntitiesInternal(const Scene& so
             pending.insert(pending.end(), found->second.begin(), found->second.end());
     }
     if (included.size() > 100000 || entities_.size() > 100000 - included.size() ||
-        included.size() > std::numeric_limits<uint32>::max() - nextEntityId_)
+        (!preserveIds && included.size() > std::numeric_limits<uint32>::max() - nextEntityId_))
         return {};
     std::erase_if(ordered, [&](uint32 id) { return !included.contains(id); });
     const auto previousNext = nextEntityId_;
@@ -885,6 +885,8 @@ std::unordered_map<uint32, uint32> Scene::ImportEntitiesInternal(const Scene& so
             created.push_back(destination.GetId());
             mapping.emplace(id, destination.GetId());
         }
+        if (preserveIds && !created.empty())
+            nextEntityId_ = std::max({nextEntityId_, previousNext, source.nextEntityId_});
         for (const auto id : ordered) {
             const auto destination = mapping.at(id);
             if (!CopyEntityComponents(source, id, destination))
@@ -942,6 +944,8 @@ std::unordered_map<uint32, uint32> Scene::ImportEntitiesInternal(const Scene& so
                 for (auto& [sourceId, localId] : reference->entityMap)
                     localId = mapping.at(localId);
             }
+        if (preserveIds && !created.empty() && previousNext > 1)
+            BeginImportedGeneration();
     } catch (...) {
         for (const auto id : created) {
             EraseReferenceIdentity(id);

@@ -42,7 +42,7 @@ private:
 
     uint32 id_ = 0;
     Scene* scene_ = nullptr;
-    std::weak_ptr<int> lifetime_;
+    std::weak_ptr<void> lifetime_;
 };
 
 } // namespace LuxEngine

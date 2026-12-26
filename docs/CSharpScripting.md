@@ -26,6 +26,8 @@ namespace Game {
 }
 ```
 
+기존 객체를 모두 지운 씬에 숫자 ID를 보존해 가져오면 이전 스크립트의 엔티티 접근이 차단된다. 다음 인스턴스 준비에서 같은 어셈블리 경로로 새 스크립트 세계를 초기화한다. 일반적인 영역 스트리밍에서는 다른 영역의 스크립트 인스턴스와 필드를 유지한다.
+
 `Entity`는 세계 ID와 엔티티 ID를 보관한 불변 참조 객체다. `Transform`은 값 스냅샷이므로 읽은 값을 편집한 뒤 다시 대입한다. `OnCreate`, `OnUpdate`, `OnDestroy`는 씬 소유 스레드에서 호출한다. `Entity.IsValid`는 엔티티 삭제와 씬 수명 종료를 반영한다.
 
 스크립트 프로젝트는 `net10.0`을 대상으로 하고 `LuxEngine.ScriptCore.dll`을 참조한다. 생성 게임 템플릿은 `Scripts/GameScripts.csproj`, `Scripts/Mover.cs`, 오프라인 NuGet 설정과 `.editorconfig`를 제공한다. 사용자 코어 DLL을 게임 출력으로 중복 복사하지 않도록 참조의 `Private` 값을 `false`로 둔다.

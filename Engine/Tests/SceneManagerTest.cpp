@@ -1172,6 +1172,74 @@ void TestCyclesAndFailurePreservation(const fs::path& directory) {
           "repairing a corrupt dependency allows the full staged refresh to be retried");
 }
 
+void TestStreamingReplacement(const fs::path& directory) {
+    const auto path = directory / "region.lux";
+    SceneManager manager;
+    Scene source, target;
+    source.CreateEntity("Before");
+    Save(source, path);
+    std::string error;
+    const auto root = manager.AddSceneInstance(target, path, SceneReferenceMode::Nested, error);
+    Check(root && manager.ConfigureStreaming(target, root, {0, 0}, 4, 8, error) &&
+              manager.UnloadInstance(target, root, error),
+          error);
+    const auto original = Snapshot(target);
+    const auto token = target.Lifetime().lock();
+    bool changed = false;
+    Check(manager.UpdateStreaming(target, {}, error, &changed) && !changed, "submit region load");
+    for (int i = 0; i < 8; ++i)
+        Check(bool(manager.LoadAsync(path).get()), "drain reads of the original region");
+    source.GetComponent<TagComponent>(1).tag = "After replacement";
+    Save(source, path);
+    manager.ClearCache();
+    Check(target.DeserializeFromString(original) && token && token != target.Lifetime().lock(),
+          "replace the target while retaining its former observer");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!changed && std::chrono::steady_clock::now() < deadline) {
+        Check(manager.UpdateStreaming(target, {}, error, &changed), error);
+        if (!changed)
+            std::this_thread::yield();
+    }
+    const auto id = Mapped(target, root, 1);
+    Check(changed && id && target.GetComponent<TagComponent>(id).tag == "After replacement",
+          "old asynchronous results must not attach to an observed replacement scene");
+    Check(manager.UpdateStreaming(target, {}, error, &changed) && !changed &&
+              target.GetEntityCount() == 2,
+          "the replacement region is only applied once");
+}
+
+void TestDeletedSourceIds(const fs::path& directory) {
+    const auto file = directory / "source.lux";
+    for (const auto mode : {SceneReferenceMode::Nested, SceneReferenceMode::Inherited,
+                            SceneReferenceMode::Additive}) {
+        Scene source, world;
+        const auto parent = source.CreateEntity("Parent").GetId();
+        const auto removed = source.CreateEntity("Old child");
+        Check(source.SetParent(removed.GetId(), parent, false), "parent the original child");
+        Save(source, file);
+        SceneManager manager;
+        std::string error;
+        const auto root = manager.AddSceneInstance(world, file, mode, error);
+        const auto local = Mapped(world, root, removed.GetId());
+        Check(local != 0, "map a child before recording a local deletion");
+        world.DestroyEntity(Entity(local, &world));
+        source.DestroyEntity(removed);
+        Save(source, file);
+        Check(source.Deserialize(Utf8(file)), "reopen the original after removing the last child");
+        const auto fresh = source.CreateEntity("New child").GetId();
+        Check(source.SetParent(fresh, parent, false), "parent the replacement");
+        Save(source, file);
+        Check(manager.RefreshInstance(world, root, error), error);
+        const auto current = Mapped(world, root, fresh);
+        Check(current != 0 && world.GetComponent<TagComponent>(current).tag == "New child" &&
+                  !Mapped(world, root, removed.GetId()),
+              "a deletion override must not hide an unrelated child added after reopening");
+        const auto once = Snapshot(world);
+        Check(manager.RefreshInstance(world, root, error) && Snapshot(world) == once,
+              "another refresh keeps the new child exactly once");
+    }
+}
+
 void TestComposedSaveBudget(const fs::path& directory) {
     const auto a = directory / "left.lux", b = directory / "right.lux";
     const auto file = directory / "composed.lux";
@@ -1388,6 +1456,8 @@ int RunSceneManagerTests(int, char**) {
         {
             Files files;
             TestReferenceLimits(files.root);
+            TestDeletedSourceIds(files.root);
+            TestStreamingReplacement(files.root);
             TestRepeatedSaveVisits(files.root);
             TestSaveDepthOrder(files.root);
             TestComposedSaveBudget(files.root);

@@ -9,6 +9,11 @@
     "version": {
       "const": 1
     },
+    "next_entity_id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
     "settings": {
       "type": "object",
       "properties": {

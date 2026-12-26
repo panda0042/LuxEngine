@@ -175,6 +175,7 @@ public:
     template <class T> void RemoveComponent(uint32 id);
 
 private:
+    friend class Entity;
     friend class PrefabLibrary;
     friend class SceneManager;
     friend class ScriptRuntime;
@@ -213,6 +214,7 @@ private:
     template <class T> Pool<T>& GetPool();
 
     void RequireAlive(uint32 id) const;
+    void BeginImportedGeneration();
     bool ApplyState(Scene& prepared, bool preserveScriptRuntime);
     bool CopyEntityComponents(const Scene& source, uint32 sourceId, uint32 targetId,
                               bool preservePlayback);
@@ -274,8 +276,13 @@ private:
 
     uint32 nextEntityId_ = 1;
     uint32 renderInstanceScope_;
-    std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
-    std::shared_ptr<int> scriptLifetime_ = std::make_shared<int>(0);
+
+    struct Generation {
+        std::shared_ptr<int> observer = std::make_shared<int>(0);
+    };
+
+    std::shared_ptr<Generation> lifetime_ = std::make_shared<Generation>();
+    std::shared_ptr<uint64> scriptLifetime_ = std::make_shared<uint64>(0);
     std::unordered_set<uint32> entities_;
     std::unordered_map<uint32, uint64> referenceIdentities_;
     std::unordered_map<uint64, uint32> entitiesByReferenceIdentity_;

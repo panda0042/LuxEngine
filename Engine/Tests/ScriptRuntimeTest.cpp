@@ -24,6 +24,34 @@ void CheckRuntime(bool success, const ScriptRuntime& runtime) {
         throw std::runtime_error(runtime.GetLastError());
 }
 
+void TestImportStartsFreshScripts(const ScriptRuntimeConfig& config) {
+    for (bool detachFirst : {false, true}) {
+        Scene target, source;
+        auto old = target.CreateEntity("Original");
+        old.AddComponent<ScriptComponent>("ScriptTests.LiveFields", true);
+        auto actor = source.CreateEntity("Imported");
+        actor.AddComponent<ScriptComponent>("ScriptTests.LiveFields", true);
+        ScriptRuntime runtime;
+        CheckRuntime(runtime.Initialize(target, config), runtime);
+        CheckRuntime(runtime.Update(.1), runtime);
+        target.DestroyEntity(old);
+        if (detachFirst)
+            CheckRuntime(runtime.PrepareInstances(), runtime);
+        const auto mapping = target.ImportEntities(source, {}, 0, true);
+        const auto id = mapping.at(actor.GetId());
+        CheckRuntime(runtime.Update(.1), runtime);
+        const auto& position = target.GetComponent<TransformComponent>(id).position;
+        Check(position.x == 1 && position.y == 1 && position.z == 0,
+              "an imported ID receives its own OnCreate and no old OnDestroy writes");
+        CheckRuntime(runtime.Update(.1), runtime);
+        Check(position.x == 2 && position.y == 1 && position.z == 0,
+              "a second update uses the same newly created script");
+        runtime.Shutdown();
+        Check(position.z == 1 && actor.GetComponent<TransformComponent>().position.z == 0,
+              "only the new script cleans up the imported entity");
+    }
+}
+
 void TestManagedPhysics(const ScriptRuntimeConfig& config) {
     Scene scene;
     auto floor = scene.CreateEntity("Floor");
@@ -527,6 +555,7 @@ int main(int argc, char** argv) {
             TestScriptAnimationQueues(config, controllerPath);
             TestStreamingAndAnimatedFields(config, root);
             TestCompositionKeepsLiveScripts(config, root);
+            TestImportStartsFreshScripts(config);
             std::filesystem::remove_all(root);
         }
         TestFirstGame(argv[2], argv[3]);

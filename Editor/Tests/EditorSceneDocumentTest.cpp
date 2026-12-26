@@ -702,6 +702,31 @@ void TestAutosavePreservation() {
               "autosave metadata links cannot overwrite or delete external files");
 }
 
+void TestDeletedScriptTarget() {
+    Files files;
+    const auto path = PathUtf8(files.root / "target.lux");
+    EditorDocument document;
+    auto actor = document.CreateEntity("Actor");
+    auto victim = document.CreateEntity("Target");
+    actor.AddComponent<ScriptComponent>("Fixture.Actor", true).fields["Target"] =
+        ScriptEntityReference{victim.GetId()};
+    Check(document.SaveAs(path) && document.DeleteSelected() && !victim && document.Save() &&
+              document.Open(path),
+          "save and reopen after deleting the selected target");
+    const auto fresh = document.CreateEntity("Unrelated");
+    const auto& world = document.GetScene();
+    const auto& target = std::get<ScriptEntityReference>(
+        world.GetComponent<ScriptComponent>(actor.GetId()).fields.at("Target"));
+    Check(fresh.GetId() != victim.GetId() && !world.ResolveScriptEntityReference(target),
+          "a new object must not receive a deleted target's script link");
+    Check(document.Save() && document.Open(path) && !document.IsDirty(),
+          "saving and reopening the unrelated object succeeds");
+    const auto& reopened = document.GetScene();
+    Check(!reopened.ResolveScriptEntityReference(std::get<ScriptEntityReference>(
+              reopened.GetComponent<ScriptComponent>(actor.GetId()).fields.at("Target"))),
+          "the deleted target remains unresolved");
+}
+
 void TestSaveCompositionBudget() {
     Files files;
     const auto file = files.root / "parent.lux", source = files.root / "child.lux";
@@ -873,6 +898,7 @@ int RunDocumentChecks(int, char**) {
         TestAutosavePreservation();
         TestBrokenReferenceRepair();
         TestSaveCompositionBudget();
+        TestDeletedScriptTarget();
         std::cout << "씬 탭·저장·복제·시작 씬·자동 저장 검증을 통과했습니다.\n";
         return 0;
     } catch (const std::exception& error) {

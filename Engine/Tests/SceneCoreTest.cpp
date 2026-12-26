@@ -504,6 +504,78 @@ void BackwardCompatibilityAndOrigin() {
     std::filesystem::remove(file);
 }
 
+void RetainedSceneObservers() {
+    for (bool apply : {false, true}) {
+        Scene scene, replacement;
+        const auto before = scene.CreateEntity("Before");
+        const auto other = replacement.CreateEntity("Fresh");
+        const auto observed = scene.Lifetime().lock();
+        const auto prepared = replacement.Lifetime().lock();
+        const auto contents = Data(replacement);
+        Check(!scene.DeserializeFromString("{") && before && before.GetScene() == &scene,
+              "a failed replacement preserves the current generation");
+        Check(apply ? scene.ApplyState(replacement) : scene.DeserializeFromString(contents),
+              "replace the observed scene");
+        const Entity live(other.GetId(), &scene);
+        Check(observed && prepared && live && before != live && !before && !before.GetScene() &&
+                  !before.TryGetComponent<TagComponent>() && !before.HasComponent<TagComponent>(),
+              "holding a public lifetime token must not authorize an old entity handle");
+        Check(apply ? !other && !other.GetScene() : other.IsValid(),
+              "only a committed swap invalidates handles to prepared data");
+        scene.DestroyEntity(before);
+        Check(live && Data(scene) == contents, "a stale destroy cannot reach the replacement");
+    }
+    Entity handle;
+    std::shared_ptr<int> observer;
+    {
+        Scene local;
+        handle = local.CreateEntity();
+        observer = local.Lifetime().lock();
+    }
+    Check(observer && !handle.GetScene() && !handle,
+          "the observer does not keep a dead scene alive");
+}
+
+void PreservedImportIds() {
+    Scene target, source;
+    const auto old = target.CreateEntity("Removed");
+    const auto later = target.CreateEntity("Removed too");
+    target.DestroyEntities({old.GetId(), later.GetId()});
+    const auto token = target.Lifetime().lock();
+    const auto original = source.CreateEntity("Imported");
+    Check(target.ImportEntities(source, {99}, 0, true).empty() &&
+              target.Lifetime().lock() == token && target.GetEntityCount() == 0,
+          "a failed ID-preserving import must not consume the empty scene");
+    const auto mapping = target.ImportEntities(source, {}, 0, true);
+    const Entity imported(mapping.at(original.GetId()), &target);
+    const auto next = target.CreateEntity();
+    Check(original && imported && imported.GetId() == old.GetId() && old != imported && !old &&
+              !later && next.GetId() > later.GetId(),
+          "an import with preserved IDs cannot revive deleted handles or rewind allocation");
+    target.DestroyEntity(old);
+    Check(imported && next && target.GetEntityCount() == 2, "a stale import handle cannot delete");
+    Check(target.ImportEntities(source, {}, 0, true).empty() && imported && next,
+          "reject a preserved import into a nonempty scene without changing current handles");
+    Scene failed;
+    const auto discarded = failed.CreateEntity();
+    failed.DestroyEntity(discarded);
+    const auto prior = failed.Lifetime().lock();
+    Scene invalid;
+    auto& bad = invalid.CreateEntity().AddComponent<SceneReferenceComponent>();
+    bad.path = "source.lux";
+    bad.suspended = "{";
+    Check(failed.ImportEntities(invalid, {}, 0, true).empty() && failed.GetEntityCount() == 0 &&
+              failed.Lifetime().lock() == prior && failed.CreateEntity().GetId() == 2,
+          "failed suspended remapping rolls back IDs and the handle generation");
+
+    Scene empty;
+    const auto high = source.CreateEntity();
+    source.DestroyEntity(high);
+    Check(!empty.ImportEntities(source, {}, 0, true).empty() &&
+              empty.CreateEntity().GetId() > high.GetId(),
+          "an ID-preserving copy also keeps the source allocation history");
+}
+
 void RuntimePreservingCommit() {
     Scene scene;
     auto sensor = scene.CreateEntity("트리거"), actor = scene.CreateEntity("기존 물체");
@@ -710,6 +782,8 @@ int RunSceneCoreChecks(int argc, char** argv) {
     ReferenceMetadata();
     SettingsAndPhysics();
     BackwardCompatibilityAndOrigin();
+    RetainedSceneObservers();
+    PreservedImportIds();
     RuntimePreservingCommit();
     Singular2DLayerOrdering();
     std::cout << "Scene hierarchy, versioned data, references and physics checks passed\n";
