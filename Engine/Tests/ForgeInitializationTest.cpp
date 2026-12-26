@@ -2,6 +2,7 @@
 #include "Forge/LuxForgeApi.h"
 #include <cstdio>
 #include <cstring>
+#include <dxgi.h>
 #include <unknwn.h>
 #include <unordered_map>
 #include <windows.h>
@@ -11,16 +12,24 @@ using GetProcAddressFn = FARPROC(WINAPI*)(HMODULE, LPCSTR);
 GetProcAddressFn g_GetProcAddress = nullptr;
 unsigned g_FailedDeviceCalls = 0;
 unsigned g_FailCreationStage = 0;
-std::unordered_map<void*, unsigned> g_CreationStages;
+
+std::unordered_map<uint64_t, unsigned> g_CreationStages;
 
 HRESULT WINAPI FailCreateDevice(void* adapter, unsigned level, const GUID& iid, void** device) {
     bool fail = g_FailCreationStage == 0;
     if (g_FailCreationStage && device) {
-        IUnknown* identity = nullptr;
-        if (adapter && SUCCEEDED(reinterpret_cast<IUnknown*>(adapter)->QueryInterface(
-                           __uuidof(IUnknown), reinterpret_cast<void**>(&identity)))) {
-            fail = ++g_CreationStages[identity] == g_FailCreationStage;
-            identity->Release();
+        IDXGIAdapter* dxgi = nullptr;
+        if (adapter &&
+            SUCCEEDED(reinterpret_cast<IUnknown*>(adapter)->QueryInterface(IID_PPV_ARGS(&dxgi)))) {
+            DXGI_ADAPTER_DESC desc{};
+            const auto result = dxgi->GetDesc(&desc);
+            dxgi->Release();
+            if (SUCCEEDED(result)) {
+                // DXGI can reuse a released adapter's address during the same enumeration.
+                const auto& id = desc.AdapterLuid;
+                const auto key = (static_cast<uint64_t>(id.HighPart) << 32) | id.LowPart;
+                fail = ++g_CreationStages[key] == g_FailCreationStage;
+            }
         }
     }
     if (!fail) {
