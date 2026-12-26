@@ -26,6 +26,8 @@ class ModelAsset;
 class PerspectiveCamera;
 struct SceneRenderView;
 
+enum class SceneSaveMode { Authored, RequireLoadable };
+
 struct SceneSettings {
     Vec4 clearColor{.12f, .14f, .16f, 1};
     float exposure = 1;
@@ -142,6 +144,7 @@ public:
 
     bool Serialize(const std::string& filepath);
     bool Serialize(const std::string& filepath, std::string* writtenData);
+    bool Serialize(const std::string& filepath, std::string* writtenData, SceneSaveMode mode);
     bool Deserialize(const std::string& filepath);
     bool SerializeToString(std::string& out);
     bool DeserializeFromString(const std::string& data);

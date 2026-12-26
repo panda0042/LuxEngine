@@ -5,7 +5,9 @@
 #include <LuxEngine/Renderer/Renderer2D/Renderer2D.hpp>
 #include <LuxEngine/Renderer/Renderer3D/Renderer3D.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
+#include <LuxEngine/Scene/PrefabLibrary.hpp>
 #include <LuxEngine/Scene/Scene.hpp>
+#include <LuxEngine/Scene/SceneManager.hpp>
 #include <LuxEngine/Testing/SceneSaveFault.hpp>
 #include <algorithm>
 #include <atomic>
@@ -1467,6 +1469,10 @@ bool Scene::Serialize(const std::string& filepath) {
 }
 
 bool Scene::Serialize(const std::string& filepath, std::string* writtenData) {
+    return Serialize(filepath, writtenData, SceneSaveMode::Authored);
+}
+
+bool Scene::Serialize(const std::string& filepath, std::string* writtenData, SceneSaveMode mode) {
     if (filepath.empty() || filepath.find('\0') != std::string::npos || !IsValidUtf8(filepath)) {
         SetSaveError("Scene save failed: invalid UTF-8 or embedded NUL in filepath");
         return false;
@@ -1492,6 +1498,13 @@ bool Scene::Serialize(const std::string& filepath, std::string* writtenData) {
         }
     }
     const fs::path targetPath = Utf8Path(filepath);
+    if (mode == SceneSaveMode::RequireLoadable &&
+        (!GetComponentEntityIds<SceneReferenceComponent>().empty() ||
+         PrefabLibrary::IsPrefabPath(targetPath)) &&
+        !SceneManager::ValidateForLoad(targetPath, serialized, serializationError_)) {
+        SetSaveError("Scene save failed: " + serializationError_);
+        return false;
+    }
     std::error_code ec;
     const fs::path parentDir = targetPath.parent_path();
     if (!parentDir.empty() && !fs::is_directory(parentDir, ec)) {

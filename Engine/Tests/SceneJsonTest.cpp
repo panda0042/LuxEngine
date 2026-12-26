@@ -93,6 +93,14 @@ void SceneInputIntegrity() {
               "damaged input must not replace unsaved edits or invalidate live handles");
     };
     reject(valid + '\0' + "trailing bytes");
+    reject(valid + "\n{}\t ");
+    reject(valid + "\v ");
+    reject(valid + "\f\r\n");
+    Scene padded;
+    std::string restored;
+    Check(padded.DeserializeFromString(valid + "\r\n \t") && padded.SerializeToString(restored) &&
+              restored == valid,
+          "JSON whitespace may follow a complete document without changing its contents");
     const auto checkPath = [&](std::string& path, const char* component, const char* key) {
         const auto original = path;
         path += '\0';

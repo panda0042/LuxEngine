@@ -25,7 +25,7 @@ bool SerializeAuthoredScene(LuxEngine::Scene& scene, const std::filesystem::path
 bool SaveAuthoredScene(LuxEngine::Scene& scene, const std::filesystem::path& destination,
                        const std::filesystem::path& previous, std::string& error,
                        bool rebaseLive = false, std::string* diskRevision = nullptr,
-                       bool* conflict = nullptr);
+                       bool* conflict = nullptr, std::string* loadWarning = nullptr);
 bool NormalizeAuthoredScenePaths(LuxEngine::Scene& scene, const std::filesystem::path& owner,
                                  std::string& error);
 

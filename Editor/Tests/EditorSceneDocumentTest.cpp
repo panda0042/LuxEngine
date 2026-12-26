@@ -702,6 +702,45 @@ void TestAutosavePreservation() {
               "autosave metadata links cannot overwrite or delete external files");
 }
 
+void TestSaveCompositionBudget() {
+    Files files;
+    const auto file = files.root / "parent.lux", source = files.root / "child.lux";
+    const auto copy = files.root / "copy.lux";
+    Scene child;
+    child.CreateEntity("Nested");
+    Check(child.Serialize(PathUtf8(source)), "save dependency");
+    EditorDocument document;
+    const auto id = document.CreateEntity("Selection").GetId();
+    Check(document.SaveAs(PathUtf8(file)), "save previous version");
+    const auto original = Bytes(file), path = document.GetPath();
+    const auto tab = document.GetActiveTabId();
+    SceneManager manager;
+    std::string error;
+    for (int i = 0; i < 8; ++i)
+        Check(manager.AddSceneInstance(document.GetScene(), source, SceneReferenceMode::Nested,
+                                       error) != 0,
+              "add a repeated dependency");
+    document.Select(id);
+    document.MarkDirty();
+    const auto memory = Snapshot(&document.GetScene());
+    std::ofstream(source, std::ios::binary | std::ios::app) << std::string(16 * 1024 * 1024, ' ');
+    const bool allowed = document.CanSave(tab, error);
+    const bool saved = document.Save();
+    const bool copied = document.SaveAs(PathUtf8(copy));
+    Check(!allowed && !error.empty() && !saved && !copied && !document.GetLastError().empty() &&
+              document.IsDirty() && document.GetSelectedId(tab) == id &&
+              document.GetPath() == path && Bytes(file) == original && !fs::exists(copy) &&
+              Snapshot(&document.GetScene()) == memory,
+          "ordinary saves must not publish a composed scene the player cannot open");
+    Check(child.Serialize(PathUtf8(source)) && document.CanSave(tab, error) && error.empty() &&
+              document.Save() && !document.IsDirty() && document.GetLastError().empty(),
+          "save can retry after shrinking the repeated dependency");
+    const auto reopened = SceneManager().Load(file);
+    Check(reopened && reopened.scene->GetEntityCount() == 17 &&
+              Snapshot(&document.GetScene()) == memory && document.GetSelectedId(tab) == id,
+          "successful retry preserves selection and creates no duplicate objects");
+}
+
 void TestBrokenReferenceRepair() {
     Files files;
     const auto source = files.root / "Scenes/Source.lux";
@@ -742,6 +781,17 @@ void TestBrokenReferenceRepair() {
 
     const auto copied = files.root / "Copies/Repaired.lux";
     document.CreateEntity("New repair work");
+    const auto protectedFile = files.root / "Playable.lux";
+    Scene playable;
+    playable.CreateEntity("Keep this scene");
+    Check(playable.Serialize(PathUtf8(protectedFile)), "save an unrelated playable file");
+    const auto protectedBytes = Bytes(protectedFile);
+    const auto draft = Snapshot(&document.GetScene());
+    Check(!document.SaveAs(PathUtf8(protectedFile)) && !document.GetLastError().empty() &&
+              Bytes(protectedFile) == protectedBytes && document.GetPath() == PathUtf8(owner) &&
+              document.IsDirty() && Snapshot(&document.GetScene()) == draft &&
+              document.GetLoadWarning() == warning,
+          "a recovery warning cannot authorize overwriting a playable scene with a broken draft");
     Check(document.SaveAs(PathUtf8(copied)) && document.GetLastError().empty() &&
               !document.IsDirty() && document.GetLoadWarning() == warning,
           "repair work saves even while a referenced file is missing");
@@ -775,6 +825,16 @@ void TestBrokenReferenceRepair() {
               recovery.GetPath() == previousPath && Snapshot(&recovery.GetScene()) == before &&
               recovery.IsDirty() && recovery.GetLoadWarning() == previousWarning,
           "truly invalid files preserve the current repair document and warning");
+
+    Check(authoredSource.Serialize(PathUtf8(source)) && document.Save() &&
+              document.GetLoadWarning().empty() && SceneManager().Load(autosave),
+          "repairing the source clears the warning on a successful save");
+    fs::remove(source);
+    document.CreateEntity("Further edit");
+    const auto saved = Bytes(autosave);
+    Check(!document.CanSave(document.GetActiveTabId(), error) && !document.Save() &&
+              document.IsDirty() && Bytes(autosave) == saved,
+          "a repaired document resumes ordinary reference validation");
 
     Check(document.ActivateTab(blank), "blank tab activates for successful authored adoption");
     auto adoptedScene = std::make_shared<Scene>();
@@ -812,6 +872,7 @@ int RunDocumentChecks(int, char**) {
         TestRecoveredAutosaveChanges();
         TestAutosavePreservation();
         TestBrokenReferenceRepair();
+        TestSaveCompositionBudget();
         std::cout << "씬 탭·저장·복제·시작 씬·자동 저장 검증을 통과했습니다.\n";
         return 0;
     } catch (const std::exception& error) {

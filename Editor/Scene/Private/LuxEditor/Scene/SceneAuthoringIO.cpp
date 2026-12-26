@@ -1,6 +1,7 @@
 #include <LuxEditor/Project/PathEncoding.hpp>
 #include <LuxEditor/Scene/SceneAuthoringIO.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
+#include <LuxEngine/Scene/SceneManager.hpp>
 #include <LuxUI/Widgets.hpp>
 #include <optional>
 #include <stdexcept>
@@ -218,7 +219,7 @@ bool SerializeAuthoredScene(LuxEngine::Scene& scene, const fs::path& owner, std:
 
 bool SaveAuthoredScene(LuxEngine::Scene& scene, const fs::path& destination,
                        const fs::path& previous, std::string& error, bool rebaseLive,
-                       std::string* diskRevision, bool* conflict) {
+                       std::string* diskRevision, bool* conflict, std::string* loadWarning) {
     error.clear();
     if (conflict)
         *conflict = false;
@@ -256,8 +257,25 @@ bool SaveAuthoredScene(LuxEngine::Scene& scene, const fs::path& destination,
                 return false;
             }
         }
+        const auto mode = loadWarning && loadWarning->empty()
+                              ? LuxEngine::SceneSaveMode::RequireLoadable
+                              : LuxEngine::SceneSaveMode::Authored;
+        bool stillBroken = false;
+        if (loadWarning && !loadWarning->empty()) {
+            std::string draft;
+            if (!copy->SerializeToString(draft)) {
+                error = copy->GetLastSerializationError();
+                return false;
+            }
+            stillBroken = !LuxEngine::SceneManager::ValidateForLoad(target, draft, error);
+            if (stillBroken &&
+                (!diskRevision || (!diskRevision->empty() &&
+                                   (owner != target || LuxEngine::SceneManager().Load(target)))))
+                return false;
+            error.clear();
+        }
         std::string written;
-        if (copy->Serialize(GenericPathUtf8(target), diskRevision ? &written : nullptr)) {
+        if (copy->Serialize(GenericPathUtf8(target), diskRevision ? &written : nullptr, mode)) {
             if (diskRevision) {
                 LuxUI::CryptographicHash hash(LuxUI::CryptographicHash::Sha256);
                 hash.addData(LuxUI::ByteArrayView(written.data(),
@@ -266,6 +284,8 @@ bool SaveAuthoredScene(LuxEngine::Scene& scene, const fs::path& destination,
             }
             if (rebaseLive)
                 live.Apply(scene);
+            if (loadWarning && !stillBroken)
+                loadWarning->clear();
             return true;
         }
         error = LuxEngine::Scene::GetLastSaveError();
