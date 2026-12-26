@@ -1,4 +1,5 @@
 #include "RHI/RenderBackend.hpp"
+#include <LuxEngine/Assets/AssetManager.hpp>
 #include <LuxEngine/Platform/Window.hpp>
 #include <LuxEngine/Renderer/RHI/GpuDevice.hpp>
 #include <LuxEngine/Renderer/Renderer2D/Renderer2D.hpp>
@@ -71,6 +72,7 @@ void GpuDevice::Shutdown() {
     Renderer3D::DetachDevice(this);
     if (!backend_)
         return;
+    AssetManager::DetachDevice(*this);
     backend_->ReleaseFrameGeometry();
     backend_->Shutdown();
     backend_.reset();

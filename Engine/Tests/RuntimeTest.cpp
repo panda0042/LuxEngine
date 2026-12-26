@@ -6,7 +6,9 @@
 #include <LuxEngine/Physics/PhysicsEngine.hpp>
 #include <LuxEngine/Runtime/ScenePlayer.hpp>
 #include <LuxEngine/Scene/Entity.hpp>
+#include <SDL3/SDL_events.h>
 #include <SDL3/SDL_timer.h>
+#include <SDL3/SDL_video.h>
 #include <array>
 #include <bit>
 #include <chrono>
@@ -1328,6 +1330,95 @@ void LegacyLightingAndFrameLimitGpu(const std::filesystem::path& directory) {
           "a failed restart cannot reuse the previous successful scene state");
 }
 
+void PlayerReloadGpu(const std::filesystem::path& directory, bool inherited) {
+    namespace fs = std::filesystem;
+    using namespace LuxEngine;
+    const auto source = directory / (inherited ? "source.lux" : "level.lux");
+    const auto level = inherited ? directory / "world.lux" : source;
+    Scene scene;
+    scene.CreateEntity("Reload");
+    const auto save = [&](Vec4 color) {
+        auto settings = scene.GetSettings();
+        settings.clearColor = color;
+        Check(scene.SetSettings(settings) && scene.Serialize(Gltf::Utf8Path(source)),
+              "write the player reload source");
+    };
+    save({1, 0, 0, 1});
+    const auto time = fs::last_write_time(source);
+    const auto bytes = fs::file_size(source);
+    ScenePlayerOptions options;
+    options.scenePath = Gltf::Utf8Path(level);
+    options.width = 320;
+    options.height = 180;
+    if (inherited) {
+        SceneManager manager;
+        Scene world;
+        std::string error;
+        Check(manager.AddSceneInstance(world, source, SceneReferenceMode::Inherited, error) &&
+                  SceneManager::Save(world, level, {}, error),
+              "prepare an inherited reload source");
+        options.assetRoot = Gltf::Utf8Path(directory);
+    }
+    ScenePlayer player(options);
+    Check(player.Initialize() && player.LoadedScene(), "load the player reload fixture");
+    const auto key = [&](bool down) {
+        SDL_Event event{};
+        event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+        event.key.windowID = SDL_GetWindowID(player.GetWindow().GetNativeHandle());
+        event.key.key = SDLK_R;
+        event.key.scancode = SDL_SCANCODE_R;
+        event.key.down = down;
+        Check(SDL_PushEvent(&event), "queue the player reload key");
+        SDL_Delay(20);
+    };
+    const auto color = [&](bool reload) {
+        if (reload)
+            key(true);
+        auto& gpu = player.GetGpuDevice();
+        GpuFrameCapture frame;
+        Check(gpu.RequestFrameCapture() &&
+                  player.RunFrame() == Application::FrameResult::Continue &&
+                  gpu.ReadFrameCapture(frame),
+              "read the player frame");
+        if (reload) {
+            key(false);
+            Check(player.RunFrame() == Application::FrameResult::Continue,
+                  "release the player reload key");
+        }
+        return Gltf::Pixel(frame, frame.width / 2, frame.height / 2);
+    };
+    const auto restoreStamp = [&] {
+        fs::last_write_time(source, time);
+        Check(fs::last_write_time(source) == time && fs::file_size(source) == bytes,
+              "the source still has the same timestamp and size");
+    };
+    const auto red = color(false);
+    Check(red[0] > red[1] + 50, "the initial frame is red");
+    save({0, 1, 0, 1});
+    restoreStamp();
+    Check(color(false) == red, "external changes wait for explicit reload");
+    const auto green = color(true);
+    Check(green[1] > green[0] + 50, inherited
+                                        ? "R rereads inherited sources under a sprite root"
+                                        : "R rereads a replaced scene with unchanged metadata");
+    {
+        std::ofstream file(source, std::ios::binary | std::ios::trunc);
+        file << std::string(static_cast<size_t>(bytes), '{');
+        Check(bool(file), "replace the source with invalid JSON");
+    }
+    restoreStamp();
+    Check(color(true) == green && player.LoadedScene() && !player.RuntimeFailed(),
+          "failed reload preserves the running scene");
+    save({1, 0, 0, 1});
+    restoreStamp();
+    Check(color(true) == red && color(true) == red, "repair and repeat the reload");
+    player.Shutdown();
+    save({0, 1, 0, 1});
+    restoreStamp();
+    Check(player.Initialize() && color(false) == green, "restart reads the new source");
+    player.Shutdown();
+}
+
 int SceneManagementGpu() {
     namespace fs = std::filesystem;
     RuntimeFiles files;
@@ -1335,6 +1426,8 @@ int SceneManagementGpu() {
     if (const int result = CameraClippingGpu(files.root); result != 0)
         return result;
     LegacyLightingAndFrameLimitGpu(files.root);
+    PlayerReloadGpu(files.root, true);
+    PlayerReloadGpu(files.root, false);
 
     const auto text = [](const fs::path& path) {
         const auto bytes = path.u8string();

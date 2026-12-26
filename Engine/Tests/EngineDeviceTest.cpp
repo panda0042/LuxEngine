@@ -190,7 +190,35 @@ void MultiDeviceLifetime() {
     render(first.gpu);
     render(second);
     render(third);
-    second.Shutdown();
+    {
+        Files files;
+        const auto path = files.Path("retired.bmp");
+        const auto next = files.Path("admitted.bmp");
+        auto* surface = SDL_CreateSurface(2, 2, SDL_PIXELFORMAT_RGBA32);
+        Check(surface && SDL_SaveBMP(surface, path.c_str()) && SDL_SaveBMP(surface, next.c_str()),
+              "prepare textures for the device retirement check");
+        SDL_DestroySurface(surface);
+        const auto initial = AssetManager::GetCachedTextureCount();
+        const auto bytes = AssetManager::GetTextureCacheMemoryBytes();
+        const auto budget = AssetManager::GetCacheMemoryBudget();
+        const auto local = AssetManager::LoadTexture(path, &first.gpu);
+        const auto peer = AssetManager::LoadTexture(path, &second);
+        Check(local && peer, "both devices cache the same image");
+        const auto size = local->GetStorageBytes();
+        AssetManager::SetCacheMemoryBudget(AssetManager::GetTotalCacheMemoryBytes());
+        second.Shutdown();
+        Check(!peer->IsValid() && local->IsValid() &&
+                  AssetManager::GetCachedTextureCount() == initial + 1 &&
+                  AssetManager::GetTextureCacheMemoryBytes() == bytes + size,
+              "a retained wrapper cannot keep a retired device in the texture budget");
+        const auto added = AssetManager::LoadTexture(next, &first.gpu);
+        Check(added && AssetManager::LoadTexture(next, &first.gpu) == added &&
+                  AssetManager::LoadTexture(path, &first.gpu) == local,
+              "the live device reuses the freed budget without evicting a pinned image");
+        AssetManager::SetCacheMemoryBudget(budget);
+        AssetManager::UnloadTexture(path);
+        AssetManager::UnloadTexture(next);
+    }
     render(first.gpu);
     render(third);
 #if defined(LUX_GPU_FAULT_INJECTION) && LUX_GPU_FAULT_INJECTION

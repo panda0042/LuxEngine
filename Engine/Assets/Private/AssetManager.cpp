@@ -14,6 +14,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <locale>
 #include <map>
@@ -85,11 +86,35 @@ std::unordered_map<std::string, uint64> s_MeshRequests, s_TextureRequests;
 std::unordered_map<std::string, std::string> s_MeshErrors, s_TextureErrors;
 uint64 s_AssetSequence = 0, s_AssetEpoch = 0, s_ClearRevision = 0;
 std::atomic<uint64> s_TextureChangeSerial{0};
-void RecordAssetVersion(const std::string& key, uint64 version, bool texture);
+std::array<uint64, 4096> s_RetiredTextureVersions{};
+
+uint64& RetiredTextureVersion(const std::string& key) {
+    return s_RetiredTextureVersions[std::hash<std::string>{}(key) %
+                                    s_RetiredTextureVersions.size()];
+}
 
 uint64 TextureVersion(const std::string& key) {
     const auto found = s_TextureVersions.find(key);
-    return found == s_TextureVersions.end() ? s_ClearRevision : found->second;
+    return found == s_TextureVersions.end() ? RetiredTextureVersion(key) : found->second;
+}
+
+uint64 TextureRequest(const std::string& key) {
+    const auto found = s_TextureRequests.find(key);
+    return found == s_TextureRequests.end() ? 0 : found->second;
+}
+
+void RecordTextureVersion(const std::string& key) {
+    const auto current = s_TextureVersions.insert_or_assign(key, ++s_AssetSequence).first;
+    if (s_TextureVersions.size() > s_RetiredTextureVersions.size()) {
+        auto removed = s_TextureVersions.begin();
+        if (removed == current)
+            ++removed;
+        // A collision can trigger revalidation, but must never hide an unseen update.
+        auto& retired = RetiredTextureVersion(removed->first);
+        retired = std::max(retired, removed->second);
+        s_TextureVersions.erase(removed);
+    }
+    s_TextureChangeSerial.fetch_add(1, std::memory_order_release);
 }
 
 constexpr uint64 MaxTextureFileSizeBytes =
@@ -418,7 +443,7 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
     } catch (const std::exception&) {
         return {};
     }
-    uint64 epoch, revision;
+    uint64 epoch, revision, request;
     {
         std::lock_guard<std::mutex> lock(s_AssetMutex);
         const auto [begin, end] = s_TextureCache.equal_range(key);
@@ -445,6 +470,7 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
         }
         epoch = s_AssetEpoch;
         revision = TextureVersion(key);
+        request = TextureRequest(key);
     }
     int width = 0, height = 0;
     const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
@@ -453,7 +479,8 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
         return {};
     if (!pixels) {
         std::lock_guard lock(s_AssetMutex);
-        if (epoch == s_AssetEpoch && revision == TextureVersion(key)) {
+        if (epoch == s_AssetEpoch && revision == TextureVersion(key) &&
+            request == TextureRequest(key)) {
             if (s_TextureDecodeFailures.size() >= 256)
                 s_TextureDecodeFailures.erase(s_TextureDecodeFailures.begin());
             s_TextureDecodeFailures[key] = {*stamp, std::chrono::steady_clock::now() +
@@ -471,13 +498,17 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
     const size_t textureBytes = texture->GetStorageBytes();
     {
         std::lock_guard<std::mutex> lock(s_AssetMutex);
-        if (epoch != s_AssetEpoch || revision != TextureVersion(key))
+        if (epoch != s_AssetEpoch || revision != TextureVersion(key) ||
+            request != TextureRequest(key))
             return {};
         const auto previous = s_TextureCache.find(key);
-        if (previous != s_TextureCache.end() && previous->second.stale) {
+        if ((previous != s_TextureCache.end() && previous->second.stale) || request ||
+            s_TextureErrors.contains(key)) {
+            RecordTextureVersion(key);
             RemoveCachedTextures(key, s_TextureCacheMemoryBytes);
+            s_TextureRequests.erase(key);
             s_TextureErrors.erase(key);
-            RecordAssetVersion(key, ++s_AssetSequence, true);
+            s_TextureDecodeFailures.erase(key);
         }
         const auto [begin, end] = s_TextureCache.equal_range(key);
         for (auto it = begin; it != end;) {
@@ -566,6 +597,16 @@ bool AssetManager::DecodeTextureCpu(std::span<const uint8> encoded, int& outWidt
     return DecodeTexturePixels(encoded, outWidth, outHeight, outRgbaPixels);
 }
 
+void AssetManager::DetachDevice(const GpuDevice& device) {
+    std::lock_guard lock(s_AssetMutex);
+    std::erase_if(s_TextureCache, [&](const auto& entry) {
+        if (!entry.second.texture->BelongsTo(device))
+            return false;
+        s_TextureCacheMemoryBytes -= entry.second.bytes;
+        return true;
+    });
+}
+
 bool AssetManager::HasTexture(const std::string& filepath) {
     std::lock_guard<std::mutex> lock(s_AssetMutex);
     const auto [begin, end] = s_TextureCache.equal_range(Key(filepath));
@@ -576,7 +617,7 @@ bool AssetManager::HasTexture(const std::string& filepath) {
 void AssetManager::UnloadTexture(const std::string& filepath) {
     std::lock_guard<std::mutex> lock(s_AssetMutex);
     const auto key = Key(filepath);
-    RecordAssetVersion(key, ++s_AssetSequence, true);
+    RecordTextureVersion(key);
     s_TextureRequests.erase(key);
     s_TextureDecodeFailures.erase(key);
     RemoveCachedTextures(key, s_TextureCacheMemoryBytes);
@@ -807,14 +848,6 @@ void RecordAssetError(const std::string& key, const std::string& message, bool t
     errors[key] = message;
 }
 
-void RecordAssetVersion(const std::string& key, uint64 version, bool texture) {
-    auto& versions = texture ? s_TextureVersions : s_MeshVersions;
-    if (versions.size() >= 4096 && !versions.contains(key))
-        versions.erase(versions.begin());
-    versions[key] = version;
-    if (texture)
-        s_TextureChangeSerial.fetch_add(1, std::memory_order_release);
-}
 } // namespace
 
 bool AssetManager::ValidateMeshFile(const std::string& filepath, bool* hasTexCoords) {
@@ -1013,7 +1046,8 @@ bool AssetManager::ReloadTexture(const std::string& filepath, std::string& error
             s_TextureChangeSerial.fetch_add(1, std::memory_order_release);
             return false;
         }
-        RecordAssetVersion(key, ticket, true);
+        RecordTextureVersion(key);
+        s_TextureRequests.erase(request);
         RemoveCachedTextures(key, s_TextureCacheMemoryBytes);
         s_TextureDecodeFailures.erase(key);
         s_TextureErrors.erase(key);
@@ -1107,6 +1141,7 @@ void AssetManager::Clear() {
     }
     s_MeshVersions.clear();
     s_TextureVersions.clear();
+    s_RetiredTextureVersions.fill(s_ClearRevision);
     s_MeshRequests.clear();
     s_TextureRequests.clear();
     s_MeshErrors.clear();

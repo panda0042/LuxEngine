@@ -476,6 +476,7 @@ bool ScenePlayer::LoadScene() {
         return std::filesystem::path(
             std::u8string(reinterpret_cast<const char8_t*>(value.data()), value.size()));
     };
+    sceneManager_.ClearCache();
     auto loaded = options_.assetRoot.empty()
                       ? sceneManager_.Load(path(options_.scenePath))
                       : sceneManager_.LoadWithSpriteAssetRoot(path(options_.scenePath),
