@@ -21,6 +21,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace LuxEngine {
 namespace {
@@ -38,14 +39,15 @@ public:
             thread.join();
     }
 
-    void Submit(std::function<void()> task) {
+    bool TrySubmit(std::function<void()> task) {
         std::lock_guard lock(mutex_);
         if (tasks_.size() >= 64)
-            throw std::runtime_error("씬 로드 대기열이 가득 찼습니다.");
+            return false;
         if (threads_.size() < 4 && idle_ <= tasks_.size())
             threads_.emplace_back([this] { Run(); });
         tasks_.push_back(std::move(task));
         ready_.notify_one();
+        return true;
     }
 
 private:
@@ -86,6 +88,7 @@ constexpr size_t MaxReferences = 128;
 constexpr size_t MaxDepth = 16;
 constexpr size_t MaxStreamRegionsPerUpdate = 4;
 constexpr size_t TargetStreamEntitiesPerUpdate = 512;
+constexpr unsigned MaxConcurrentLoads = 8;
 constexpr size_t MaxPendingStreamRegions = 8;
 constexpr uint32 MaxEntities = 100000;
 void ValidateInheritance(Scene& scene);
@@ -657,6 +660,38 @@ struct SceneManager::State {
     std::weak_ptr<void> observerLifetime;
     Vec3 lastObserver;
 
+    template <class Task> std::optional<SceneLoadResult> Submit(Task&& task) {
+        if (activeJobs.fetch_add(1) >= MaxConcurrentLoads) {
+            --activeJobs;
+            return SceneLoadResult{nullptr, "동시에 로드할 수 있는 씬은 8개입니다.", true};
+        }
+        try {
+            if (Workers().TrySubmit(std::forward<Task>(task)))
+                return std::nullopt;
+        } catch (const std::exception& failure) {
+            --activeJobs;
+            return SceneLoadResult{nullptr, failure.what()};
+        }
+        --activeJobs;
+        return SceneLoadResult{nullptr, "씬 로드 대기열이 가득 찼습니다.", true};
+    }
+
+    bool ReserveStreamSlot(const Scene& target) {
+        if (streams.size() < MaxPendingStreamRegions)
+            return true;
+        if (std::any_of(streams.begin(), streams.end(),
+                        [&](const auto& job) { return job.owner == &target; }))
+            return false;
+        const auto idle = std::find_if(streams.rbegin(), streams.rend(), [](const auto& job) {
+            return job.ready ||
+                   job.future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        });
+        if (idle == streams.rend())
+            return false;
+        streams.erase(std::prev(idle.base()));
+        return true;
+    }
+
     void Store(std::map<std::string, CacheEntry>& cache, const std::string& key, std::string data,
                std::vector<Stamp> dependencies, uint64 expectedGeneration) {
         std::lock_guard lock(mutex);
@@ -1184,6 +1219,14 @@ std::shared_ptr<Scene> SceneManager::Load(const fs::path& path, std::string& err
 }
 
 std::future<SceneLoadResult> SceneManager::LoadAsync(const fs::path& path) {
+    return LoadAsyncImpl(path, false);
+}
+
+std::future<SceneLoadResult> SceneManager::PreloadAsync(const fs::path& path) {
+    return LoadAsyncImpl(path, true);
+}
+
+std::future<SceneLoadResult> SceneManager::LoadAsyncImpl(const fs::path& path, bool preload) {
     auto promise = std::make_shared<std::promise<SceneLoadResult>>();
     auto future = promise->get_future();
     fs::path submitted;
@@ -1201,21 +1244,14 @@ std::future<SceneLoadResult> SceneManager::LoadAsync(const fs::path& path) {
         std::lock_guard lock(state->mutex);
         submittedGeneration = state->generation;
     }
-    if (state->activeJobs.fetch_add(1) >= 8) {
-        --state->activeJobs;
-        promise->set_value({nullptr, "동시에 로드할 수 있는 씬은 8개입니다.", true});
-        return future;
-    }
-    try {
-        Workers().Submit([state, submitted, promise, submittedGeneration] {
-            auto result = state->LoadTop(submitted, false, submittedGeneration);
+    auto rejected = state->Submit(
+        [state, submitted = std::move(submitted), promise, submittedGeneration, preload] {
+            auto result = state->LoadTop(submitted, preload, submittedGeneration);
             --state->activeJobs;
             promise->set_value(std::move(result));
         });
-    } catch (const std::exception& error) {
-        --state->activeJobs;
-        promise->set_value({nullptr, error.what()});
-    }
+    if (rejected)
+        promise->set_value(std::move(*rejected));
     return future;
 }
 
@@ -1236,39 +1272,31 @@ SceneManager::LoadStreamAsync(fs::path path, uint32 root,
         result.baseline = reference.baseline;
         result.suspended = reference.suspended;
     }
-    if (state->activeJobs.fetch_add(1) >= 8) {
-        --state->activeJobs;
-        result.source = {nullptr, "동시에 로드할 수 있는 씬은 8개입니다.", true};
-        promise->set_value(std::move(result));
-        return future;
-    }
-    try {
-        Workers().Submit([state, promise, path = std::move(path), root, generation,
-                          result = std::move(result)]() mutable {
-            try {
-                result.source = state->LoadTop(path, false, generation);
-                std::string current;
-                if (result.source && !result.baseline.empty() &&
-                    result.source.scene->SerializeToString(current) && current == result.baseline) {
-                    auto prepared = std::make_shared<Scene>();
-                    if (prepared->DeserializeFromString(result.suspended) &&
-                        prepared->IsAlive(root))
-                        result.prepared = std::move(prepared);
-                }
-                if (!result.prepared) {
-                    result.baseline.clear();
-                    result.suspended.clear();
-                }
-            } catch (...) {
-                result.prepared.reset();
+    auto rejected = state->Submit([state, promise, path = std::move(path), root, generation,
+                                   result = std::move(result)]() mutable {
+        try {
+            result.source = state->LoadTop(path, false, generation);
+            std::string current;
+            if (result.source && !result.baseline.empty() &&
+                result.source.scene->SerializeToString(current) && current == result.baseline) {
+                auto prepared = std::make_shared<Scene>();
+                if (prepared->DeserializeFromString(result.suspended) && prepared->IsAlive(root))
+                    result.prepared = std::move(prepared);
             }
-            --state->activeJobs;
-            promise->set_value(std::move(result));
-        });
-    } catch (const std::exception& error) {
+            if (!result.prepared) {
+                result.baseline.clear();
+                result.suspended.clear();
+            }
+        } catch (...) {
+            result.prepared.reset();
+        }
         --state->activeJobs;
-        result.source = {nullptr, error.what()};
         promise->set_value(std::move(result));
+    });
+    if (rejected) {
+        StreamLoad failure;
+        failure.source = std::move(*rejected);
+        promise->set_value(std::move(failure));
     }
     return future;
 }
@@ -1277,42 +1305,6 @@ bool SceneManager::Preload(const fs::path& path, std::string& error) {
     const auto result = state_->LoadTop(path, true);
     error = result.error;
     return static_cast<bool>(result);
-}
-
-std::future<SceneLoadResult> SceneManager::PreloadAsync(const fs::path& path) {
-    auto promise = std::make_shared<std::promise<SceneLoadResult>>();
-    auto future = promise->get_future();
-    fs::path submitted;
-    try {
-        if (path.native().find(fs::path::value_type{}) != fs::path::string_type::npos)
-            throw std::runtime_error("씬 경로에 NUL 문자를 사용할 수 없습니다.");
-        submitted = fs::absolute(path).lexically_normal();
-    } catch (const std::exception& error) {
-        promise->set_value({nullptr, error.what()});
-        return future;
-    }
-    const auto state = state_;
-    uint64 submittedGeneration = 0;
-    {
-        std::lock_guard lock(state->mutex);
-        submittedGeneration = state->generation;
-    }
-    if (state->activeJobs.fetch_add(1) >= 8) {
-        --state->activeJobs;
-        promise->set_value({nullptr, "동시에 로드할 수 있는 씬은 8개입니다.", true});
-        return future;
-    }
-    try {
-        Workers().Submit([state, submitted, promise, submittedGeneration] {
-            auto result = state->LoadTop(submitted, true, submittedGeneration);
-            --state->activeJobs;
-            promise->set_value(std::move(result));
-        });
-    } catch (const std::exception& error) {
-        --state->activeJobs;
-        promise->set_value({nullptr, error.what()});
-    }
-    return future;
 }
 
 bool SceneManager::IsPreloaded(const fs::path& path) const {
@@ -1812,8 +1804,8 @@ bool SceneManager::UpdateStreamingImpl(Scene& target, Vec3 observer, bool spatia
                     failed->path == pathText && now < failed->retry)
                     continue;
                 std::erase_if(state_->failedStreams, streamMatches);
-                if (state_->activeJobs.load() >= 8 ||
-                    state_->streams.size() >= MaxPendingStreamRegions)
+                if (state_->activeJobs.load() >= MaxConcurrentLoads ||
+                    !state_->ReserveStreamSlot(target))
                     continue;
                 state_->streams.push_back({&target,
                                            target.lifetime_,

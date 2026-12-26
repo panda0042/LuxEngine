@@ -1172,6 +1172,85 @@ void TestCyclesAndFailurePreservation(const fs::path& directory) {
           "repairing a corrupt dependency allows the full staged refresh to be retried");
 }
 
+void TestPausedStreamingOwner(const fs::path& directory) {
+    const auto path = directory / "region.lux";
+    Scene region, paused, active;
+    const auto source = region.CreateEntity("Region").GetId();
+    Save(region, path);
+    SceneManager manager;
+    std::string error;
+    const auto add = [&](Scene& target) {
+        const auto root =
+            manager.AddSceneInstance(target, path, SceneReferenceMode::Additive, error);
+        Check(root && manager.ConfigureStreaming(target, root, {}, 2, 4, error) &&
+                  manager.UnloadInstance(target, root, error),
+              error);
+        return root;
+    };
+    const auto focus = add(active);
+    const auto other = Snapshot(active);
+    std::array<uint32, 8> roots;
+    for (auto& id : roots)
+        id = add(paused);
+    const auto before = Snapshot(paused);
+    bool changed = false;
+    Check(manager.UpdateStreaming(paused, {}, error, &changed) && !changed, "queue eight regions");
+    const auto resume = [&](Scene& target, uint32 expected) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (target.GetEntityCount() != expected && std::chrono::steady_clock::now() < deadline) {
+            Check(manager.UpdateStreaming(target, {}, error, &changed) &&
+                      manager.GetStreamingStats().loadedRegions <= 4,
+                  "respect the per-update streaming budget");
+            std::this_thread::yield();
+        }
+        Check(target.GetEntityCount() == expected, "a paused scene cannot starve another scene");
+    };
+    resume(active, 2);
+    Check(Snapshot(paused) == before && Snapshot(active) != other && Mapped(active, focus, source),
+          "reclaiming completed work does not edit its owner");
+    const Entity live(Mapped(active, focus, source), &active);
+    resume(paused, 16);
+    for (auto id : roots)
+        Check(Mapped(paused, id, source) != 0, "a resumed region reloads exactly once");
+    Check(manager.UpdateStreaming(paused, {}, error, &changed) && !changed && live &&
+              active.GetEntityCount() == 2,
+          "resuming a second world does not replace the active one");
+}
+
+void TestSharedQueuePressure(const fs::path& directory) {
+    const auto path = directory / "batch.lux";
+    Scene source;
+    for (int i = 0; i < 256; ++i)
+        source.CreateEntity("Batch");
+    Save(source, path);
+    std::array<SceneManager, 16> managers;
+    std::vector<std::future<SceneLoadResult>> pending;
+    for (auto& manager : managers)
+        for (int i = 0; i < 8; ++i)
+            pending.push_back(i % 2 ? manager.PreloadAsync(path) : manager.LoadAsync(path));
+
+    size_t rejected = 0, invalid = 0;
+    for (auto& job : pending) {
+        const auto result = job.get();
+        if (result) {
+            if (result.scene->GetEntityCount() != 256 || result.retryable || !result.error.empty())
+                ++invalid;
+        } else {
+            ++rejected;
+            if (!result.retryable || result.error.empty())
+                ++invalid;
+        }
+    }
+    Check(rejected && rejected < pending.size() && !invalid,
+          "temporary global queue pressure is retryable for loads and preloads");
+    auto& last = managers.back();
+    Check(last.LoadAsync(path).get() && last.PreloadAsync(path).get() && last.IsPreloaded(path),
+          "admission resumes after queued reads complete");
+    const auto missing = last.LoadAsync(directory / "missing.lux").get();
+    Check(!missing && !missing.retryable && !missing.error.empty(),
+          "a missing file is not a temporary queue rejection");
+}
+
 void TestStreamingReplacement(const fs::path& directory) {
     const auto path = directory / "region.lux";
     SceneManager manager;
@@ -1458,6 +1537,8 @@ int RunSceneManagerTests(int, char**) {
             TestReferenceLimits(files.root);
             TestDeletedSourceIds(files.root);
             TestStreamingReplacement(files.root);
+            TestSharedQueuePressure(files.root);
+            TestPausedStreamingOwner(files.root);
             TestRepeatedSaveVisits(files.root);
             TestSaveDepthOrder(files.root);
             TestComposedSaveBudget(files.root);
