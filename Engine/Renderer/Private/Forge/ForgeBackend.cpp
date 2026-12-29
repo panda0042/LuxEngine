@@ -418,7 +418,10 @@ bool ForgeBackend::SetLighting(const GpuLighting& lighting) {
                      {static_cast<float>(p.color.x), static_cast<float>(p.color.y),
                       static_cast<float>(p.color.z)},
                      p.intensity,
-                     p.castsShadow ? 1u : 0u};
+                     p.castsShadow ? 1u : 0u,
+                     {static_cast<float>(p.direction.x), static_cast<float>(p.direction.y),
+                      static_cast<float>(p.direction.z), p.outerConeCos},
+                     {p.innerConeCos, p.inverseSquare ? 1.f : 0.f, 0.f, 0.f}};
     }
     LuxForgeLighting desc = {};
     desc.direction[0] = lighting.direction.x, desc.direction[1] = lighting.direction.y,

@@ -23,8 +23,10 @@ STRUCT(LuxFogData) {
     DATA(float4, cloud, None);
     DATA(float4x4, previousViewProjection, None);
     DATA(float4, displacement, None);
-    DATA(float4, pointPosition[16], None);
-    DATA(float4, pointRadiance[16], None);
+    DATA(float4, pointPositionRadius[16], None);
+    DATA(float4, pointColorIntensity[16], None);
+    DATA(float4, pointDirectionOuter[16], None);
+    DATA(float4, pointPhotometry[16], None);
 };
 
 #define LUX_FOG_COLUMNS 64u

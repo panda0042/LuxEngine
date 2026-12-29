@@ -204,7 +204,7 @@ add_test(NAME Forge_arguments COMMAND ${CMAKE_COMMAND}
     "-DRUNNER=$<TARGET_FILE:LuxForgeBackendTests>" -P "${CMAKE_CURRENT_SOURCE_DIR}/ForgeArgumentsTest.cmake")
 set_tests_properties(Forge_arguments PROPERTIES LABELS "headless;forge" TIMEOUT 30
     ENVIRONMENT "SDL_VIDEODRIVER=dummy")
-foreach(suite environment_quality diagnostics basics misuse ownership resize lifecycle frames drawing meshes scene3d postfx lens_optics materials material_textures screen_lighting large_mips scene_submission gpu_visibility pass_timings gltf_scene_snapshot water_composite ocean_fft froxel_fog nvidia_dlss ray_emissive ray_traced_lighting restir_lighting object_motion taa_quality radiance_cascades virtual_shadow_map)
+foreach(suite environment_quality local_photometric_lights diagnostics basics misuse ownership resize lifecycle frames drawing meshes scene3d postfx lens_optics materials material_textures screen_lighting large_mips scene_submission gpu_visibility pass_timings gltf_scene_snapshot water_composite ocean_fft froxel_fog nvidia_dlss ray_emissive ray_traced_lighting restir_lighting object_motion taa_quality radiance_cascades virtual_shadow_map)
     add_test(NAME Forge_${suite} COMMAND LuxForgeBackendTests ${suite})
     set_tests_properties(Forge_${suite} PROPERTIES LABELS "gpu;forge" TIMEOUT 180 SKIP_RETURN_CODE 77
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxForgeBackendTests>" ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")

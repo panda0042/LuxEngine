@@ -322,6 +322,7 @@ void Grow();
 void LargeMipTexture();
 void LensOptics();
 void Lifecycle();
+void LocalPhotometricLights();
 void ManyFrames();
 void MaterialModes();
 void MaterialTextures();

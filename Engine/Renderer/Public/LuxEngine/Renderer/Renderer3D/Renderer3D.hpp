@@ -196,7 +196,7 @@ struct LUX_API SceneRenderView {
 
 class LUX_API Renderer3D {
 public:
-    static constexpr size_t MaxPointLights = 16;
+    static constexpr size_t MaxPointLights = MaxSceneLocalLights;
 
     static std::vector<PointLight> SelectPointLights(std::span<const PointLight> candidates,
                                                      Vec3 observer);

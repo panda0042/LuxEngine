@@ -7,6 +7,7 @@
 #endif
 #include "LuxFogSampling.h"
 #include "LuxVirtualShadow.h"
+#include "LuxLightAttenuation.h"
 
 float FogShadow(float3 position) {
 #if defined(LUX_FOG_RAY)
@@ -77,13 +78,14 @@ float MeanHeightDensity(float h0, float h1, float falloff) {
 float3 FogPointLights(float3 position, float3 viewRay, float g) {
     float3 radiance = float3(0.0f,0.0f,0.0f);
     for (uint i=0u; i<uint(gFog.noiseOrigin.w); ++i) {
-        const float4 source = gFog.pointPosition[i];
+        const float4 source = gFog.pointPositionRadius[i];
         const float3 delta = source.xyz - position;
         const float distance = length(delta);
         if (distance >= source.w) continue;
-        const float falloff = 1.0f - distance/max(source.w,.0001f);
-        const float4 color = gFog.pointRadiance[i];
-        radiance += color.rgb * color.w * falloff * falloff *
+        const float attenuation = LocalLightAttenuation(delta, source.w,
+                    gFog.pointDirectionOuter[i], gFog.pointPhotometry[i]);
+        const float4 color = gFog.pointColorIntensity[i];
+        radiance += color.rgb * color.w * attenuation *
                     FogPhase(dot(viewRay, delta/max(distance,.0001f)), g);
     }
     return radiance;

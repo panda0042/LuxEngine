@@ -11,6 +11,10 @@ namespace LuxEngine {
 // Legacy is accepted for source and scene-file compatibility. Scene rendering always uses PBR.
 enum class Render3DMode { Legacy, Pbr };
 
+enum class LocalLightUnits { Relative, Candela };
+
+inline constexpr size_t MaxSceneLocalLights = 16;
+
 struct DirectionalLight {
     Vec3 direction{0.0f, -1.0f, 0.0f};
     Vec3 color{1.0f, 1.0f, 1.0f};
@@ -23,6 +27,12 @@ struct PointLight {
     float intensity = 1.0f;
     float radius = 10.0f;
     bool castsShadow = false;
+    LocalLightUnits units = LocalLightUnits::Relative;
+    Vec3 direction{0, -1, 0};
+    float innerConeDegrees = 0;
+    float outerConeDegrees = 0;
+
+    bool operator==(const PointLight&) const = default;
 };
 
 struct RayTracingSettings {
@@ -275,6 +285,7 @@ struct Render3DSettings {
     float rainfall = 0;        // Instantaneous precipitation, normalized to a heavy downpour.
     float surfaceWetness = 0;  // Accumulated liquid film, 0 (dry) to 1 (saturated).
     double weatherTime = 0;    // Simulation seconds, supplied by the caller.
+    std::vector<PointLight> localLights;
 };
 
 void LUX_API ApplyPostProcessVolumes(Render3DSettings& settings, Vec3 cameraPosition);

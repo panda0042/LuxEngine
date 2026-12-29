@@ -53,6 +53,8 @@ STRUCT(LuxLights) {
     DATA(float4, camera, None);
     DATA(float4, pointPositionRadius[16], None);
     DATA(float4, pointColorIntensity[16], None);
+    DATA(float4, pointDirectionOuter[16], None);
+    DATA(float4, pointPhotometry[16], None);
 };
 
 // Constants of one HDR scene pass (Shaders/Scene3D.hlsli SceneData; filled by LuxForge.cpp).

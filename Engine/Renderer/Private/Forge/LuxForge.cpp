@@ -282,7 +282,7 @@ struct LuxForgeDevice {
     };
 
     static constexpr uint32_t kMaxLightBlocks = 256; // SetLighting calls per frame
-    static constexpr uint32_t kLightStride = 768;    // 576-byte block, CBV aligned
+    static constexpr uint32_t kLightStride = 1280;
 
     struct PendingTexture {
         uint64_t frame;
@@ -590,8 +590,14 @@ struct LuxForgeDevice {
 
 namespace {
 using ShaderUniforms::LuxDraw;
+using ShaderUniforms::LuxLights;
 using ShaderUniforms::LuxSceneData;
 
+static_assert(std::is_standard_layout_v<LuxLights> && std::is_trivially_copyable_v<LuxLights>);
+static_assert(offsetof(LuxLights, pointPositionRadius) == 64);
+static_assert(offsetof(LuxLights, pointDirectionOuter) == 576);
+static_assert(sizeof(LuxLights) == 1088 && sizeof(LuxLights) <= LuxForgeDevice::kLightStride);
+static_assert(LuxForgeDevice::kLightStride % 256 == 0);
 static_assert(std::is_standard_layout_v<LuxDraw> && std::is_trivially_copyable_v<LuxDraw>);
 static_assert(offsetof(LuxDraw, materialOptions) == 176);
 static_assert(offsetof(LuxDraw, coastalBreaker) == 224);
@@ -2742,6 +2748,16 @@ int HasBuffer(const LuxForgeDevice* device, uint32_t id) {
     return IsLiveBuffer(device, id) ? 1 : 0;
 }
 
+template <class Constants>
+void WritePointLight(Constants& out, uint32_t i, const LuxForgePointLight& p) {
+    std::copy_n(p.position, 3, out.pointPositionRadius[i]);
+    out.pointPositionRadius[i][3] = p.radius;
+    std::copy_n(p.color, 3, out.pointColorIntensity[i]);
+    out.pointColorIntensity[i][3] = p.intensity;
+    std::copy_n(p.directionOuter, 4, out.pointDirectionOuter[i]);
+    std::copy_n(p.photometry, 4, out.pointPhotometry[i]);
+}
+
 int SetLighting(LuxForgeDevice* device, const LuxForgeLighting* lighting) {
     if (!device || !device->frameOpen)
         return device ? Fail(device, "SetLighting outside a frame") : 0;
@@ -2750,12 +2766,7 @@ int SetLighting(LuxForgeDevice* device, const LuxForgeLighting* lighting) {
     if (device->lightBlocksUsed >= LuxForgeDevice::kMaxLightBlocks)
         return Fail(device, "Too many SetLighting calls in one frame for the Forge backend");
     const uint32_t block = device->lightBlocksUsed++;
-    float* out = reinterpret_cast<float*>(
-        static_cast<uint8_t*>(device->lightBuffers[device->frameSlot]->pCpuMappedAddress) +
-        static_cast<size_t>(block) * LuxForgeDevice::kLightStride);
-    std::memset(out, 0, 576);
-    // LuxLights layout: direction, colorIntensity, count (uint4), camera, positions[16],
-    // colours[16].
+    LuxLights out{};
     float dx = lighting->direction[0], dy = lighting->direction[1], dz = lighting->direction[2];
     const float length = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (length > 0)
@@ -2767,29 +2778,30 @@ int SetLighting(LuxForgeDevice* device, const LuxForgeLighting* lighting) {
                    lighting->color[1],
                    lighting->color[2],
                    lighting->intensity};
-    out[0] = dx, out[1] = dy, out[2] = dz;
-    out[4] = lighting->color[0], out[5] = lighting->color[1], out[6] = lighting->color[2],
-    out[7] = lighting->intensity;
+    out.direction[0] = dx;
+    out.direction[1] = dy;
+    out.direction[2] = dz;
+    std::copy_n(lighting->color, 3, out.colorIntensity);
+    out.colorIntensity[3] = lighting->intensity;
     const uint32_t count =
         lighting->points ? (lighting->pointCount < 16 ? lighting->pointCount : 16) : 0;
     device->pointLighting.count = count;
-    reinterpret_cast<uint32_t*>(out)[8] = count;
-    out[12] = lighting->camera[0], out[13] = lighting->camera[1], out[14] = lighting->camera[2];
-    out[15] = lighting->pbr ? 1.0f : 0.0f;
+    out.count[0] = count;
+    std::copy_n(lighting->camera, 3, out.camera);
+    out.camera[3] = lighting->pbr ? 1.0f : 0.0f;
     uint32_t shadowMask = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const auto& p = lighting->points[i];
         device->pointLighting.lights[i] = p;
         if (p.castsShadow && p.radius > 0 && p.intensity > 0)
             shadowMask |= 1u << i;
-        float* position = out + 16 + i * 4;
-        float* colour = out + 16 + 64 + i * 4;
-        position[0] = p.position[0], position[1] = p.position[1], position[2] = p.position[2],
-        position[3] = p.radius;
-        colour[0] = p.color[0], colour[1] = p.color[1], colour[2] = p.color[2],
-        colour[3] = p.intensity;
+        WritePointLight(out, i, p);
     }
-    std::memcpy(out + 9, &shadowMask, sizeof(shadowMask));
+    out.count[1] = shadowMask;
+    auto* mapped =
+        static_cast<uint8_t*>(device->lightBuffers[device->frameSlot]->pCpuMappedAddress);
+    std::memcpy(mapped + static_cast<size_t>(block) * LuxForgeDevice::kLightStride, &out,
+                sizeof(out));
     device->pointShadowMask = shadowMask;
     device->currentLight = block;
     return 1;
