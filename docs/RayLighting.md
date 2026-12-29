@@ -18,6 +18,26 @@ Renderer3D::EndScene();
 
 비활성 광원, 색이 완전히 검은 광원, 강도가 0인 광원은 슬롯을 사용하지 않는다. 유효한 광원이 16개 이하면 엔티티 ID 순서를 유지한다. 16개를 넘으면 `Renderer3D::SelectPointLights`가 관찰 위치, 강도, 밝기와 반경에 따라 선별한다. 직접 구성한 `SceneRenderView::pointLights` 목록은 전달 순서를 유지한다.
 
+## UTC 시각으로 태양과 직사광 계산하기
+
+`<LuxEngine/Environment/Atmosphere.hpp>`에서 [PR #92의 태양 계산](https://github.com/panda0042/LuxEngine/commit/43f06b529b19c0e850efaa99afefe30766ffe405)을 독립적으로 사용할 수 있다. `SolarDirection`은 [NOAA 태양 위치 근사식](https://gml.noaa.gov/grad/solcalc/solareqns.PDF)으로 대기 굴절을 적용하기 전의 태양 중심을 계산한다. 관측자에서 태양을 향하는 단위 벡터이며 동쪽은 +X, 위쪽은 +Y, 북쪽은 −Z다. 방향광의 `sun.direction`에는 빛이 진행하는 반대 방향을 넣는다.
+
+위도는 북위가 양수이며 −90°부터 90°까지, 경도는 동경이 양수이며 −180°부터 180°까지다. 현지 날짜와 시각을 먼저 UTC로 바꾼다. `dayOfYear`는 UTC 1월 1일부터 1로 세고 `leapYear`가 참일 때만 366일을 허용한다. `utcHours`는 0 이상 24 미만이며 소수 부분은 한 시간의 비율이다. 다음 예는 평년 6월 21일 서울의 낮 12시 30분을 UTC 03시 30분으로 입력한다.
+
+```cpp
+const auto towardSun = LuxEngine::SolarDirection({37.5665, 126.978, 172, 3.5});
+LuxEngine::Render3DSettings settings;
+settings.dynamicAtmosphere = true;
+settings.atmosphereSolarIrradiance = 22.f;
+settings.sun.direction = towardSun * -1.;
+settings.sun.intensity = settings.atmosphereSolarIrradiance;
+settings.sun.color = LuxEngine::AtmosphereSolarTransmittance(towardSun, 2., settings.aerosolDensity);
+```
+
+`AtmosphereSolarTransmittance`는 `BakeAtmospherePanorama`와 같은 대기 모델에서 직사광의 선형 RGB 투과율을 구한다. 지구에 가려진 방향은 세 채널 모두 0이다. 방향 벡터 길이는 10⁻⁶부터 10⁶까지, 관측 고도는 0부터 100,000m까지, 에어로졸 밀도는 0부터 10까지 허용한다. 두 함수 모두 범위를 벗어나거나 유한하지 않은 입력에 `std::invalid_argument`를 던진다.
+
+두 함수는 씬 설정을 변경하지 않는다. 예제처럼 대기 상단 광량은 그대로 두고 직사광에만 투과율을 한 번 적용한다. 이미 지표에서 측정한 직사광을 사용한다면 이 보정을 생략한다.
+
 ## 실시간 GPU 렌더링
 
 방향광 레이 그림자는 `shadowLightAngularRadius`가 0이면 태양 중심으로 한 번 질의한다. 양수이면 1차 표면에서 태양 원반의 피복률을 구한다. 래스터 그림자와 중심 광선이 모두 완전히 밝으면 추가 질의를 생략한다. 그 외에는 중심과 바깥쪽 네 표본을 검사하고 밝고 어두운 표본이 섞일 때만 내부 20개를 더 검사한다. 넓은 반그림자가 많을수록 비용이 커진다. 2차 표면의 방향광과 점광원은 단일 가시성 검사를 유지한다. 래스터 그림자의 기본 3×3 비교 필터는 텍셀 경계에서 연속적인 이차 가중치를 사용한다.

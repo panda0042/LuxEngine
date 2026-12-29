@@ -26,6 +26,18 @@ constexpr double MieScattering = 3.996e-6;
 constexpr double MieExtinction = 4.440e-6;
 constexpr double AerosolAnisotropy = .8;
 
+bool InRange(double value, double low, double high) {
+    return std::isfinite(value) && value >= low && value <= high;
+}
+
+Vec3 CheckedSunDirection(Vec3 towardSun, double altitude, double aerosol) {
+    const double lengthSquared = towardSun.Dot(towardSun);
+    if (!InRange(lengthSquared, 1e-12, 1e12) || !InRange(altitude, 0, AtmosphereHeight) ||
+        !InRange(aerosol, 0, 10))
+        throw std::invalid_argument("Invalid atmosphere properties");
+    return towardSun * (1 / std::sqrt(lengthSquared));
+}
+
 double Radius(Vec3 position) {
     return std::sqrt(position.Dot(position));
 }
@@ -154,21 +166,46 @@ Vec3 SkyRay(Vec3 observer, Vec3 direction, Vec3 sun, const AtmosphereSettings& s
 }
 } // namespace
 
+Vec3 SolarDirection(const SolarLocation& location) {
+    const unsigned yearDays = location.leapYear ? 366u : 365u;
+    if (!InRange(location.latitudeDegrees, -90, 90) ||
+        !InRange(location.longitudeDegrees, -180, 180) || !std::isfinite(location.utcHours) ||
+        location.utcHours < 0 || location.utcHours >= 24 || location.dayOfYear < 1 ||
+        location.dayOfYear > yearDays)
+        throw std::invalid_argument("Invalid solar location or time");
+
+    const double year =
+        (2 * Pi / yearDays) * (location.dayOfYear - 1 + (location.utcHours - 12) / 24);
+    const double equationOfTime =
+        229.18 * (.000075 + .001868 * std::cos(year) - .032077 * std::sin(year) -
+                  .014615 * std::cos(2 * year) - .040849 * std::sin(2 * year));
+    const double declination = .006918 - .399912 * std::cos(year) + .070257 * std::sin(year) -
+                               .006758 * std::cos(2 * year) + .000907 * std::sin(2 * year) -
+                               .002697 * std::cos(3 * year) + .00148 * std::sin(3 * year);
+    const double hourAngle =
+        (location.utcHours * 15 + equationOfTime / 4 + location.longitudeDegrees - 180) * Pi / 180;
+    const double latitude = location.latitudeDegrees * Pi / 180;
+    const double horizontal = std::cos(declination) * std::cos(hourAngle);
+    return {-std::cos(declination) * std::sin(hourAngle),
+            std::sin(latitude) * std::sin(declination) + std::cos(latitude) * horizontal,
+            std::sin(latitude) * horizontal - std::cos(latitude) * std::sin(declination)};
+}
+
+Vec3 AtmosphereSolarTransmittance(Vec3 towardSun, double altitudeMeters, double aerosolDensity) {
+    const auto sun = CheckedSunDirection(towardSun, altitudeMeters, aerosolDensity);
+    const double radius = GroundRadius + altitudeMeters;
+    return SunTransmission({0, radius, 0}, radius, sun, aerosolDensity);
+}
+
 AtmospherePanorama BakeAtmospherePanorama(const AtmosphereSettings& settings) {
-    const auto inRange = [](double value, double low, double high) {
-        return std::isfinite(value) && value >= low && value <= high;
+    const auto color = [](Vec3 value, double maximum) {
+        return InRange(value.x, 0, maximum) && InRange(value.y, 0, maximum) &&
+               InRange(value.z, 0, maximum);
     };
-    const auto color = [&](Vec3 value, double maximum) {
-        return inRange(value.x, 0, maximum) && inRange(value.y, 0, maximum) &&
-               inRange(value.z, 0, maximum);
-    };
-    const double sunLengthSquared = settings.sunDirection.Dot(settings.sunDirection);
-    if (!inRange(sunLengthSquared, 1e-12, 1e12) ||
-        !inRange(settings.observerAltitudeMeters, 0, AtmosphereHeight) ||
-        !inRange(settings.aerosolDensity, 0, 10) || !color(settings.groundAlbedo, 1) ||
-        !color(settings.solarIrradiance, 10000))
+    if (!color(settings.groundAlbedo, 1) || !color(settings.solarIrradiance, 10000))
         throw std::invalid_argument("Invalid atmosphere properties");
-    const auto sun = settings.sunDirection * (1 / std::sqrt(sunLengthSquared));
+    const auto sun = CheckedSunDirection(settings.sunDirection, settings.observerAltitudeMeters,
+                                         settings.aerosolDensity);
     const Vec3 observer{0, GroundRadius + settings.observerAltitudeMeters, 0};
     AtmospherePanorama panorama{Width, Height, {}};
     panorama.pixels.reserve(size_t(Width) * Height * 3);

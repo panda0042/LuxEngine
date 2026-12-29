@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -17,6 +18,63 @@ using namespace LuxEngine;
 void Check(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
+}
+
+void CheckInvalid(auto operation, const char* message) {
+    try {
+        operation();
+    } catch (const std::invalid_argument&) {
+        return;
+    }
+    throw std::runtime_error(message);
+}
+
+void CheckSolarLighting() {
+    const auto morning = SolarDirection({45, 0, 80, 8});
+    const auto noon = SolarDirection({45, 0, 80, 12});
+    const auto afternoon = SolarDirection({45, 0, 80, 16});
+    const auto night = SolarDirection({45, 0, 80, 0});
+    Check(morning.x > .8 && afternoon.x < -.8 && noon.z > .65 && night.y < 0,
+          "northern equinox sun rises east, crosses south and sets west");
+    const SolarLocation seoul{37.5665, 126.978, 172, 3.5};
+    const auto sun = SolarDirection(seoul);
+    Check(std::abs(sun.Dot(sun) - 1.) < 1e-12 && std::abs(sun.x - .013364) < 1e-6 &&
+              std::abs(sun.y - .969721) < 1e-6 && std::abs(sun.z - .243850) < 1e-6,
+          "NOAA solar angles for Seoul at 03:30 UTC on day 172");
+    const auto north = SolarDirection({90, 180, 366, 0, true});
+    const auto south = SolarDirection({-90, -180, 366, 0, true});
+    Check(std::abs(north.y + .393347) < 1e-6 && std::abs(south.y - .393347) < 1e-6,
+          "polar night and daylight on the last day of a leap year");
+
+    const Vec3 up{0, 1, 0};
+    const auto high = AtmosphereSolarTransmittance(up, 2, 1);
+    const auto low = AtmosphereSolarTransmittance({1, .04, 0}, 2, 1);
+    const auto blocked = AtmosphereSolarTransmittance(night, 2, 1);
+    Check(high.x > high.z && high.z > low.z && low.x > low.z && low.z > 0,
+          "slant sunlight loses more blue light");
+    Check(blocked.Dot(blocked) == 0, "ground blocks sunlight at night");
+    Check(AtmosphereSolarTransmittance(up, 0, 10).x < high.x &&
+              AtmosphereSolarTransmittance(up, 100000, 0).z == 1,
+          "aerosols attenuate sunlight below the top of the atmosphere");
+
+    constexpr double bad = std::numeric_limits<double>::quiet_NaN();
+    constexpr SolarLocation invalidLocations[] = {
+        {91},          {0, -181},     {0, 0, 0}, {0, 0, 366}, {0, 0, 367, 0, true},
+        {0, 0, 1, -1}, {0, 0, 1, 24}, {bad},     {0, bad},    {0, 0, 1, bad}};
+    for (const auto& invalid : invalidLocations)
+        CheckInvalid([&] { SolarDirection(invalid); }, "invalid solar location accepted");
+    for (const auto& invalid : {Vec3{}, Vec3{0, bad, 0}, up * 1e-7, up * 1e7})
+        CheckInvalid([&] { AtmosphereSolarTransmittance(invalid, 2, 1); },
+                     "invalid sun vector accepted");
+    for (const double altitude : {-1., 100001., bad})
+        CheckInvalid([&] { AtmosphereSolarTransmittance(up, altitude, 1); },
+                     "invalid solar altitude accepted");
+    for (const double aerosol : {-1., 11., bad})
+        CheckInvalid([&] { AtmosphereSolarTransmittance(up, 2, aerosol); },
+                     "invalid aerosol density accepted");
+    Check(SolarDirection(seoul).Dot(sun) > 1. - 1e-12 &&
+              AtmosphereSolarTransmittance(up * 2., 2, 1).z == high.z,
+          "valid solar queries recover after invalid inputs and normalize the light direction");
 }
 
 Vec3 PanoramaSample(const AtmospherePanorama& image, Vec3 direction) {
@@ -87,6 +145,7 @@ void Check8KEnvironment() {
 
 int main() {
     try {
+        CheckSolarLighting();
         AtmosphereSettings settings;
         const auto sky = BakeAtmospherePanorama(settings);
         Check(sky.width == 2 * sky.height &&
