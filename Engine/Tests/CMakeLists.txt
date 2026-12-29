@@ -309,6 +309,13 @@ target_compile_definitions(LuxWorld64RenderTests PRIVATE
     LUX_FBX_ANIMATED_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/Fixtures/AnimatedTriangle.fbx"
     LUX_WORLD64_TEXTURE_FIXTURE="${LUX_BASIC_MODEL_SOURCE_DIR}/Textures/colormap.png")
 
+add_executable(LuxStaticInstanceIndexTests StaticInstanceIndexTest.cpp)
+target_link_libraries(LuxStaticInstanceIndexTests PRIVATE LuxEngine::Engine)
+lux_set_target_warnings(LuxStaticInstanceIndexTests)
+lux_copy_runtime(LuxStaticInstanceIndexTests)
+add_test(NAME Engine_static_instance_index COMMAND LuxStaticInstanceIndexTests)
+set_tests_properties(Engine_static_instance_index PROPERTIES LABELS "headless;renderer" TIMEOUT 20)
+
 add_executable(LuxFoliageMeshTests FoliageMeshTest.cpp)
 target_link_libraries(LuxFoliageMeshTests PRIVATE LuxEngine::Engine)
 lux_set_target_warnings(LuxFoliageMeshTests)

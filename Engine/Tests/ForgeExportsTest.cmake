@@ -19,7 +19,7 @@ if(TESTING)
     if(WIN32)
         list(APPEND probes SingleTargetPipelines RayPipelineJobs DlssMotionBindings ExhaustSceneSamplers
             FailNextWaterHistory MatteBlendDraws FailNextMatteBlend FailDeviceCheckAfterDepthTarget
-            TlasAllocations FailNextTlasRefresh)
+            TlasAllocations FailNextTlasRefresh FailNextSkinBatch HoldNextSlot)
     endif()
     foreach(probe IN LISTS probes)
         if(NOT exports MATCHES "LuxForgeTest${probe}([^a-zA-Z0-9_]|$)")

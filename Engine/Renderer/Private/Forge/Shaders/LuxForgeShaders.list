@@ -249,6 +249,11 @@
 #comp luxvisibility.comp
 #include "LuxVisibility.comp.fsl"
 #end
+
+#comp luxskin_batch.comp
+#define LUX_SKIN_BATCH
+#include "LuxSkin.comp.fsl"
+#end
 #endif
 
 #comp luxskin.comp

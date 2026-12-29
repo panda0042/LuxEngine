@@ -1,8 +1,10 @@
+#include "ModelFileStamp.hpp"
 #include <LuxEngine/Assets/ModelAsset.hpp>
 #include <ufbx.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -11,6 +13,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
+#include <variant>
 
 namespace LuxEngine {
 namespace {
@@ -130,25 +133,17 @@ template <typename Attribute> auto AttributeValue(const Attribute& attribute, ui
     return attribute.values.data[index];
 }
 
-std::vector<uint8> ReadSnapshot(const std::filesystem::path& path) {
-    std::error_code error;
-    Require(std::filesystem::is_regular_file(path, error) && !error,
-            "FBX 파일을 찾을 수 없습니다.");
-    const auto size = std::filesystem::file_size(path, error);
-    Require(!error && size > 0 && size <= MaxFileBytes,
+std::vector<uint8> ReadSnapshot(const ModelFiles::FileStamp& stamp) {
+    const auto size = stamp.size;
+    Require(size > 0 && size <= MaxFileBytes,
             "FBX 파일은 비어 있지 않아야 하며 64 MiB 이하여야 합니다.");
-    const auto modified = std::filesystem::last_write_time(path, error);
-    Require(!error, "FBX 수정 시간을 확인할 수 없습니다.");
-    std::ifstream input(path, std::ios::binary);
+    std::ifstream input(stamp.resolved, std::ios::binary);
     Require(static_cast<bool>(input), "FBX 파일을 열 수 없습니다.");
     std::vector<uint8> bytes(static_cast<size_t>(size));
     input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
     Require(static_cast<bool>(input) && input.peek() == std::char_traits<char>::eof(),
             "FBX 파일을 읽지 못했습니다.");
-    Require(std::filesystem::file_size(path, error) == size && !error,
-            "읽는 동안 FBX 파일이 변경되었습니다.");
-    Require(std::filesystem::last_write_time(path, error) == modified && !error,
-            "읽는 동안 FBX 파일이 변경되었습니다.");
+    Require(ModelFiles::Current(stamp), "읽는 동안 FBX 파일이 변경되었습니다.");
     return bytes;
 }
 
@@ -159,8 +154,7 @@ struct SubmeshSource {
 
 struct CachedModel {
     std::weak_ptr<ModelAsset> model;
-    std::filesystem::file_time_type modified;
-    uintmax_t size = 0;
+    ModelFiles::FileStamp stamp;
 };
 
 std::mutex cacheMutex;
@@ -437,10 +431,277 @@ void ReadNodeMesh(const ufbx_node& node, ModelAsset& model, std::vector<SubmeshS
             "외부 정점 캐시의 자동 로딩은 지원하지 않습니다. 스킨·모프 애니메이션을 사용하십시오.");
 }
 
+bool CanReuseNormalMapping(const ufbx_scene& scene) {
+    bool hasSkin = false;
+    for (const auto* mesh : scene.meshes) {
+        if (mesh->blend_deformers.count || mesh->cache_deformers.count ||
+            mesh->skin_deformers.count > 1)
+            return false;
+        if (!mesh->skin_deformers.count)
+            continue;
+        if (!mesh->instances.count || !mesh->num_vertices || !mesh->num_indices ||
+            !mesh->generated_normals || mesh->skinned_is_local ||
+            mesh->vertices.count != mesh->num_vertices ||
+            mesh->skinned_position.values.count != mesh->num_vertices ||
+            mesh->skinned_position.indices.count != mesh->num_indices ||
+            mesh->skinned_normal.indices.count != mesh->num_indices ||
+            !mesh->skinned_normal.values.count)
+            return false;
+        hasSkin = true;
+    }
+    return hasSkin;
+}
+
+std::vector<uint32> SkinRunEnds(const ufbx_mesh& mesh) {
+    if (!mesh.skin_deformers.count || mesh.num_vertices > MaxVertices)
+        return {};
+    const auto& skin = *mesh.skin_deformers.data[0];
+    if (skin.vertices.count < mesh.num_vertices)
+        return {};
+    const auto same = [&](const ufbx_skin_vertex& a, const ufbx_skin_vertex& b) {
+        if (a.num_weights != b.num_weights || a.dq_weight != b.dq_weight ||
+            size_t(a.weight_begin) + a.num_weights > skin.weights.count ||
+            size_t(b.weight_begin) + b.num_weights > skin.weights.count)
+            return false;
+        for (size_t w = 0; w < a.num_weights; ++w) {
+            const auto& x = skin.weights.data[a.weight_begin + w];
+            const auto& y = skin.weights.data[b.weight_begin + w];
+            if (x.cluster_index != y.cluster_index || x.weight != y.weight)
+                return false;
+        }
+        return true;
+    };
+    std::vector<uint32> ends;
+    for (uint32 i = 1; i < mesh.num_vertices; ++i) {
+        if (!same(skin.vertices.data[i - 1], skin.vertices.data[i])) {
+            ends.push_back(i);
+            if (ends.size() >= mesh.num_vertices / 2)
+                return {};
+        }
+    }
+    ends.push_back(static_cast<uint32>(mesh.num_vertices));
+    return ends;
+}
+
+ufbx_vec3 SkinPosition(const ufbx_matrix& m, const ufbx_vec3& v) {
+    return {m.m00 * v.x + m.m01 * v.y + m.m02 * v.z + m.m03,
+            m.m10 * v.x + m.m11 * v.y + m.m12 * v.z + m.m13,
+            m.m20 * v.x + m.m21 * v.y + m.m22 * v.z + m.m23};
+}
+
+ufbx_matrix SkinMatrix(const ufbx_skin_deformer& skin, size_t index, const ufbx_matrix& fallback) {
+    const auto& vertex = skin.vertices.data[index];
+    if (vertex.dq_weight != 0)
+        return ufbx_get_skin_vertex_matrix(&skin, index, &fallback);
+    if (!vertex.num_weights)
+        return fallback;
+    Require(size_t(vertex.weight_begin) + vertex.num_weights <= skin.weights.count,
+            "FBX 스킨 가중치 범위가 올바르지 않습니다.");
+    ufbx_matrix matrix{};
+    ufbx_real total = 0;
+    for (size_t i = 0; i < vertex.num_weights; ++i) {
+        const auto& influence = skin.weights.data[vertex.weight_begin + i];
+        Require(influence.cluster_index < skin.clusters.count,
+                "FBX 스킨 가중치가 올바르지 않습니다.");
+        const auto* cluster = skin.clusters.data[influence.cluster_index];
+        if (!cluster->bone_node)
+            continue;
+        total += influence.weight;
+        for (size_t c = 0; c < 12; ++c)
+            matrix.v[c] += cluster->geometry_to_world.v[c] * influence.weight;
+    }
+    if (total == 1)
+        return matrix;
+    if (!(total > std::numeric_limits<ufbx_real>::epsilon() && std::isfinite(total)))
+        return ufbx_get_skin_vertex_matrix(&skin, index, &fallback);
+    const ufbx_real scale = 1 / total;
+    for (auto& coefficient : matrix.v)
+        coefficient *= scale;
+    return matrix;
+}
+
+ufbx_vec3 SkinPoint(const ufbx_skin_deformer& skin, size_t index, const ufbx_matrix& fallback,
+                    const ufbx_vec3& position) {
+    const auto& vertex = skin.vertices.data[index];
+    if (vertex.dq_weight == 0 && vertex.num_weights == 2 &&
+        size_t(vertex.weight_begin) + 2 <= skin.weights.count) {
+        const auto* weights = skin.weights.data + vertex.weight_begin;
+        const auto& a = weights[0];
+        const auto& b = weights[1];
+        if (a.cluster_index < skin.clusters.count && b.cluster_index < skin.clusters.count) {
+            const auto* first = skin.clusters.data[a.cluster_index];
+            const auto* second = skin.clusters.data[b.cluster_index];
+            const ufbx_real sum = a.weight + b.weight;
+            if (first->bone_node && second->bone_node &&
+                sum > std::numeric_limits<ufbx_real>::epsilon() && std::isfinite(sum)) {
+                const auto scale = 1 / sum;
+                ufbx_matrix matrix;
+                for (size_t c = 0; c < 12; ++c)
+                    matrix.v[c] = (first->geometry_to_world.v[c] * a.weight +
+                                   second->geometry_to_world.v[c] * b.weight) *
+                                  scale;
+                return SkinPosition(matrix, position);
+            }
+        }
+    }
+    return SkinPosition(SkinMatrix(skin, index, fallback), position);
+}
+
+struct SkinSample {
+    const ufbx_mesh* source = nullptr;
+    std::vector<ufbx_vec3> positions, normals;
+
+    void Evaluate(const ufbx_mesh& mesh, ufbx_vertex_vec3& position, ufbx_vertex_vec3* normal,
+                  const std::vector<uint32>& runEnds) {
+        const bool changed = source != &mesh;
+        if (changed) {
+            source = &mesh;
+            positions.clear();
+            positions.reserve(mesh.num_vertices);
+            const auto* skin = mesh.skin_deformers.data[0];
+            const auto* fallback = &mesh.instances.data[0]->geometry_to_world;
+            Require(skin->vertices.count >= mesh.num_vertices,
+                    "FBX 스킨과 원본 메시의 정점 수가 일치하지 않습니다.");
+            if (runEnds.empty()) {
+                for (size_t i = 0; i < mesh.num_vertices; ++i)
+                    positions.push_back(SkinPoint(*skin, i, *fallback, mesh.vertices.data[i]));
+            } else {
+                size_t i = 0;
+                for (const auto end : runEnds) {
+                    const auto matrix = SkinMatrix(*skin, i, *fallback);
+                    for (; i < end; ++i)
+                        positions.push_back(SkinPosition(matrix, mesh.vertices.data[i]));
+                }
+            }
+        }
+        position.values.data = positions.data();
+        if (!normal)
+            return;
+        if (changed) {
+            normals.resize(normal->values.count);
+            ufbx_compute_normals(&mesh, &position, normal->indices.data, normal->indices.count,
+                                 normals.data(), normals.size());
+        }
+        normal->values.data = normals.data();
+    }
+};
+
+constexpr size_t MaxPoseHistoryBytes = 128ull << 20;
+std::atomic<size_t> poseHistoryBytes{0};
+
+class PoseHistory {
+    struct Sample {
+        int32 clip;
+        double time;
+        std::variant<std::weak_ptr<const ModelPose>, std::weak_ptr<const ModelSkinningPose>>
+            observed;
+        Ref<const void> retained;
+        size_t bytes = 0;
+        bool includeNormals = false;
+    };
+
+    static constexpr size_t MaxSamples = 64;
+    static constexpr size_t ModelBudget = 32ull << 20;
+    std::vector<Sample> samples_;
+
+    struct FrameSkin {
+        int32 clip;
+        double time;
+        std::weak_ptr<const ModelSkinningPose> pose;
+        bool includeNormals;
+    };
+
+    std::vector<FrameSkin> frameSkins_;
+    size_t nextFrameSkin_ = 0;
+    size_t next_ = 0;
+    size_t reserved_ = 0;
+
+public:
+    PoseHistory() = default;
+    PoseHistory(const PoseHistory&) = delete;
+    PoseHistory& operator=(const PoseHistory&) = delete;
+
+    ~PoseHistory() {
+        poseHistoryBytes.fetch_sub(reserved_, std::memory_order_relaxed);
+    }
+
+    Ref<const ModelSkinningPose> FindFrameSkin(int32 clip, double time, bool normals) const {
+        for (const auto& skin : frameSkins_)
+            if (skin.clip == clip && skin.time == time && (!normals || skin.includeNormals))
+                if (auto pose = skin.pose.lock())
+                    return pose;
+        return {};
+    }
+
+    template <class T>
+    Ref<const T> Find(int32 clip, double time, bool includeNormals = false) const {
+        for (const auto& sample : samples_) {
+            if (sample.clip == clip && sample.time == time &&
+                sample.includeNormals == includeNormals) {
+                if (const auto* observed = std::get_if<std::weak_ptr<const T>>(&sample.observed))
+                    return observed->lock();
+            }
+        }
+        return {};
+    }
+
+    template <class T>
+    void Record(int32 clip, double time, const Ref<T>& pose, size_t bytes,
+                bool includeNormals = false) {
+        using Weak = std::weak_ptr<const T>;
+        // Hold a strong reference only after an exact phase recurs.
+        for (auto& sample : samples_) {
+            if (sample.clip != clip || sample.time != time ||
+                sample.includeNormals != includeNormals ||
+                !std::holds_alternative<Weak>(sample.observed))
+                continue;
+            sample.observed = Weak{pose};
+            if (sample.retained || bytes > ModelBudget / 2 || reserved_ + bytes > ModelBudget)
+                return;
+            auto used = poseHistoryBytes.load(std::memory_order_relaxed);
+            while (used + bytes <= MaxPoseHistoryBytes) {
+                if (poseHistoryBytes.compare_exchange_weak(used, used + bytes,
+                                                           std::memory_order_relaxed)) {
+                    reserved_ += bytes;
+                    sample.retained = pose;
+                    sample.bytes = bytes;
+                    return;
+                }
+            }
+            return;
+        }
+        if (samples_.size() < MaxSamples) {
+            samples_.push_back({clip, time, Weak{pose}, {}, 0, includeNormals});
+            return;
+        }
+        auto& oldest = samples_[next_];
+        // A scene can still own this frame's poses after the 64-entry history wraps.
+        if (const auto* skin =
+                std::get_if<std::weak_ptr<const ModelSkinningPose>>(&oldest.observed);
+            skin && skin->use_count() > (oldest.retained ? 1 : 0)) {
+            const FrameSkin entry{oldest.clip, oldest.time, *skin, oldest.includeNormals};
+            if (frameSkins_.size() < ModelSkinningPose::MaxFrameSamples)
+                frameSkins_.push_back(entry);
+            else {
+                frameSkins_[nextFrameSkin_] = entry;
+                nextFrameSkin_ = (nextFrameSkin_ + 1) % frameSkins_.size();
+            }
+        }
+        if (oldest.retained) {
+            reserved_ -= oldest.bytes;
+            poseHistoryBytes.fetch_sub(oldest.bytes, std::memory_order_relaxed);
+        }
+        oldest = {clip, time, Weak{pose}, {}, 0, includeNormals};
+        next_ = (next_ + 1) % MaxSamples;
+    }
+};
+
 } // namespace
 
 struct ModelAsset::Impl {
     ScenePtr scene;
+    bool reuseNormalMapping = false;
+    std::vector<std::vector<uint32>> skinRuns;
     std::vector<SubmeshSource> sources;
     ModelPose ReadPose(const ModelAsset& model, const ufbx_scene& scene, bool evaluated) const;
     mutable std::mutex poseMutex;
@@ -449,10 +710,46 @@ struct ModelAsset::Impl {
         int32 clip = -2;
         double time = 0;
         Ref<const ModelPose> pose;
+        Ref<const ModelSkinningPose> skinning;
     };
 
-    mutable PoseEntry latest, previous;
+    PoseEntry latest, previous;
+    PoseHistory history;
+    size_t poseBytes = 0;
+    size_t skinJobBytes = 0;
+    size_t skinVertices = 0;
+
+    void Remember(PoseEntry entry) {
+        const size_t bytes = latest.skinning ? latest.skinning->bytes : poseBytes;
+        previous = bytes <= 4 * 1024 * 1024 ? std::move(latest) : PoseEntry{};
+        latest = std::move(entry);
+    }
+
+    Ref<const ModelPose> FindPose(int32 clip, double time) const {
+        for (const auto* entry : {&latest, &previous})
+            if (entry->clip == clip && entry->time == time && entry->pose)
+                return entry->pose;
+        return history.Find<ModelPose>(clip, time);
+    }
+
+    Ref<const ModelSkinningPose> FindSkinning(int32 clip, double time, bool normals) const {
+        for (const auto* entry : {&latest, &previous})
+            if (entry->clip == clip && entry->time == time && entry->skinning &&
+                (!normals || !entry->skinning->normals.empty()))
+                return entry->skinning;
+        if (auto pose = history.Find<ModelSkinningPose>(clip, time, normals))
+            return pose;
+        return history.FindFrameSkin(clip, time, normals);
+    }
 };
+
+size_t ModelAsset::FbxPoseBytes() const noexcept {
+    return impl_ ? impl_->poseBytes : 0;
+}
+
+size_t ModelAsset::SkinJobBytes() const noexcept {
+    return impl_ ? impl_->skinJobBytes : 0;
+}
 
 Ref<ModelAsset> ModelAsset::LoadFbx(const std::string& filepath, std::string& error) {
     return ReadFbx(filepath, error, false, -1, false);
@@ -478,28 +775,31 @@ Ref<ModelAsset> ModelAsset::ReadFbx(const std::string& filepath, std::string& er
     error.clear();
     try {
         Require(ValidPath(filepath), "FBX 파일 경로가 비어 있거나 유효한 UTF-8 경로가 아닙니다.");
-        std::error_code status;
-        const auto path = std::filesystem::canonical(
-            std::filesystem::path(std::u8string(filepath.begin(), filepath.end())), status);
-        Require(!status, "FBX 원본 경로를 확인할 수 없습니다.");
-        const auto key = path.generic_u8string();
+        const auto requested = std::filesystem::absolute(
+            std::filesystem::path(std::u8string(filepath.begin(), filepath.end())));
+        auto stamp = ModelFiles::ProbeFile(requested);
+        Require(stamp.has_value(), "FBX 원본 경로를 확인할 수 없습니다.");
+        const auto key = stamp->resolved.generic_u8string();
         const std::string cacheKey(key.begin(), key.end());
         const auto loadLock = FileLoadLock(cacheKey);
-        const std::lock_guard lockFile(*loadLock);
-        const auto size = std::filesystem::file_size(path, status);
-        Require(!status, "FBX 파일 크기를 확인할 수 없습니다.");
-        const auto modified = std::filesystem::last_write_time(path, status);
-        Require(!status, "FBX 수정 시간을 확인할 수 없습니다.");
+        std::unique_lock lockFile(*loadLock, std::try_to_lock);
+        if (!lockFile.owns_lock()) {
+            lockFile.lock();
+            auto current = ModelFiles::ProbeFile(requested);
+            Require(current && current->resolved == stamp->resolved,
+                    "대기 중 FBX 원본 경로가 변경되었습니다.");
+            stamp = std::move(current);
+        }
         {
             const std::lock_guard lock(cacheMutex);
             const auto found = modelCache.find(cacheKey);
-            if (!reload && found != modelCache.end() && found->second.size == size &&
-                found->second.modified == modified)
+            if (!reload && found != modelCache.end() &&
+                ModelFiles::SameFileStamp(found->second.stamp, *stamp))
                 if (auto cached = found->second.model.lock();
                     cached && (allowAnimationOnly || !cached->submeshes.empty()))
                     return cached;
         }
-        const auto bytes = ReadSnapshot(path);
+        const auto bytes = ReadSnapshot(*stamp);
         ufbx_load_opts options{};
         options.temp_allocator.memory_limit = MaxParserBytes;
         options.result_allocator.memory_limit = MaxParserBytes;
@@ -534,6 +834,12 @@ Ref<ModelAsset> ModelAsset::ReadFbx(const std::string& filepath, std::string& er
         model->framesPerSecond = scene->settings.frames_per_second;
         model->impl_ = std::make_shared<Impl>();
         model->impl_->scene = scene;
+        model->impl_->reuseNormalMapping = CanReuseNormalMapping(*scene);
+        if (model->impl_->reuseNormalMapping) {
+            model->impl_->skinRuns.resize(scene->meshes.count);
+            for (const auto* mesh : scene->meshes)
+                model->impl_->skinRuns.at(mesh->typed_id) = SkinRunEnds(*mesh);
+        }
         model->nodes.resize(scene->nodes.count);
         for (const auto* node : scene->nodes) {
             auto& target = model->nodes.at(node->typed_id);
@@ -549,8 +855,31 @@ Ref<ModelAsset> ModelAsset::ReadFbx(const std::string& filepath, std::string& er
             if (node->mesh)
                 ReadNodeMesh(*node, *model, model->impl_->sources, totalVertices, totalIndices,
                              totalWeights);
+        model->impl_->poseBytes =
+            sizeof(ModelPose) + model->nodes.size() * (sizeof(Mat4) + sizeof(ModelTransform)) +
+            model->submeshes.size() *
+                (sizeof(std::vector<ModelVertex>) + sizeof(std::vector<Vec3>)) +
+            totalVertices * (sizeof(ModelVertex) + sizeof(Vec3)) +
+            totalWeights * sizeof(ModelWeight);
+        model->impl_->skinJobBytes =
+            sizeof(ModelSkinningPose) +
+            model->nodes.size() * (sizeof(Mat4) + sizeof(ModelTransform)) +
+            model->submeshes.size() * (2 * sizeof(std::vector<Vec3>) + sizeof(ModelSkinPalette));
+        size_t maxPositions = 0, maxNormals = 0;
+        for (const auto* mesh : scene->meshes) {
+            if (!mesh->skin_deformers.count)
+                continue;
+            maxPositions = std::max(maxPositions, mesh->num_vertices);
+            maxNormals = std::max(maxNormals, mesh->skinned_normal.values.count);
+        }
+        model->impl_->skinJobBytes += (maxPositions + maxNormals) * sizeof(ufbx_vec3);
         for (auto& submesh : model->submeshes) {
             SetBounds(submesh);
+            if (submesh.skinned) {
+                model->impl_->skinVertices += submesh.vertices.size();
+                model->impl_->skinJobBytes += submesh.bones.size() * sizeof(Mat4) +
+                                              submesh.vertices.size() * 2 * sizeof(Vec3);
+            }
             for (const auto& bone : submesh.bones)
                 model->nodes.at(bone.node).bone = true;
         }
@@ -575,9 +904,7 @@ Ref<ModelAsset> ModelAsset::ReadFbx(const std::string& filepath, std::string& er
             Require(!requireUv || model->submeshes[index].hasTexCoords,
                     "갱신한 FBX 하위 메시에는 텍스처 UV가 없습니다.");
         }
-        Require(std::filesystem::file_size(path, status) == size && !status &&
-                    std::filesystem::last_write_time(path, status) == modified && !status,
-                "FBX를 처리하는 동안 파일이 변경되었습니다.");
+        Require(ModelFiles::Current(*stamp), "FBX를 처리하는 동안 파일이 변경되었습니다.");
         {
             const std::lock_guard lock(cacheMutex);
             if (modelCache.size() >= 128)
@@ -585,7 +912,7 @@ Ref<ModelAsset> ModelAsset::ReadFbx(const std::string& filepath, std::string& er
                               [](const auto& item) { return item.second.model.expired(); });
             if (modelCache.size() >= 128)
                 modelCache.erase(modelCache.begin());
-            modelCache[cacheKey] = {model, modified, size};
+            modelCache[cacheKey] = {model, std::move(*stamp)};
         }
         return model;
     } catch (const std::exception& exception) {
@@ -594,45 +921,62 @@ Ref<ModelAsset> ModelAsset::ReadFbx(const std::string& filepath, std::string& er
     }
 }
 
-ModelPose ModelAsset::Impl::ReadPose(const ModelAsset& model, const ufbx_scene& scene,
-                                     bool evaluated) const {
-    Require(scene.nodes.count == model.nodes.size(),
+namespace {
+template <class Pose>
+void ReadPoseNodes(const ModelAsset& model, const ufbx_scene& sampled, Pose& result) {
+    Require(sampled.nodes.count == model.nodes.size(),
             "FBX 노드 메타데이터와 원본 계층이 일치하지 않습니다.");
-    ModelPose result;
     result.nodeLocalTransforms.reserve(model.nodes.size());
     result.nodeWorldTransforms.reserve(model.nodes.size());
-    for (const auto* node : scene.nodes) {
+    for (const auto* node : sampled.nodes) {
         result.nodeLocalTransforms.push_back(Transform(*node));
         result.nodeWorldTransforms.push_back(Matrix(node->node_to_world));
     }
+}
+
+ufbx_matrix SkinToNode(const ufbx_node& node) {
+    if (node.mesh->skinned_is_local)
+        return node.geometry_to_node;
+    Invertible(node.node_to_world);
+    return ufbx_matrix_invert(&node.node_to_world);
+}
+
+Vec3 SkinNormal(const ufbx_matrix& matrix, ufbx_vec3 normal, const Vec3& bindNormal) {
+    const auto transformed = ufbx_transform_direction(&matrix, normal);
+    const double length = std::hypot(transformed.x, transformed.y, transformed.z);
+    Require(std::isfinite(length), "FBX 스킨 법선이 유효하지 않습니다.");
+    if (length <= 1e-30)
+        return bindNormal;
+    return Vector({transformed.x / length, transformed.y / length, transformed.z / length});
+}
+} // namespace
+
+ModelPose ModelAsset::Impl::ReadPose(const ModelAsset& model, const ufbx_scene& sampled,
+                                     bool evaluated) const {
+    ModelPose result;
+    ReadPoseNodes(model, sampled, result);
+    SkinSample sample;
     result.submeshes.reserve(model.submeshes.size());
     for (size_t index = 0; index < model.submeshes.size(); ++index) {
         const auto& mapping = sources.at(index);
-        Require(mapping.node < scene.nodes.count,
+        Require(mapping.node < sampled.nodes.count,
                 "FBX 서브메시의 노드 인덱스가 올바르지 않습니다.");
-        const auto* node = scene.nodes.data[mapping.node];
+        const auto* node = sampled.nodes.data[mapping.node];
         const auto& mesh = *node->mesh;
         auto vertices = model.submeshes[index].vertices;
         if (evaluated || model.submeshes[index].skinned || model.submeshes[index].morphTargets) {
-            ufbx_matrix transform = node->geometry_to_node;
-            if (!mesh.skinned_is_local) {
-                Invertible(node->node_to_world);
-                transform = ufbx_matrix_invert(&node->node_to_world);
-            }
+            auto position = mesh.skinned_position;
+            auto normal = mesh.skinned_normal;
+            if (evaluated && reuseNormalMapping && mesh.skin_deformers.count)
+                sample.Evaluate(mesh, position, &normal, skinRuns.at(mesh.typed_id));
+            const auto transform = SkinToNode(*node);
             const auto normalMatrix = ufbx_matrix_for_normals(&transform);
             for (size_t vertex = 0; vertex < vertices.size(); ++vertex) {
                 const auto corner = mapping.corners.at(vertex);
-                vertices[vertex].position = Vector(ufbx_transform_position(
-                    &transform, AttributeValue(mesh.skinned_position, corner)));
-                const auto animatedNormal = AttributeValue(mesh.skinned_normal, corner);
-                const auto transformed = ufbx_transform_direction(&normalMatrix, animatedNormal);
-                const double length = std::hypot(transformed.x, transformed.y, transformed.z);
-                Require(std::isfinite(length), "FBX 스킨 법선이 유효하지 않습니다.");
-                // A sparse skin or opposing deformations can leave a zero normal.
-                // The imported vertex already carries a valid node-local bind normal.
-                if (length > 1e-30)
-                    vertices[vertex].normal = Vector(
-                        {transformed.x / length, transformed.y / length, transformed.z / length});
+                vertices[vertex].position =
+                    Vector(ufbx_transform_position(&transform, AttributeValue(position, corner)));
+                vertices[vertex].normal = SkinNormal(normalMatrix, AttributeValue(normal, corner),
+                                                     vertices[vertex].normal);
             }
         }
         std::vector<Vec3> inputs;
@@ -657,13 +1001,14 @@ ModelPose ModelAsset::Impl::ReadPose(const ModelAsset& model, const ufbx_scene& 
 }
 
 namespace {
-ScenePtr EvaluateScene(const ufbx_scene& source, const ufbx_anim* animation, double time) {
+ScenePtr EvaluateScene(const ufbx_scene& source, const ufbx_anim* animation, double time,
+                       bool reuseNormalMapping) {
     ufbx_evaluate_opts options{};
     options.temp_allocator.memory_limit = MaxParserBytes;
     options.result_allocator.memory_limit = MaxParserBytes;
     options.temp_allocator.allocation_limit = 1'000'000;
     options.result_allocator.allocation_limit = 1'000'000;
-    options.evaluate_skinning = true;
+    options.evaluate_skinning = !reuseNormalMapping;
     ufbx_error parserError{};
     ScenePtr result(ufbx_evaluate_scene(&source, animation, time, &options, &parserError),
                     ufbx_free_scene);
@@ -723,6 +1068,105 @@ bool ModelAsset::Evaluate(double seconds, int32 clip, ModelPose& output, std::st
     }
 }
 
+size_t ModelAsset::PendingSkinVertices(double time, int32 clip, bool includeNormals) const {
+    if (!impl_ || !impl_->reuseNormalMapping || !ufbx_is_thread_safe() || !std::isfinite(time) ||
+        clip < 0 || static_cast<size_t>(clip) >= animations.size() ||
+        static_cast<size_t>(clip) >= impl_->scene->anim_stacks.count || time < 0 ||
+        time > animations[clip].duration)
+        return 0;
+    const std::lock_guard lock(impl_->poseMutex);
+    if (impl_->FindSkinning(clip, time, includeNormals) || impl_->FindPose(clip, time))
+        return 0;
+    return impl_->skinVertices;
+}
+
+Ref<ModelSkinningPose> ModelAsset::ComputeSkinningPose(double time, int32 clip,
+                                                       bool includeNormals) const {
+    const auto& source = *impl_->scene;
+    const auto scene = EvaluateScene(source, source.anim_stacks.data[clip]->anim,
+                                     animations[clip].start + time, true);
+    auto result = CreateRef<ModelSkinningPose>();
+    ReadPoseNodes(*this, *scene, *result);
+    if (includeNormals) {
+        result->positions.resize(submeshes.size());
+        result->normals.resize(submeshes.size());
+    } else {
+        result->palettes.resize(submeshes.size());
+    }
+    result->bytes = sizeof(ModelSkinningPose) + result->palettes.size() * sizeof(ModelSkinPalette) +
+                    nodes.size() * (sizeof(Mat4) + sizeof(ModelTransform)) +
+                    (result->positions.size() + result->normals.size()) * sizeof(std::vector<Vec3>);
+    SkinSample sample;
+    std::vector<Vec3> validationPositions;
+    for (size_t i = 0; i < submeshes.size(); ++i) {
+        if (!submeshes[i].skinned)
+            continue;
+        const auto& mapping = impl_->sources.at(i);
+        Require(mapping.node < scene->nodes.count &&
+                    mapping.corners.size() == submeshes[i].vertices.size(),
+                "FBX 스킨과 원본 메시의 정점 매핑이 일치하지 않습니다.");
+        const auto& node = *scene->nodes.data[mapping.node];
+        Require(node.mesh && node.mesh->skin_deformers.count == 1 && node.mesh->instances.count,
+                "FBX 스킨 연결이 유효하지 않습니다.");
+        const auto& mesh = *node.mesh;
+        auto position = mesh.skinned_position;
+        auto normal = mesh.skinned_normal;
+        sample.Evaluate(mesh, position, includeNormals ? &normal : nullptr,
+                        impl_->skinRuns.at(mesh.typed_id));
+        const auto transform = SkinToNode(node);
+        auto& positions = includeNormals ? result->positions[i] : validationPositions;
+        positions.clear();
+        positions.reserve(mapping.corners.size());
+        for (const auto corner : mapping.corners)
+            positions.push_back(Vector(SkinPosition(transform, AttributeValue(position, corner))));
+        if (includeNormals) {
+            result->bytes += positions.capacity() * sizeof(Vec3);
+            const auto normalMatrix = ufbx_matrix_for_normals(&transform);
+            auto& normals = result->normals[i];
+            normals.reserve(mapping.corners.size());
+            for (const auto corner : mapping.corners)
+                normals.push_back(SkinNormal(normalMatrix, AttributeValue(normal, corner),
+                                             submeshes[i].vertices[normals.size()].normal));
+            result->bytes += normals.capacity() * sizeof(Vec3);
+        } else {
+            auto& palette = result->palettes[i];
+            palette = ValidateSkin(submeshes[i], result->nodeWorldTransforms, submeshes[i].vertices,
+                                   &positions);
+            palette.vertexCount = positions.size();
+            result->bytes += palette.matrices.capacity() * sizeof(Mat4);
+        }
+    }
+    return result;
+}
+
+Ref<const ModelSkinningPose>
+ModelAsset::EvaluateSkinningPose(double seconds, int32 clip, bool includeNormals,
+                                 std::string& error, Ref<ModelSkinningPose> prepared) const {
+    error.clear();
+    if (!impl_ || !impl_->reuseNormalMapping || clip < 0)
+        return {};
+    try {
+        const auto& source = *impl_->scene;
+        Require(std::isfinite(seconds) && static_cast<size_t>(clip) < animations.size() &&
+                    static_cast<size_t>(clip) < source.anim_stacks.count,
+                "FBX 애니메이션 시간·클립 인덱스가 올바르지 않습니다.");
+        const double time = std::clamp(seconds, 0., animations[clip].duration);
+        const std::lock_guard lock(impl_->poseMutex);
+        if (auto cached = impl_->FindSkinning(clip, time, includeNormals))
+            return cached;
+        if (impl_->FindPose(clip, time))
+            return {};
+        auto result =
+            prepared ? std::move(prepared) : ComputeSkinningPose(time, clip, includeNormals);
+        impl_->history.Record(clip, time, result, result->bytes, includeNormals);
+        impl_->Remember({clip, time, {}, result});
+        return result;
+    } catch (const std::exception& exception) {
+        error = exception.what();
+        return {};
+    }
+}
+
 Ref<const ModelPose> ModelAsset::EvaluateShared(double seconds, int32 clip,
                                                 std::string& error) const {
     error.clear();
@@ -736,10 +1180,8 @@ Ref<const ModelPose> ModelAsset::EvaluateShared(double seconds, int32 clip,
         const std::lock_guard poseLock(impl_->poseMutex);
         const double clipTime =
             clip >= 0 ? std::clamp(seconds, 0.0, animations[clip].duration) : 0.0;
-        for (const auto* entry : {&impl_->latest, &impl_->previous}) {
-            if (entry->clip == clip && entry->time == clipTime && entry->pose)
-                return entry->pose;
-        }
+        if (auto cached = impl_->FindPose(clip, clipTime))
+            return cached;
         const auto& sourceScene = *impl_->scene;
         Require(clip == -1 || static_cast<size_t>(clip) < sourceScene.anim_stacks.count,
                 "FBX 애니메이션 메타데이터와 원본 클립이 일치하지 않습니다.");
@@ -747,22 +1189,14 @@ Ref<const ModelPose> ModelAsset::EvaluateShared(double seconds, int32 clip,
         const ufbx_scene* scene = &sourceScene;
         if (clip >= 0) {
             const auto* animation = sourceScene.anim_stacks.data[clip]->anim;
-            evaluated = EvaluateScene(sourceScene, animation, animations[clip].start + clipTime);
+            evaluated = EvaluateScene(sourceScene, animation, animations[clip].start + clipTime,
+                                      impl_->reuseNormalMapping);
             scene = evaluated.get();
         }
         auto result = impl_->ReadPose(*this, *scene, bool(evaluated));
-        size_t bytes = result.nodeWorldTransforms.size() * sizeof(Mat4) +
-                       result.nodeLocalTransforms.size() * sizeof(ModelTransform);
-        for (const auto& part : result.submeshes)
-            bytes += part.size() * sizeof(ModelVertex);
-        for (const auto& part : result.deformationPositions)
-            bytes += part.size() * sizeof(Vec3);
         auto snapshot = CreateRef<ModelPose>(std::move(result));
-        if (bytes <= 4 * 1024 * 1024)
-            impl_->previous = std::move(impl_->latest);
-        else
-            impl_->previous = {};
-        impl_->latest = {clip, clipTime, snapshot};
+        impl_->history.Record(clip, clipTime, snapshot, impl_->poseBytes);
+        impl_->Remember({clip, clipTime, snapshot, {}});
         return snapshot;
     } catch (const std::exception& exception) {
         error = exception.what();
@@ -834,7 +1268,7 @@ bool ModelAsset::EvaluateAnimation(const ModelAsset& source, double seconds, int
         using AnimPtr = std::unique_ptr<ufbx_anim, decltype(&ufbx_free_anim)>;
         AnimPtr pose(ufbx_create_anim(&target, &options, nullptr), ufbx_free_anim);
         Require(bool(pose), "외부 FBX 본 변환을 적용할 수 없습니다.");
-        const auto scene = EvaluateScene(target, pose.get(), 0);
+        const auto scene = EvaluateScene(target, pose.get(), 0, impl_->reuseNormalMapping);
         output = impl_->ReadPose(*this, *scene, true);
         return true;
     } catch (const std::exception& exception) {

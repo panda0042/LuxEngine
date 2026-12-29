@@ -17,6 +17,7 @@
 
 namespace LuxEngine {
 class ModelAsset;
+struct PreparedRenderAssets;
 struct ModelPose;
 struct ModelSubmesh;
 
@@ -130,6 +131,8 @@ public:
 
 private:
     friend class Renderer3D;
+    template <class VertexAt>
+    bool UpdateVertexData(size_t count, VertexAt vertexAt, std::vector<RenderVertex>& data);
     bool Upload(GpuDevice* device, std::span<const Vertex3D> vertices,
                 std::span<const uint32> indices, BufferType vertexType,
                 std::span<const float> heightOffsets = {}, float start = 0, float end = 0);
@@ -332,6 +335,12 @@ public:
     static void ResetStats();
     static Statistics GetStats();
     static const std::string& GetLastAssetError();
+
+private:
+    friend class Scene;
+    static void PrepareMeshAssets(Ref<PreparedRenderAssets>& assets, const std::string& path,
+                                  int32 submesh, const Material3D& material);
+    static void UsePreparedAssets(const Ref<PreparedRenderAssets>& assets);
 };
 
 } // namespace LuxEngine

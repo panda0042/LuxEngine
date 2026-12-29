@@ -30,6 +30,10 @@ struct TextureAssetState {
 
 class LUX_API AssetManager {
 public:
+    struct FileVersion;
+    static Ref<const FileVersion> CaptureFileVersion(const std::string& filepath);
+    static bool IsCurrent(const FileVersion& version);
+
     static void Init();
     static void Shutdown();
 

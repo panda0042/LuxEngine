@@ -38,12 +38,19 @@ CoastalBreakerSample SampleSceneBreaker(float2 xz, float time, float height, boo
 
 // HDR scene meshes: same as LuxMesh.vert.fsl (port of Shaders/Basic.vert.hlsl).
 ROOT_SIGNATURE(DefaultRootSignature)
+#if defined(DIRECT3D12)
+MeshOutput VS_MAIN(VSInput In, SV_InstanceID(uint) instanceId, SV_VertexID(uint) vertexId)
+#else
 MeshOutput VS_MAIN(VSInput In, SV_InstanceID(uint) instanceId)
+#endif
 {
     INIT_MAIN;
     MeshOutput Out;
     const uint drawIndex = SceneDrawIndex(instanceId, gDraw.visibility.x);
     Out.drawIndex = drawIndex;
+#if defined(DIRECT3D12)
+    ReadSkinInstance(drawIndex, vertexId, In.position, In.normal, In.vertexData);
+#endif
     const float4x4 model = InstanceField(float4x4, drawIndex, model);
     float4 world = mul(model, float4(In.position, 1.0f));
     if (In.vertexData.x < 0.0f) {

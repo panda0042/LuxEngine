@@ -135,6 +135,32 @@ void MultiDeviceLifetime() {
                   AssetManager::GetCachedTextureCount() == initialCount + 2 &&
                   AssetManager::GetTextureCacheMemoryBytes() == initialBytes + 32,
               "peer requests preserve both cached textures and count both allocations");
+        namespace fs = std::filesystem;
+        const auto original = files.root / "original.bmp";
+        const auto stamp = fs::last_write_time(path);
+        const auto revision = AssetManager::GetTextureRevision(path);
+        fs::rename(path, original);
+        const std::vector<uint8> invalid(static_cast<size_t>(fs::file_size(original)), 0);
+        files.Binary("peer-cache.bmp", invalid.data(), invalid.size());
+        fs::last_write_time(path, stamp);
+        Check(fs::file_size(path) == fs::file_size(original) && fs::last_write_time(path) == stamp,
+              "the corrupt replacement preserves size and modification time");
+        Check(!AssetManager::LoadTexture(path, &first.gpu) &&
+                  !AssetManager::LoadTexture(path, &second) && local->IsValid() &&
+                  peer->IsValid() && AssetManager::GetTextureRevision(path) == revision,
+              "a corrupt replacement rejects stale hits but preserves both live textures");
+        fs::rename(path, files.root / "rejected.bmp");
+        fs::copy_file(original, path);
+        fs::last_write_time(path, stamp);
+        const auto repaired = AssetManager::LoadTexture(path, &first.gpu);
+        const auto repairedPeer = AssetManager::LoadTexture(path, &second);
+        Check(repaired && repairedPeer && repaired != local && repairedPeer != peer &&
+                  repaired != repairedPeer && AssetManager::GetTextureRevision(path) != revision &&
+                  AssetManager::LoadTexture(path, &first.gpu) == repaired &&
+                  AssetManager::LoadTexture(path, &second) == repairedPeer &&
+                  AssetManager::GetCachedTextureCount() == initialCount + 2 &&
+                  AssetManager::GetTextureCacheMemoryBytes() == initialBytes + 32,
+              "a repaired image bypasses the failure cache and replaces both device entries once");
         AssetManager::UnloadTexture(path);
         Check(!AssetManager::HasTexture(path) && local->IsValid() && peer->IsValid() &&
                   AssetManager::GetCachedTextureCount() == initialCount &&

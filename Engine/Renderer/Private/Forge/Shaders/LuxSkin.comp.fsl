@@ -1,5 +1,11 @@
 #include "LuxSkin.srt.h"
 
+#ifdef LUX_SKIN_BATCH
+#define gSkinSeed gSkinSeeds[threadId.y]
+#define gSkinPalette gSkinPalettes[threadId.y]
+#define gSkinOutput gSkinOutputs[threadId.y]
+#endif
+
 ROOT_SIGNATURE(ComputeRootSignature)
 NUM_THREADS(64, 1, 1)
 void CS_MAIN(SV_DispatchThreadID(uint3) threadId)

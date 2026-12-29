@@ -63,6 +63,20 @@ const ModelMaterial* SubmeshMaterial(const ModelAsset& model, const ModelSubmesh
                : nullptr;
 }
 
+template <class Draw>
+bool DrawGltfParts(const Ref<ModelAsset>& model, const Mat4& transform, int32 submesh, Draw draw) {
+    if (submesh >= 0 || !model || model->submeshes.empty())
+        return draw(transform, std::max(0, submesh));
+    bool submitted = false;
+    for (size_t index = 0; index < model->submeshes.size(); ++index) {
+        const auto node = model->submeshes[index].node;
+        if (node < model->nodes.size())
+            submitted |=
+                draw(transform * model->nodes[node].worldTransform, static_cast<int32>(index));
+    }
+    return submitted;
+}
+
 Mat4 ViewProjection(const Mat4& projection, const Mat4& view) {
     const auto matrix = projection * view;
     if (!std::all_of(std::begin(matrix.elements), std::end(matrix.elements),
@@ -159,7 +173,51 @@ bool DecodeMaterialPixels(const std::string& file, const ModelTexture* texture, 
     return decoded;
 }
 
+constexpr size_t PrefetchBudget = 256ull << 20;
+std::atomic<size_t> prefetchedBytes{0};
+
+class PrefetchReservation {
+public:
+    PrefetchReservation() = default;
+    PrefetchReservation(const PrefetchReservation&) = delete;
+    PrefetchReservation& operator=(const PrefetchReservation&) = delete;
+
+    ~PrefetchReservation() {
+        if (bytes_)
+            prefetchedBytes.fetch_sub(bytes_, std::memory_order_relaxed);
+    }
+
+    bool Add(size_t bytes) {
+        auto used = prefetchedBytes.load(std::memory_order_relaxed);
+        while (bytes <= PrefetchBudget - used) {
+            if (prefetchedBytes.compare_exchange_weak(used, used + bytes,
+                                                      std::memory_order_relaxed)) {
+                bytes_ += bytes;
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
+    size_t bytes_ = 0;
+};
+
+std::string MaterialKey(const std::string& path, TextureSampling sampling,
+                        TextureColorSpace colorSpace, float cutoff, const Ref<ModelAsset>& model,
+                        int32 index, size_t channel) {
+    const auto source = model ? model->sourcePath + '\0' + std::to_string(index) : path;
+    return source + "\n" + std::to_string(static_cast<int>(colorSpace)) +
+           std::to_string(sampling.mipmaps) +
+           std::to_string(static_cast<int>(sampling.addressMode)) +
+           std::to_string(sampling.anisotropic) + std::to_string(sampling.normalMap) + ":" +
+           std::to_string(static_cast<int>(sampling.mipSemantic)) + ":" + std::to_string(channel) +
+           ":" + std::to_string(std::bit_cast<uint32>(sampling.mipmaps ? cutoff : 0.f));
+}
+
 struct MaterialTextureRequest {
+    PrefetchReservation reservation;
+    Ref<const AssetManager::FileVersion> version;
     std::string file;
     Ref<ModelAsset> model;
     int32 textureIndex = -1;
@@ -203,9 +261,10 @@ public:
             std::lock_guard lock(mutex_);
             stopping_ = true;
         }
-        wake_.notify_one();
-        if (thread_.joinable())
-            thread_.join();
+        wake_.notify_all();
+        for (auto& worker : threads_)
+            if (worker.joinable())
+                worker.join();
     }
 
     bool Enqueue(const Ref<MaterialTextureRequest>& request) {
@@ -213,8 +272,17 @@ public:
         std::erase_if(queue_, [](const auto& entry) { return entry.expired(); });
         if (queue_.size() >= 4)
             return false;
-        if (!thread_.joinable())
-            thread_ = std::thread([this] { Run(); });
+        for (auto& worker : threads_) {
+            if (worker.joinable())
+                continue;
+            try {
+                worker = std::thread([this] { Run(); });
+            } catch (const std::exception&) {
+                if (!threads_.front().joinable())
+                    throw;
+            }
+            break;
+        }
         queue_.push_back(request);
         wake_.notify_one();
         return true;
@@ -247,13 +315,10 @@ private:
     std::condition_variable wake_;
     bool stopping_ = false;
     std::deque<std::weak_ptr<MaterialTextureRequest>> queue_;
-    std::thread thread_;
+    std::array<std::thread, 2> threads_;
 };
 
-MaterialTextureWorker& TextureWorker() {
-    static MaterialTextureWorker worker;
-    return worker;
-}
+MaterialTextureWorker materialWorker;
 
 constexpr std::array<Vec3, 8> CubePositions{{{-0.5f, -0.5f, -0.5f},
                                              {0.5f, -0.5f, -0.5f},
@@ -281,7 +346,21 @@ Renderer3D::Context& DefaultContext3D() {
 }
 } // namespace
 
+struct PreparedRenderAssets {
+    PrefetchReservation reservation;
+    std::unordered_map<std::string, Ref<ModelAsset>> models;
+    std::mutex mutex;
+    std::unordered_map<std::string, Ref<MaterialTextureRequest>> textures;
+
+    Ref<MaterialTextureRequest> Take(const std::string& key) {
+        std::lock_guard lock(mutex);
+        auto entry = textures.extract(key);
+        return entry.empty() ? nullptr : std::move(entry.mapped());
+    }
+};
+
 struct Renderer3D::Context::Impl {
+    std::vector<Ref<PreparedRenderAssets>> preloads;
     GpuDevice* device = nullptr;
     std::weak_ptr<Rhi::RenderBackend> deviceOwner;
     Mat4 viewProjection;
@@ -307,6 +386,7 @@ struct Renderer3D::Context::Impl {
         std::weak_ptr<const ModelPose> pose;
         uint64 poseRevision = 0;
         bool usesOverride = false;
+        bool requestedGpuSkinning = false;
         uint64 used = 0;
         size_t bytes = 0;
         uint64 attempted = std::numeric_limits<uint64>::max();
@@ -319,6 +399,7 @@ struct Renderer3D::Context::Impl {
         Ref<GpuTexture> texture;
         std::weak_ptr<ModelAsset> model;
         std::weak_ptr<ModelAsset> probedModel;
+        Ref<const AssetManager::FileVersion> probedVersion;
         uint64 attempted = std::numeric_limits<uint64>::max();
         uint64 probedRevision = std::numeric_limits<uint64>::max();
         uint64 used = 0;
@@ -329,7 +410,7 @@ struct Renderer3D::Context::Impl {
         std::string error;
     };
 
-    struct SceneGltf {
+    struct SceneModel {
         Ref<ModelAsset> model;
         std::string error;
     };
@@ -337,7 +418,7 @@ struct Renderer3D::Context::Impl {
     std::unordered_map<std::string, CachedTexture> textures;
     std::unordered_map<std::string, TextureAssetState> textureStates;
     uint64 textureChangeSerial = 0;
-    std::unordered_map<std::string, SceneGltf> sceneGltfModels;
+    std::unordered_map<std::string, SceneModel> sceneModels;
     std::unordered_map<std::string, Ref<MaterialTextureRequest>> pendingMaterials;
     uint64 lastMaterialUploadFrame = std::numeric_limits<uint64>::max();
     bool materialTexturesPending = false;
@@ -458,14 +539,14 @@ struct Renderer3D::Context::Impl {
         return state;
     }
 
-    Ref<ModelAsset> LoadSceneGltf(const std::string& path, std::string& error) {
-        if (const auto found = sceneGltfModels.find(path); found != sceneGltfModels.end()) {
+    Ref<ModelAsset> LoadSceneModel(const std::string& path, std::string& error) {
+        if (const auto found = sceneModels.find(path); found != sceneModels.end()) {
             error = found->second.error;
             return found->second.model;
         }
         auto model = ModelAsset::Load(path, error);
-        if (sceneGltfModels.size() < MaxCachedAssets)
-            sceneGltfModels.emplace(path, SceneGltf{model, error});
+        if (sceneModels.size() < MaxCachedAssets)
+            sceneModels.emplace(path, SceneModel{model, error});
         return model;
     }
 
@@ -486,8 +567,89 @@ struct Renderer3D::Context::Impl {
     }
 
     std::unordered_map<std::string, CachedMesh> meshes;
+
+    struct SkinSource {
+        std::weak_ptr<ModelAsset> model;
+        std::weak_ptr<Mesh3D> mesh;
+        std::weak_ptr<GpuBuffer> indices;
+    };
+
+    std::unordered_map<const ModelSubmesh*, SkinSource> skinSources;
+
+    Ref<Mesh3D> NewSkin(const Ref<ModelAsset>& model, const ModelSubmesh& part) {
+        auto created = CreateRef<Mesh3D>();
+        auto found = skinSources.find(&part);
+        if (found != skinSources.end() && found->second.model.lock() == model) {
+            auto source = found->second.mesh.lock();
+            if (!source) {
+                if (auto indices = found->second.indices.lock()) {
+                    for (const auto& [key, cached] : meshes) {
+                        if (cached.model == model && cached.mesh &&
+                            cached.mesh->indices_ == indices) {
+                            source = cached.mesh;
+                            found->second.mesh = source;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (source && source->IsValid() && source->skinBones_ == part.bones.size() &&
+                source->indexCount_ == part.indices.size() &&
+                source->vertices_->GetSize() == part.vertices.size() * sizeof(RenderVertex)) {
+                auto vertices = CreateRef<GpuBuffer>();
+                if (device->backend_->CreateSkinInstance(source->vertices_->handle_,
+                                                         vertices->handle_)) {
+                    vertices->owner_ = device->backend_;
+                    vertices->sizeBytes_ = source->vertices_->GetSize();
+                    created->vertices_ = std::move(vertices);
+                    created->indices_ = source->indices_;
+                    created->indexCount_ = source->indexCount_;
+                    created->skinBones_ = source->skinBones_;
+                    created->origin_ = source->origin_;
+                    return created;
+                }
+            }
+        }
+        if (!created->UploadSkinned(device, part))
+            return {};
+        if (skinSources.size() >= MaxCachedAssets)
+            std::erase_if(skinSources,
+                          [](const auto& entry) { return entry.second.indices.expired(); });
+        if (skinSources.size() < MaxCachedAssets)
+            skinSources[&part] = {model, created, created->indices_};
+        return created;
+    }
+
     uint64 sequence = 0;
     size_t meshBytes = 0;
+    std::vector<RenderVertex> skinStaging;
+    static constexpr size_t MeshBudget = 256ull << 20;
+
+    bool MakeMeshRoom(decltype(meshes)::iterator current, size_t bytes) {
+        if (meshBytes - current->second.bytes + bytes > MeshBudget) {
+            meshBytes -= skinStaging.capacity() * sizeof(RenderVertex);
+            std::vector<RenderVertex>().swap(skinStaging);
+        }
+        return MakeCacheRoom(meshes, current, meshBytes, bytes, MeshBudget);
+    }
+
+    bool PrepareSkinStream(size_t count, size_t streamBytes, size_t replacedBytes) {
+        const auto occupied = meshBytes - replacedBytes;
+        if (occupied + streamBytes > MeshBudget)
+            return false;
+        if (count <= skinStaging.capacity())
+            return true;
+        const auto previous = skinStaging.capacity() * sizeof(RenderVertex);
+        if (occupied - previous + streamBytes + count * sizeof(RenderVertex) > MeshBudget)
+            return false;
+        std::vector<RenderVertex> next(count);
+        const auto growth = next.capacity() * sizeof(RenderVertex) - previous;
+        if (occupied + growth + streamBytes > MeshBudget)
+            return false;
+        skinStaging.swap(next);
+        meshBytes += growth;
+        return true;
+    }
 
     std::shared_ptr<Rhi::RenderBackend> LockValidState() {
         if (!device)
@@ -693,16 +855,22 @@ bool Mesh3D::IsValid() const {
 }
 
 bool Mesh3D::UpdateVertices(std::span<const Vertex3D> vertices) {
-    if (ocean_ || skinBones_ || !IsValid() ||
-        vertices.size_bytes() / sizeof(Vertex3D) != vertices_->GetSize() / sizeof(RenderVertex))
-        return false;
-    const auto origin = vertices.front().position;
-    Vec3 minimum, maximum;
     std::vector<RenderVertex> scratch;
-    auto& data = stream_ ? stream_->vertices : scratch;
-    data.resize(vertices.size());
-    size_t index = 0;
-    for (const auto& vertex : vertices) {
+    return UpdateVertexData(
+        vertices.size(), [&](size_t i) -> const Vertex3D& { return vertices[i]; },
+        stream_ ? stream_->vertices : scratch);
+}
+
+template <class VertexAt>
+bool Mesh3D::UpdateVertexData(size_t count, VertexAt vertexAt, std::vector<RenderVertex>& data) {
+    if (ocean_ || skinBones_ || !IsValid() || !count ||
+        count != vertices_->GetSize() / sizeof(RenderVertex))
+        return false;
+    const auto origin = vertexAt(0).position;
+    Vec3 minimum, maximum;
+    data.resize(count);
+    for (size_t index = 0; index < count; ++index) {
+        const auto& vertex = vertexAt(index);
         const auto& p = vertex.position;
         const auto& n = vertex.normal;
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
@@ -713,7 +881,7 @@ bool Mesh3D::UpdateVertices(std::span<const Vertex3D> vertices) {
         if (!FitsGpuVector(relative))
             return false;
         ExtendBounds(minimum, maximum, relative);
-        auto& dst = data[index++];
+        auto& dst = data[index];
         dst.position.x = float(relative.x);
         dst.position.y = float(relative.y);
         dst.position.z = float(relative.z);
@@ -948,6 +1116,134 @@ bool Mesh3D::UpdateOcean(float timeSeconds) {
     return owner && owner->UpdateOceanBuffer(vertices_->handle_, timeSeconds);
 }
 
+void Renderer3D::PrepareMeshAssets(Ref<PreparedRenderAssets>& assets, const std::string& path,
+                                   int32 submesh, const Material3D& material) {
+    if (!assets)
+        assets = CreateRef<PreparedRenderAssets>();
+    Ref<ModelAsset> model;
+    if (!path.empty() && (submesh >= 0 || ModelAsset::IsGltfPath(path))) {
+        if (const auto found = assets->models.find(path); found != assets->models.end()) {
+            model = found->second;
+        } else if (assets->models.size() < 64 && prefetchedBytes.load() < PrefetchBudget) {
+            auto& entry = assets->models[path];
+            std::string error;
+            model = ModelAsset::Load(path, error);
+            if (model) {
+                size_t bytes = model->FbxPoseBytes() + sizeof(ModelAsset);
+                for (const auto& part : model->submeshes) {
+                    bytes += part.vertices.capacity() * sizeof(ModelVertex) +
+                             part.indices.capacity() * sizeof(uint32);
+                    for (const auto& vertex : part.vertices)
+                        bytes += vertex.weights.capacity() * sizeof(ModelWeight);
+                }
+                for (const auto& image : model->textures)
+                    bytes += image.embedded.capacity();
+                if (assets->reservation.Add(bytes))
+                    entry = model;
+                else
+                    model.reset();
+            }
+        }
+    }
+    const auto texture = [&](const std::string& file, TextureSampling sampling,
+                             TextureColorSpace space, float cutoff = 0.f, int32 index = -1,
+                             size_t channel = 0) {
+        if (assets->textures.size() >= 32)
+            return;
+        const auto owner = index >= 0 ? model : Ref<ModelAsset>{};
+        if (index >= 0 && (!owner || size_t(index) >= owner->textures.size()))
+            return;
+        const auto* image = owner ? &owner->textures[index] : nullptr;
+        const auto& input = image ? image->path : file;
+        const bool embedded = image && !image->embedded.empty();
+        if (!embedded &&
+            (input.empty() || (!image && !AssetManager::IsBaseColorTextureFile(input))))
+            return;
+        const auto key = MaterialKey(file, sampling, space, cutoff, owner, index, channel);
+        if (assets->textures.contains(key))
+            return;
+        int width = 0, height = 0;
+        auto version = embedded ? nullptr : AssetManager::CaptureFileVersion(input);
+        const bool valid =
+            embedded ? AssetManager::ProbeTextureDimensions(image->embedded, width, height)
+                     : version && AssetManager::ProbeTextureDimensions(input, width, height);
+        if (!valid || size_t(width) * height < MaterialTextureAsyncPixels)
+            return;
+        auto request = CreateRef<MaterialTextureRequest>();
+        request->reservedBytes = Rhi::GetTextureLayout(width, height, sampling.mipmaps).bytes;
+        if (!request->reservedBytes || !request->reservation.Add(request->reservedBytes))
+            return;
+        request->version = std::move(version);
+        request->file = input;
+        request->model = owner;
+        request->textureIndex = index;
+        request->channel = channel;
+        request->sampling = sampling;
+        request->colorSpace = space;
+        request->alphaMaskCutoff = sampling.mipmaps ? std::ceil(cutoff * 255.f) / 255.f : 0;
+        request->revision = input.empty() ? 0 : AssetManager::GetTextureRevision(input);
+        if (materialWorker.Enqueue(request))
+            assets->textures.emplace(key, std::move(request));
+    };
+    const auto prepare = [&](Material3D m, const ModelMaterial* imported) {
+        if (imported) {
+            m.albedoColor = imported->baseColor;
+            m.alphaMode = imported->alphaMode == ModelAlphaMode::Mask ? MaterialAlphaMode::Mask
+                          : imported->alphaMode == ModelAlphaMode::Blend
+                              ? MaterialAlphaMode::Blend
+                              : MaterialAlphaMode::Opaque;
+            m.alphaCutoff = imported->alphaCutoff;
+        }
+        auto normal = m.textureSampling;
+        normal.normalMap = true;
+        const bool packed = m.terrainLayer && m.terrainLayer->palette;
+        normal.mipSemantic = m.water || packed || (m.surface && m.surface->impostorDepth)
+                                 ? TextureMipSemantic::Default
+                                 : TextureMipSemantic::NormalVariance;
+        auto roughness = m.textureSampling;
+        roughness.mipSemantic =
+            packed ? TextureMipSemantic::Default : TextureMipSemantic::PerceptualRoughness;
+        const auto map = [&](const std::string& file, int32 index, TextureSampling sampling,
+                             TextureColorSpace space, float cutoff = 0.f, size_t channel = 0) {
+            if (!file.empty())
+                texture(file, sampling, space, cutoff);
+            else if (index >= 0)
+                texture(path, sampling, space, cutoff, index, channel);
+        };
+        map(m.baseColorTexture, imported ? imported->baseColorTexture : -1, BaseColorSampling(m),
+            TextureColorSpace::Srgb, AlphaMaskCutoff(m));
+        map(m.normalTexture, imported ? imported->normalTexture : -1, normal,
+            TextureColorSpace::Linear);
+        map(m.metallicTexture, imported ? imported->metallicTexture : -1, m.textureSampling,
+            TextureColorSpace::Linear, 0, 2);
+        map(m.roughnessTexture, imported ? imported->roughnessTexture : -1, roughness,
+            TextureColorSpace::Linear, 0, 1);
+        map(m.occlusionTexture, imported ? imported->occlusionTexture : -1, m.textureSampling,
+            TextureColorSpace::Linear);
+        map(m.emissiveTexture, imported ? imported->emissiveTexture : -1, m.textureSampling,
+            TextureColorSpace::Srgb);
+        texture(m.heightTexture, m.textureSampling, TextureColorSpace::Linear);
+    };
+    if (model && ModelAsset::IsGltfPath(path)) {
+        for (size_t i = 0; i < model->submeshes.size(); ++i)
+            if (submesh < 0 || size_t(submesh) == i)
+                prepare(material, SubmeshMaterial(*model, model->submeshes[i]));
+    } else {
+        prepare(material, nullptr);
+    }
+}
+
+void Renderer3D::UsePreparedAssets(const Ref<PreparedRenderAssets>& assets) {
+    auto attach = [&](Context& context) {
+        if (assets && context.impl_ && context.impl_->active)
+            context.impl_->preloads.push_back(assets);
+    };
+    if (t_ActiveContext3D)
+        return attach(*t_ActiveContext3D);
+    std::lock_guard lock(s_DefaultContext3DMutex);
+    attach(DefaultContext3D());
+}
+
 Renderer3D::Context::Context() : impl_(std::make_unique<Impl>()) {}
 
 Renderer3D::Context::Context(GpuDevice* gpu) : impl_(std::make_unique<Impl>()) {
@@ -983,10 +1279,12 @@ void Renderer3D::Context::Shutdown() {
         impl_->modern->ClearDraws();
     impl_->modern.reset();
     impl_->frameTextures.clear();
-    impl_->sceneGltfModels.clear();
+    impl_->sceneModels.clear();
+    impl_->preloads.clear();
     impl_->previousVertices.clear();
     impl_->submittedVertices.clear();
     impl_->meshes.clear();
+    impl_->skinSources.clear();
     impl_->textures.clear();
     impl_->textureStates.clear();
     impl_->pendingMaterials.clear();
@@ -999,6 +1297,7 @@ void Renderer3D::Context::Shutdown() {
     impl_->lastError.clear();
     impl_->textureBytes = 0;
     impl_->meshBytes = 0;
+    std::vector<RenderVertex>().swap(impl_->skinStaging);
     impl_->device = nullptr;
     impl_->deviceOwner.reset();
     impl_->active = false;
@@ -1191,7 +1490,8 @@ void Renderer3D::Context::EndScene() {
     if (!impl_ || !impl_->active)
         return;
     impl_->active = false;
-    impl_->sceneGltfModels.clear();
+    impl_->sceneModels.clear();
+    impl_->preloads.clear();
     impl_->PlanMaterialMips();
     if (!impl_->pendingMaterials.empty() && impl_->LockValidState()) {
         const auto frame = impl_->device->GetFrameStats().frameIndex;
@@ -1231,7 +1531,8 @@ void Renderer3D::Context::AbortScene() {
     if (impl_->modern)
         impl_->modern->ClearDraws();
     impl_->frameTextures.clear();
-    impl_->sceneGltfModels.clear();
+    impl_->sceneModels.clear();
+    impl_->preloads.clear();
 }
 
 void Renderer3D::Context::DrawMesh(std::span<const Vec3> positions, std::span<const uint32> indices,
@@ -1628,27 +1929,17 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
     if (path.empty() || !impl_ || !impl_->LockValidState())
         return nullptr;
     const ModelTexture* modelTexture = nullptr;
-    std::string modelKey;
     if (model) {
         if (modelTextureIndex < 0 ||
             static_cast<size_t>(modelTextureIndex) >= model->textures.size())
             return nullptr;
         modelTexture = &model->textures[static_cast<size_t>(modelTextureIndex)];
-        modelKey = model->sourcePath;
-        modelKey.push_back('\0');
-        modelKey += std::to_string(modelTextureIndex);
     }
     const auto& file = modelTexture ? modelTexture->path : path;
-    const auto& sourceKey = modelTexture ? modelKey : path;
     if (!sampling.mipmaps)
         alphaMaskCutoff = 0;
-    const std::string key =
-        sourceKey + "\n" + std::to_string(static_cast<int>(colorSpace)) +
-        std::to_string(sampling.mipmaps) + std::to_string(static_cast<int>(sampling.addressMode)) +
-        std::to_string(sampling.anisotropic) + std::to_string(sampling.normalMap) + ":" +
-        std::to_string(static_cast<int>(sampling.mipSemantic)) + ":" +
-        std::to_string(static_cast<int>(channel)) + ":" +
-        std::to_string(std::bit_cast<uint32>(alphaMaskCutoff));
+    const auto key = MaterialKey(path, sampling, colorSpace, alphaMaskCutoff, model,
+                                 modelTextureIndex, static_cast<size_t>(channel));
     auto found = impl_->textures.find(key);
     if (found == impl_->textures.end()) {
         if (impl_->textures.size() >= MaxCachedAssets) {
@@ -1669,6 +1960,10 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
         const auto label =
             modelTexture ? path + " / glTF 이미지 " + std::to_string(modelTextureIndex) : path;
         const auto refresh = [&] {
+            const auto retry = [&] {
+                cached.attempted = cached.probedRevision = std::numeric_limits<uint64>::max();
+                impl_->materialTexturesPending = true;
+            };
             Ref<MaterialTextureRequest> ready;
             auto request = impl_->pendingMaterials.find(key);
             if (request != impl_->pendingMaterials.end() &&
@@ -1689,16 +1984,25 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
                 }
                 ready = std::move(request->second);
                 impl_->pendingMaterials.erase(request);
+                if (ready->version && !AssetManager::IsCurrent(*ready->version)) {
+                    retry();
+                    return;
+                }
             } else {
-                if (cached.probedRevision != revision || cached.probedModel.lock() != model) {
+                if (cached.probedRevision != revision || cached.probedModel.lock() != model ||
+                    (cached.probedVersion && !AssetManager::IsCurrent(*cached.probedVersion))) {
                     const bool embedded = modelTexture && !modelTexture->embedded.empty();
+                    cached.probedVersion =
+                        embedded ? nullptr : AssetManager::CaptureFileVersion(file);
                     int probeWidth = 0, probeHeight = 0;
                     const bool knownSize =
-                        embedded ? AssetManager::ProbeTextureDimensions(modelTexture->embedded,
-                                                                        probeWidth, probeHeight)
-                                 : (modelTexture || AssetManager::IsBaseColorTextureFile(file)) &&
-                                       AssetManager::ProbeTextureDimensions(file, probeWidth,
-                                                                            probeHeight);
+                        embedded
+                            ? AssetManager::ProbeTextureDimensions(modelTexture->embedded,
+                                                                   probeWidth, probeHeight)
+                            : cached.probedVersion &&
+                                  (modelTexture || AssetManager::IsBaseColorTextureFile(file)) &&
+                                  AssetManager::ProbeTextureDimensions(file, probeWidth,
+                                                                       probeHeight);
                     cached.probedRevision = revision;
                     cached.probedModel = model;
                     cached.preparationBytes =
@@ -1719,7 +2023,17 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
                         reserved += entry.second->reservedBytes;
                     if (reserved > PendingMaterialTextureBudget)
                         return;
+                    for (const auto& preload : impl_->preloads) {
+                        auto staged = preload->Take(key);
+                        if (!staged || staged->revision != revision || staged->model != model ||
+                            (staged->version && !AssetManager::IsCurrent(*staged->version)))
+                            continue;
+                        staged->lastFrame = impl_->device->GetFrameStats().frameIndex;
+                        impl_->pendingMaterials.emplace(key, std::move(staged));
+                        return;
+                    }
                     auto pending = CreateRef<MaterialTextureRequest>();
+                    pending->version = cached.probedVersion;
                     pending->file = file;
                     pending->model = model;
                     pending->textureIndex = modelTextureIndex;
@@ -1730,7 +2044,7 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
                     pending->revision = revision;
                     pending->lastFrame = impl_->device->GetFrameStats().frameIndex;
                     pending->reservedBytes = cached.preparationBytes;
-                    if (TextureWorker().Enqueue(pending))
+                    if (materialWorker.Enqueue(pending))
                         impl_->pendingMaterials.emplace(key, std::move(pending));
                     return;
                 }
@@ -1767,16 +2081,17 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
             bool uploaded = false;
             if (room && ready) {
                 if (!file.empty() && AssetManager::GetTextureRevision(file) != revision) {
-                    impl_->materialTexturesPending = true;
+                    retry();
                     return;
                 }
                 impl_->lastMaterialUploadFrame = impl_->device->GetFrameStats().frameIndex;
                 uploaded = next->Upload(impl_->device, width, height, ready->pixels.data(),
                                         ready->tail, TextureFilter::Linear, colorSpace, sampling,
                                         ready->alphaMaskCutoff);
-                if (uploaded && !file.empty() &&
-                    AssetManager::GetTextureRevision(file) != revision) {
-                    impl_->materialTexturesPending = true;
+                if (uploaded &&
+                    ((!file.empty() && AssetManager::GetTextureRevision(file) != revision) ||
+                     (ready->version && !AssetManager::IsCurrent(*ready->version)))) {
+                    retry();
                     return;
                 }
             } else if (room) {
@@ -1814,7 +2129,7 @@ Renderer3D::Context::ResolveTexture(const std::string& path, TextureSampling sam
         error = cached.error;
     if (!error.empty() && cached.texture)
         error += " (이전 정상 텍스처 유지)";
-    impl_->Report("texture:" + (modelTexture ? key : sourceKey), error);
+    impl_->Report("texture:" + (modelTexture ? key : path), error);
     if (impl_->active && cached.texture)
         impl_->frameTextures.push_back(cached.texture);
     return cached.texture;
@@ -1825,6 +2140,16 @@ bool Renderer3D::Context::DrawMeshAsset(const std::string& path, const Mat4& tra
                                         double time, uint64 instance, const ModelPose* overridePose,
                                         uint64 poseRevision,
                                         const Ref<const ModelPose>& poseOwner) {
+    if (modelSubmesh == -1 && ModelAsset::IsGltfPath(path)) {
+        if (!impl_ || !impl_->active || !impl_->LockValidState())
+            return false;
+        std::string error;
+        const auto model = impl_->LoadSceneModel(path, error);
+        return DrawGltfParts(model, transform, modelSubmesh, [&](const Mat4& world, int32 part) {
+            return DrawMeshAssetImpl(path, world, material, part, clip, time, instance,
+                                     overridePose, poseRevision, poseOwner, &model, error);
+        });
+    }
     return DrawMeshAssetImpl(path, transform, material, modelSubmesh, clip, time, instance,
                              overridePose, poseRevision, poseOwner);
 }
@@ -1868,9 +2193,7 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
         std::any_of(paths.begin(), paths.end(), [](const auto* path) { return !path->empty(); });
     if (modelSubmesh >= 0) {
         std::string error = gltfModel ? gltfError : std::string{};
-        auto model = gltfModel ? *gltfModel
-                     : gltf    ? impl_->LoadSceneGltf(path, error)
-                               : ModelAsset::Load(path, error);
+        auto model = gltfModel ? *gltfModel : impl_->LoadSceneModel(path, error);
         const auto loadWarning = gltf && model ? std::exchange(error, {}) : std::string{};
         if ((!overridePose && !std::isfinite(time)) || clip < -1) {
             model.reset();
@@ -1891,12 +2214,15 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
                 return false;
             }
             const auto& renderSettings = impl_->settings;
-            const bool skinOnGpu =
-                material.gpuSkinning && instance && part.skinned && !part.morphTargets &&
-                !part.bones.empty() && part.bones.size() <= 1024 &&
+            const bool rasterOnly =
                 !(renderSettings.rayTracing.Enabled() || impl_->shadowPointCount != 0 ||
                   renderSettings.radianceCascades.strength > 0.f ||
                   (renderSettings.fog.density > 0.f && renderSettings.fog.rayTracedShadows));
+            const bool skinOnGpu = rasterOnly && material.gpuSkinning && instance && part.skinned &&
+                                   !part.morphTargets && !part.bones.empty() &&
+                                   part.bones.size() <= 1024;
+            const bool canStream =
+                rasterOnly && !skinOnGpu && instance && clip >= 0 && part.skinned;
             const bool ownsPose = overridePose && poseOwner.get() == overridePose;
             const bool poseMatches = overridePose ? ownsPose && cached.usesOverride &&
                                                         cached.pose.lock() == poseOwner &&
@@ -1905,86 +2231,115 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
             if ((requiresUv || importedUv) && !part.hasTexCoords) {
                 error = "텍스처를 적용할 UV 좌표가 없는 모델입니다: " + path;
             } else if (cached.model != model || cached.clip != clip || !poseMatches ||
-                       (cached.mesh && cached.mesh->skinBones_ && !skinOnGpu)) {
+                       cached.requestedGpuSkinning != skinOnGpu ||
+                       (!canStream && cached.mesh && cached.mesh->stream_)) {
                 Ref<const ModelPose> evaluated;
-                if (!overridePose && (clip >= 0 || part.skinned || part.morphTargets))
+                const auto compact =
+                    part.skinned && !overridePose
+                        ? model->EvaluateSkinningPose(time, clip, !skinOnGpu, error)
+                        : nullptr;
+                if (!compact && !overridePose && (clip >= 0 || part.skinned || part.morphTargets))
                     evaluated = model->EvaluateShared(time, clip, error);
                 const auto* pose = overridePose ? overridePose : evaluated.get();
+                const auto* prepared = compact && index < compact->palettes.size()
+                                           ? &compact->palettes[index]
+                                           : nullptr;
+                if ((pose && index >= pose->submeshes.size()) ||
+                    (compact && !prepared &&
+                     (index >= compact->positions.size() || index >= compact->normals.size()))) {
+                    impl_->Report("mesh:" + key, "모델 포즈에 하위 메시가 없습니다: " + path);
+                    return false;
+                }
                 const auto* source = pose ? &pose->submeshes[index] : &part.vertices;
+                const auto* positions = compact && !prepared ? &compact->positions[index] : nullptr;
+                const auto* normals = compact && !prepared ? &compact->normals[index] : nullptr;
+                if (source->size() != part.vertices.size() ||
+                    (prepared && prepared->vertexCount != source->size()) ||
+                    (positions && positions->size() != source->size()) ||
+                    (normals && normals->size() != source->size())) {
+                    impl_->Report("mesh:" + key, "FBX 스키닝 정점 수가 변경되었습니다: " + path);
+                    return false;
+                }
                 if (error.empty()) {
-                    std::vector<Vertex3D> vertices;
-                    vertices.reserve(source->size());
-                    for (const auto& vertex : *source)
-                        vertices.push_back({vertex.position, vertex.normal, vertex.texCoords});
-                    const size_t bytes = vertices.size() * sizeof(RenderVertex) +
-                                         part.indices.size() * sizeof(uint32);
-                    constexpr size_t Budget = 256ull * 1024 * 1024;
-                    const bool room =
-                        MakeCacheRoom(impl_->meshes, found, impl_->meshBytes, bytes, Budget);
+                    const size_t vertexBytes = source->size() * sizeof(RenderVertex);
+                    size_t bytes = vertexBytes + part.indices.size() * sizeof(uint32);
+                    const bool room = impl_->MakeMeshRoom(found, bytes);
                     bool uploaded = false;
-                    if (room && skinOnGpu && pose && part.node < pose->nodeWorldTransforms.size()) {
-                        const auto& worlds = pose->nodeWorldTransforms;
-                        std::vector<Mat4> palette;
-                        try {
-                            const auto inverse = worlds[part.node].InverseAffine();
-                            for (const auto& bone : part.bones) {
-                                if (bone.node >= worlds.size())
-                                    break;
-                                palette.push_back(inverse * worlds[bone.node] * bone.inverseBind);
-                            }
-                        } catch (const std::invalid_argument&) {
-                            palette.clear();
+                    bool retrySkin = false;
+                    const auto* transforms = compact ? &compact->nodeWorldTransforms
+                                             : pose  ? &pose->nodeWorldTransforms
+                                                     : nullptr;
+                    if (room && skinOnGpu && transforms && !source->empty() &&
+                        part.node < transforms->size()) {
+                        ModelSkinPalette checked;
+                        const ModelSkinPalette* skin = prepared;
+                        if (!skin) {
+                            checked =
+                                ModelAsset::ValidateSkin(part, *transforms, *source, positions);
+                            skin = &checked;
                         }
-                        Vec3 lo = vertices.front().position, hi = lo;
-                        const auto extent = part.boundsMax - part.boundsMin;
-                        const double maxErrorSquared =
-                            .00015 * .00015 * std::max(1., extent.Dot(extent));
-                        bool linear = palette.size() == part.bones.size();
-                        // Keep sculpted overrides, dual-quaternion rigs and other deformations on
-                        // their authored path. The existing evaluated pose supplies conservative
-                        // exact bounds.
-                        for (size_t v = 0; linear && v < vertices.size(); ++v) {
-                            const auto& bind = part.vertices[v];
-                            Vec3 expected;
-                            double sum = 0;
-                            for (const auto& w : bind.weights) {
-                                if (w.bone >= palette.size()) {
-                                    linear = false;
-                                    break;
-                                }
-                                expected +=
-                                    palette[w.bone].TransformPoint(bind.position) * w.weight;
-                                sum += w.weight;
-                            }
-                            expected = sum > 0 ? expected * (1. / sum) : bind.position;
-                            const auto& actual = vertices[v].position;
-                            const auto errorVector = expected - actual;
-                            linear = linear && errorVector.Dot(errorVector) <= maxErrorSquared;
-                            ExtendBounds(lo, hi, actual);
-                        }
-                        if (linear) {
+                        if (!skin->matrices.empty()) {
                             auto candidate =
                                 cached.model == model && cached.mesh && cached.mesh->skinBones_
                                     ? cached.mesh
                                     : Ref<Mesh3D>{};
-                            if (!candidate) {
-                                candidate = CreateRef<Mesh3D>();
-                                if (!candidate->UploadSkinned(impl_->device, part))
-                                    candidate.reset();
-                            }
-                            uploaded = candidate && candidate->UpdateSkin(palette, lo, hi);
+                            if (!candidate)
+                                candidate = impl_->NewSkin(model, part);
+                            uploaded =
+                                candidate &&
+                                candidate->UpdateSkin(skin->matrices, skin->minimum, skin->maximum);
+                            retrySkin = !uploaded;
                             if (uploaded)
                                 cached.mesh = std::move(candidate);
                         }
                     }
-                    if (!uploaded)
-                        uploaded = room && cached.model == model && cached.mesh &&
-                                   cached.mesh->UpdateVertices(vertices);
                     if (room && !uploaded) {
-                        auto mesh = CreateRef<Mesh3D>();
-                        uploaded = mesh->Upload(impl_->device, vertices, part.indices);
-                        if (uploaded)
-                            cached.mesh = std::move(mesh);
+                        if (compact && !normals) {
+                            evaluated = model->EvaluateShared(time, clip, error);
+                            if (!evaluated || index >= evaluated->submeshes.size() ||
+                                evaluated->submeshes[index].size() != part.vertices.size()) {
+                                impl_->Report("mesh:" + key,
+                                              error.empty()
+                                                  ? "CPU 스키닝 포즈가 모델과 일치하지 않습니다: " +
+                                                        path
+                                                  : error);
+                                return false;
+                            }
+                            source = &evaluated->submeshes[index];
+                        }
+                        const auto vertexAt = [&](size_t i) -> Vertex3D {
+                            const auto& v = (*source)[i];
+                            if (normals)
+                                return {(*positions)[i], (*normals)[i], v.texCoords};
+                            return {v.position, v.normal, v.texCoords};
+                        };
+                        const size_t streamBytes = bytes + 2 * vertexBytes;
+                        const bool stream =
+                            canStream &&
+                            impl_->PrepareSkinStream(source->size(), streamBytes, cached.bytes);
+                        if (cached.model == model && cached.mesh &&
+                            bool(cached.mesh->stream_) == stream) {
+                            std::vector<RenderVertex> scratch;
+                            uploaded = cached.mesh->UpdateVertexData(
+                                source->size(), vertexAt, stream ? impl_->skinStaging : scratch);
+                        }
+                        if (!uploaded) {
+                            std::vector<Vertex3D> vertices;
+                            vertices.reserve(source->size());
+                            for (size_t i = 0; i < source->size(); ++i)
+                                vertices.push_back(vertexAt(i));
+                            auto mesh = CreateRef<Mesh3D>();
+                            uploaded = (stream && mesh->UploadStreamed(impl_->device, vertices,
+                                                                       part.indices)) ||
+                                       mesh->Upload(impl_->device, vertices, part.indices);
+                            if (uploaded) {
+                                if (mesh->stream_)
+                                    std::vector<RenderVertex>().swap(mesh->stream_->vertices);
+                                cached.mesh = std::move(mesh);
+                            }
+                        }
+                        if (uploaded && cached.mesh->stream_)
+                            bytes = streamBytes;
                     }
                     if (uploaded) {
                         impl_->meshBytes = impl_->meshBytes - cached.bytes + bytes;
@@ -1993,6 +2348,7 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
                         cached.clip = clip;
                         cached.time = time;
                         cached.usesOverride = overridePose != nullptr;
+                        cached.requestedGpuSkinning = skinOnGpu && !retrySkin;
                         cached.pose = ownsPose ? poseOwner : Ref<const ModelPose>{};
                         cached.poseRevision = poseRevision;
                         cached.hasUvs = part.hasTexCoords;
@@ -2052,9 +2408,7 @@ bool Renderer3D::Context::DrawMeshAssetImpl(const std::string& path, const Mat4&
             }
             const size_t bytes =
                 vertices.size() * sizeof(RenderVertex) + indices.size() * sizeof(uint32);
-            constexpr size_t Budget = 256ull * 1024 * 1024;
-            const bool room =
-                loaded && MakeCacheRoom(impl_->meshes, found, impl_->meshBytes, bytes, Budget);
+            const bool room = loaded && impl_->MakeMeshRoom(found, bytes);
             auto next = CreateRef<Mesh3D>();
             if (room && next->Upload(impl_->device, vertices, indices)) {
                 impl_->meshBytes = impl_->meshBytes - cached.bytes + bytes;
@@ -2354,16 +2708,9 @@ bool Renderer3D::DrawGltfSubmesh(const std::string& path, const Mat4& transform,
 void Renderer3D::DrawGltfAsset(const std::string& path, const Mat4& transform,
                                const Material3D& material, int32 modelSubmesh,
                                const Ref<ModelAsset>& model, const std::string& loadError) {
-    if (modelSubmesh >= 0 || !model || model->submeshes.empty()) {
-        DrawGltfSubmesh(path, transform, material, std::max(0, modelSubmesh), model, loadError);
-        return;
-    }
-    for (size_t index = 0; index < model->submeshes.size(); ++index) {
-        const auto node = model->submeshes[index].node;
-        if (node < model->nodes.size())
-            DrawGltfSubmesh(path, transform * model->nodes[node].worldTransform, material,
-                            static_cast<int32>(index), model, loadError);
-    }
+    DrawGltfParts(model, transform, modelSubmesh, [&](const Mat4& world, int32 part) {
+        return DrawGltfSubmesh(path, world, material, part, model, loadError);
+    });
 }
 
 void Renderer3D::DrawCube(const Vec3& p, const Vec3& scale, const Material3D& material) {

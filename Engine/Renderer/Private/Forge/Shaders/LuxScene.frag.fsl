@@ -691,7 +691,9 @@ float3 WaterSurface(MeshOutput In, float3 normal, float3 waveNormal, float3 tint
         sampleUV = uv;
         const float travel = min(verticalDepth / max(-refraction.y, 0.16f), 32.0f);
         const float4 hitClip = mul(gDraw.viewProjection, float4(In.world + refraction * travel, 1));
-        if (gScene.coastalShore.w > .5f && pointDepth < 32.0f && sceneDepth < .999999f &&
+        // A ray through the crest can hit the seabed even when the camera ray sees sky.
+        if (gScene.coastalShore.w > .5f && pointDepth < 32.0f &&
+            (sceneDepth < .999999f || gScene.coastalView.w > .5f) &&
             travel > .003f && hitClip.w > pointDepth) {
             const float4 ray = mul(gDraw.viewProjection, float4(refraction, 0));
             const float3 hit = CoastalRayHit(uv, ray, pointDepth, travel, thickness / rayScale);
@@ -960,13 +962,16 @@ float3 WaterSurface(MeshOutput In, float3 normal, float3 waveNormal, float3 tint
     }
     if (gScene.coastalShore.w > .5f && frontFacing) {
         const float t = gScene.waterReflection.w - 1.0f;
-        const float px = max(coastFootprint.x, coastFootprint.y);
+        const float elevation = max(0.0f, In.world.y - gScene.coastalLocal.z);
+        const float2 foamPosition = worldXZ + (foamProfile ? elevation * float2(.22f, -.71f) : float2(0, 0));
+        const float2 footprint = abs(ddx(foamPosition)) + abs(ddy(foamPosition));
+        const float px = max(footprint.x, footprint.y);
         const float airDepth = foamProfile ? clamp(In.uv.x, 0.0f, .05f) : 0.0f;
         const float age = foamProfile ? saturate(In.uv.y / 1.4f) : 0.0f;
         const float body = 1.0f - exp(-airDepth * 106.0f);
         const float2 offset = v.xz * (.29f * airDepth / max(v.y,.29f));
-        const float2 flow = worldXZ + offset + .062f * sin(float2(.76f, 1.47f) * t + worldXZ.yx * 2.9f) +
-                            .021f * sin(worldXZ.yx * 15.7f + t * 1.3f);
+        const float2 flow = foamPosition + offset + .062f * sin(float2(.76f, 1.47f) * t + foamPosition.yx * 2.9f) +
+                            .021f * sin(foamPosition.yx * 15.7f + t * 1.3f);
         const float2 drift = .8f * flow + .6f * float2(-flow.y, flow.x);
         foam = 0.0f;
         if (crest > .015f && verticalDepth > .0002f) {

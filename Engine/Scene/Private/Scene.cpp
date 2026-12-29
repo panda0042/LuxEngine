@@ -19,13 +19,11 @@
 #include <iterator>
 #include <limits>
 #include <locale>
-#include <map>
 #include <mutex>
 #include <numbers>
 #include <random>
 #include <sstream>
 #include <thread>
-#include <tuple>
 #include <vector>
 
 #ifdef _WIN32
@@ -114,6 +112,7 @@ void Scene::DestroySubtrees(const std::vector<uint32>& roots) {
     for (const auto id : removed) {
         RemovePhysicsBody(id);
         EraseReferenceIdentity(id);
+        preparedAssets_.erase(id);
         for (auto& [type, pool] : pools_)
             pool->Erase(id);
         entities_.erase(id);
@@ -240,14 +239,14 @@ PhysicsBodies OrderPhysicsBodies(const Scene& scene, const std::vector<uint32>& 
 }
 } // namespace
 
-void Scene::RetainModels(const FrameModels& models) {
+void Scene::RetainModels(FrameModels& models) {
     std::erase_if(modelAssets_, [&models](const auto& entry) {
         const auto active = models.find(entry.first);
-        return active == models.end() || !active->second;
+        return active == models.end() || !active->second.asset;
     });
-    for (const auto& [path, model] : models)
-        if (model && (modelAssets_.contains(path) || modelAssets_.size() < 128))
-            modelAssets_[path] = model;
+    for (auto& [path, model] : models)
+        if (model.asset && (modelAssets_.contains(path) || modelAssets_.size() < 128))
+            modelAssets_[path] = std::move(model);
 }
 
 void Scene::OnUpdate(double dt) {
@@ -255,66 +254,14 @@ void Scene::OnUpdate(double dt) {
     collisionEvents3D_.clear();
     if (!std::isfinite(dt) || dt <= 0.0)
         return;
+    for (auto& entry : modelAssets_) {
+        entry.second.poses.clear();
+        entry.second.skinningPoses.clear();
+    }
     RootMotionDeltas frameMotion;
     FrameModels models;
     UpdateAnimations(dt, true, &frameMotion, models);
-    std::map<std::tuple<std::string, int32, double>, std::vector<ModelTransform>> modelPoses;
-    for (const auto id : GetComponentEntityIds<ModelAnimationComponent>()) {
-        auto* animation = TryGetComponent<ModelAnimationComponent>(id);
-        auto* transform = TryGetComponent<TransformComponent>(id);
-        if (animation && animation->mixedPose)
-            continue;
-        if (!animation || !transform || animation->modelPath.empty() ||
-            !std::isfinite(animation->time) || !std::isfinite(animation->speed))
-            continue;
-        const auto path = ResolveAssetPath(animation->modelPath);
-        std::string error;
-        auto [found, inserted] = models.try_emplace(path);
-        if (inserted)
-            found->second = ModelAsset::LoadFbx(path, error);
-        const auto& model = found->second;
-        if (!model || animation->nodeIndex >= model->nodes.size() || animation->clip < -1 ||
-            (animation->clip >= 0 &&
-             static_cast<size_t>(animation->clip) >= model->animations.size()))
-            continue;
-        if (animation->playing && animation->clip >= 0) {
-            const double duration = model->animations[animation->clip].duration;
-            const bool reverseStart = !animation->playbackStarted && animation->time == 0 &&
-                                      animation->speed < 0 && !animation->loop;
-            const double start = reverseStart ? duration : animation->time;
-            const double next = start + dt * animation->speed;
-            if (!std::isfinite(next))
-                continue;
-            animation->playbackStarted |= next != start;
-            if (duration > 0 && animation->loop) {
-                animation->time = std::fmod(next, duration);
-                if (animation->time < 0)
-                    animation->time += duration;
-            } else {
-                animation->time = std::clamp(next, 0.0, duration);
-                if (next < 0 || next >= duration || (next == 0 && animation->speed < 0))
-                    animation->playing = false;
-            }
-        }
-        if (animation->applyNodeTransform && animation->clip >= 0) {
-            const auto key = std::tuple{path, animation->clip, animation->time};
-            auto [pose, newPose] = modelPoses.try_emplace(key);
-            if (newPose) {
-                const auto sample = model->EvaluateShared(animation->time, animation->clip, error);
-                if (!sample) {
-                    modelPoses.erase(pose);
-                    continue;
-                }
-                pose->second = sample->nodeLocalTransforms;
-            }
-            if (animation->nodeIndex < pose->second.size()) {
-                const auto& node = pose->second[animation->nodeIndex];
-                transform->position = node.position;
-                transform->rotation = node.rotation;
-                transform->scale = node.scale;
-            }
-        }
-    }
+    UpdateModelAnimations(dt, models);
     RetainModels(models);
     double remainingFrameTime = std::min(dt, .25);
     physicsAccumulator_ += remainingFrameTime;
@@ -762,7 +709,20 @@ void Scene::OnRender3D() {
     OnRender3D(pass);
 }
 
+void Scene::PrepareRenderAssets() {
+    Ref<PreparedRenderAssets> assets;
+    for (const auto id : GetComponentEntityIds<MeshRendererComponent>()) {
+        const auto& mesh = GetComponent<MeshRendererComponent>(id);
+        Renderer3D::PrepareMeshAssets(assets, ResolveAssetPath(mesh.meshPath), mesh.modelSubmesh,
+                                      ResolveMaterial(id));
+    }
+    if (assets)
+        preparedAssets_[0] = std::move(assets);
+}
+
 void Scene::OnRender3D(MeshPass& pass) {
+    for (const auto& [root, assets] : preparedAssets_)
+        Renderer3D::UsePreparedAssets(assets);
     WorldMatrices transforms(*this);
     for (const auto id : GetComponentEntityIds<MeshRendererComponent>()) {
         if (!HasComponent<TransformComponent>(id))
@@ -1810,6 +1770,7 @@ void Scene::AdoptLoadedScene(Scene& parsed) {
     physics3D_.reset();
     characterMotions_.clear();
     modelAssets_.clear();
+    preparedAssets_.clear();
     collisionEvents2D_.clear();
     collisionEvents3D_.clear();
     lifetime_ = std::move(nextLifetime);

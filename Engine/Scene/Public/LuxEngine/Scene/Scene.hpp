@@ -23,6 +23,8 @@ class Entity;
 class ScenePhysicsWorld;
 class SceneManager;
 class ModelAsset;
+struct PreparedRenderAssets;
+struct ModelSkinningPose;
 class PerspectiveCamera;
 struct SceneRenderView;
 
@@ -181,10 +183,19 @@ private:
     friend class ScriptRuntime;
     class AnimationBindings;
     using RootMotionDeltas = std::unordered_map<uint32, Vec3>;
-    using FrameModels = std::unordered_map<std::string, Ref<ModelAsset>>;
+
+    struct FrameModel {
+        Ref<ModelAsset> asset;
+        std::vector<Ref<const ModelPose>> poses;
+        std::vector<Ref<const ModelSkinningPose>> skinningPoses;
+    };
+
+    using FrameModels = std::unordered_map<std::string, FrameModel>;
     void UpdateAnimations(double dt, bool emitEvents, RootMotionDeltas* physicsMotion,
                           FrameModels& models);
-    void RetainModels(const FrameModels& models);
+    void UpdateModelAnimations(double dt, FrameModels& models);
+    void RetainModels(FrameModels& models);
+    void PrepareRenderAssets();
     void ApplyAnimationTracks(uint32 owner, const AnimationFrame& frame, bool rootMotion,
                               AnimationBindings& bindings);
     bool ApplyAnimationFrame(uint32 owner, const AnimationFrame& frame, double dt, bool rootMotion,
@@ -293,7 +304,8 @@ private:
     std::vector<Collision3DEvent> collisionEvents3D_;
     std::vector<Collision2DEvent> collisionEvents2D_;
     std::string serializationError_;
-    std::unordered_map<std::string, Ref<ModelAsset>> modelAssets_;
+    FrameModels modelAssets_;
+    std::unordered_map<uint32, Ref<PreparedRenderAssets>> preparedAssets_;
     SceneSettings settings_;
     std::string sourcePath_;
     double physicsAccumulator_ = 0;

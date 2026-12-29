@@ -1,3 +1,4 @@
+#include "ModelFileStamp.hpp"
 #include <LuxEngine/Assets/AssetManager.hpp>
 #include <LuxEngine/Assets/FbxImporter.hpp>
 #include <LuxEngine/Core/Log.hpp>
@@ -27,6 +28,25 @@
 #include <tuple>
 
 namespace LuxEngine {
+
+struct AssetManager::FileVersion {
+    ModelFiles::FileStamp stamp;
+};
+
+Ref<const AssetManager::FileVersion> AssetManager::CaptureFileVersion(const std::string& filepath) {
+    if (filepath.empty() || filepath.find('\0') != std::string::npos)
+        return {};
+    auto stamp = ModelFiles::ProbeFile(std::filesystem::path(
+        std::u8string(reinterpret_cast<const char8_t*>(filepath.data()), filepath.size())));
+    if (!stamp)
+        return {};
+    return CreateRef<FileVersion>(FileVersion{std::move(*stamp)});
+}
+
+bool AssetManager::IsCurrent(const FileVersion& version) {
+    return ModelFiles::Current(version.stamp);
+}
+
 size_t AssetManager::s_TextureCacheMemoryBytes = 0;
 size_t AssetManager::s_MeshCacheMemoryBytes = 0;
 size_t AssetManager::s_CacheMemoryBudget = 512ull * 1024ull * 1024ull; // 512 MiB default
@@ -36,17 +56,10 @@ std::mutex s_AssetMutex, s_AssetKeyMutex;
 std::array<std::mutex, 64> s_MeshLoadLocks;
 std::unordered_map<std::string, std::string> s_AssetKeys;
 
-struct TextureFileStamp {
-    std::filesystem::file_time_type modified;
-    std::uintmax_t size;
-
-    bool operator==(const TextureFileStamp&) const = default;
-};
-
 struct CachedTexture {
     Ref<GpuTexture> texture;
     size_t bytes;
-    TextureFileStamp stamp;
+    ModelFiles::FileStamp stamp;
     uint64 used;
     bool stale = false;
 };
@@ -62,7 +75,7 @@ std::unordered_map<std::string, CachedMesh> s_MeshCache;
 std::unordered_multimap<std::string, CachedTexture> s_TextureCache;
 
 struct TextureDecodeFailure {
-    TextureFileStamp stamp;
+    ModelFiles::FileStamp stamp;
     std::chrono::steady_clock::time_point retryAfter;
 };
 
@@ -165,47 +178,49 @@ std::string Key(const std::string& path) {
     return key;
 }
 
-std::optional<TextureFileStamp> TextureStamp(const std::string& filepath) {
-    std::error_code error;
-    const auto file = Path(filepath);
-    const auto size = std::filesystem::file_size(file, error);
-    if (error)
-        return std::nullopt;
-    const auto modified = std::filesystem::last_write_time(file, error);
-    if (error)
-        return std::nullopt;
-    return TextureFileStamp{modified, size};
-}
-
 bool ReadTextureFile(const std::string& filepath, std::vector<uint8>& data) {
     data.clear();
     if (filepath.empty() || filepath.find('\0') != std::string::npos)
         return false;
     try {
         const auto file = Path(filepath);
-        std::error_code ec;
-        const auto size = std::filesystem::file_size(file, ec);
-        if (ec || size == 0 || size > MaxJpegTextureFileBytes)
+        const auto stamp = ModelFiles::ProbeFile(file);
+        if (!stamp || !stamp->size || stamp->size > MaxJpegTextureFileBytes)
             return false;
-        const auto time = std::filesystem::last_write_time(file, ec);
-        if (ec)
+        const auto size = static_cast<size_t>(stamp->size);
+#if defined(_WIN32)
+        const auto handle = CreateFileW(file.c_str(), GENERIC_READ,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (handle == INVALID_HANDLE_VALUE)
             return false;
+        const std::unique_ptr<void, decltype(&CloseHandle)> input(handle, CloseHandle);
+        const auto read = [&](uint8* output, size_t bytes) {
+            DWORD count = 0;
+            return ReadFile(handle, output, static_cast<DWORD>(bytes), &count, nullptr) &&
+                   count == bytes;
+        };
+#else
         std::ifstream input(file, std::ios::binary);
         if (!input)
             return false;
+        const auto read = [&](uint8* output, size_t bytes) {
+            return bool(
+                input.read(reinterpret_cast<char*>(output), static_cast<std::streamsize>(bytes)));
+        };
+#endif
+        std::array<uint8, 3> signature{};
+        size_t prefix = 0;
         if (size > MaxTextureFileSizeBytes) {
             // High-quality 8K JPEGs can exceed the ordinary encoded-file allowance.
             // Check the signature before allocating and keep the decoded RGBA8 bounds.
-            std::array<uint8, 3> signature{};
-            if (!input.read(reinterpret_cast<char*>(signature.data()), signature.size()) ||
-                !IsJpegSignature(signature) || !input.seekg(0))
+            prefix = signature.size();
+            if (!read(signature.data(), prefix) || !IsJpegSignature(signature))
                 return false;
         }
-        data.resize(static_cast<size_t>(size));
-        if (!input.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(size)) ||
-            input.peek() != std::char_traits<char>::eof() ||
-            std::filesystem::file_size(file, ec) != size || ec ||
-            std::filesystem::last_write_time(file, ec) != time || ec) {
+        data.resize(size);
+        std::copy_n(signature.begin(), prefix, data.begin());
+        if (!read(data.data() + prefix, size - prefix) || !ModelFiles::Current(*stamp)) {
             data.clear();
             return false;
         }
@@ -436,10 +451,10 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
     if (filepath.empty() || filepath.find('\0') != std::string::npos)
         return {};
     std::string key;
-    std::optional<TextureFileStamp> stamp;
+    std::optional<ModelFiles::FileStamp> stamp;
     try {
         key = Key(filepath);
-        stamp = TextureStamp(filepath);
+        stamp = ModelFiles::ProbeFile(Path(filepath));
     } catch (const std::exception&) {
         return {};
     }
@@ -447,7 +462,7 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
     {
         std::lock_guard<std::mutex> lock(s_AssetMutex);
         const auto [begin, end] = s_TextureCache.equal_range(key);
-        if (begin != end && (!stamp || begin->second.stamp != *stamp)) {
+        if (begin != end && (!stamp || !ModelFiles::SameFileStamp(begin->second.stamp, *stamp))) {
             for (auto it = begin; it != end; ++it)
                 it->second.stale = true;
         } else if (begin != end && !begin->second.stale) {
@@ -463,7 +478,7 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
         }
         const auto failed = s_TextureDecodeFailures.find(key);
         if (failed != s_TextureDecodeFailures.end()) {
-            if (failed->second.stamp == *stamp &&
+            if (ModelFiles::SameFileStamp(failed->second.stamp, *stamp) &&
                 std::chrono::steady_clock::now() < failed->second.retryAfter)
                 return {};
             s_TextureDecodeFailures.erase(failed);
@@ -475,7 +490,7 @@ Ref<GpuTexture> AssetManager::LoadTexture(const std::string& filepath, GpuDevice
     int width = 0, height = 0;
     const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
         DecodeTexture(filepath, width, height), stbi_image_free);
-    if (TextureStamp(filepath) != stamp)
+    if (!ModelFiles::Current(*stamp))
         return {};
     if (!pixels) {
         std::lock_guard lock(s_AssetMutex);

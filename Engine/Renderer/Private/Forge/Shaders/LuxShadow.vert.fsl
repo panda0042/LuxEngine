@@ -20,12 +20,19 @@ STRUCT(ShadowOutput)
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
+#if defined(DIRECT3D12)
+ShadowOutput VS_MAIN(VSInput In, SV_InstanceID(uint) instanceId, SV_VertexID(uint) vertexId)
+#else
 ShadowOutput VS_MAIN(VSInput In, SV_InstanceID(uint) instanceId)
+#endif
 {
     INIT_MAIN;
     ShadowOutput Out;
     const uint drawIndex = SceneDrawIndex(instanceId, gDraw.visibility.y);
     Out.drawIndex = drawIndex;
+#if defined(DIRECT3D12)
+    ReadSkinInstance(drawIndex, vertexId, In.position, In.normal, In.vertexData);
+#endif
     const float4x4 model = InstanceField(float4x4, drawIndex, model);
     float4 world = mul(model, float4(In.position, 1.0f));
     if (In.vertexData.x < 0.0f) {

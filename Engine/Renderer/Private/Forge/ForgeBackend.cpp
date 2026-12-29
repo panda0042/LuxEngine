@@ -154,6 +154,7 @@ bool ForgeBackend::Initialize(Window& window, const GpuDeviceConfig& config) {
     desc.validation = config.validation == GpuValidation::Off ? 0 : 1;
     desc.maxFrameVertexBytes = config.maxFrameVertexBytes;
     desc.disableRayInstancePool = config.disableRayInstancePool;
+    desc.gpuTimeoutNs = config.gpuTimeoutNs;
     char error[512] = {};
     lib->device = lib->api->create(&desc, error, sizeof(error));
     if (!lib->device)
@@ -341,6 +342,10 @@ GpuDevice::FrameStart ForgeBackend::BeginFrame() {
         }
     }
     const int start = lib_->api->beginFrame(lib_->device);
+    if (start == LUX_FORGE_FRAME_TIMEOUT) {
+        Fail(GpuStatus::Timeout, lib_->api->lastError(lib_->device));
+        return GpuDevice::FrameStart::Error;
+    }
     if (start == LUX_FORGE_FRAME_ERROR) {
         ForgeFailure();
         return GpuDevice::FrameStart::Error;
@@ -348,6 +353,10 @@ GpuDevice::FrameStart ForgeBackend::BeginFrame() {
     if (start == LUX_FORGE_FRAME_SKIPPED) {
         ++counters_.framesSkipped;
         return GpuDevice::FrameStart::Skipped;
+    }
+    if (lastFailure_ == GpuStatus::Timeout) {
+        lastFailure_ = GpuStatus::Ready;
+        lastError_.clear();
     }
     frameOpen_ = true;
     const uint64 index = frameStats_.frameIndex + 1;
@@ -560,6 +569,17 @@ bool ForgeBackend::CreateSkinBuffer(uint32 vertices, uint32 bones, std::span<con
         return false;
     const auto id = lib_->api->createSkinBuffer(lib_->device, vertices, bones, seed.data(),
                                                 uint32(seed.size() / 4));
+    if (!id)
+        return false;
+    buffers_.insert(id);
+    handle = id;
+    return true;
+}
+
+bool ForgeBackend::CreateSkinInstance(uint64 source, uint64& handle) {
+    if (!Usable() || !buffers_.count(source))
+        return false;
+    const auto id = lib_->api->createSkinInstance(lib_->device, uint32(source));
     if (!id)
         return false;
     buffers_.insert(id);

@@ -1,3 +1,4 @@
+#include "ModelFileStamp.hpp"
 #include <LuxEngine/Assets/ModelAsset.hpp>
 #include <algorithm>
 #include <array>
@@ -15,12 +16,6 @@
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <Windows.h>
-#endif
 
 namespace LuxEngine {
 namespace {
@@ -60,95 +55,10 @@ std::string DecodeJsonString(const char* value) {
     return text;
 }
 
-struct FileStamp {
-    fs::path requested;
-    fs::path resolved;
-    fs::file_time_type modified;
-    uintmax_t size = 0;
-#if defined(_WIN32)
-    struct NativeIdentity {
-        uint64_t written;
-        uint64_t fileIndex;
-        uint32_t volume;
-        bool operator==(const NativeIdentity&) const = default;
-    };
-
-    std::optional<NativeIdentity> native;
-#endif
-};
-
-#if defined(_WIN32)
-std::optional<FileStamp> ProbeWindowsFile(const fs::path& path) {
-    const auto raw = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
-                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                 OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (raw == INVALID_HANDLE_VALUE)
-        return std::nullopt;
-    const std::unique_ptr<void, decltype(&CloseHandle)> file(raw, CloseHandle);
-    BY_HANDLE_FILE_INFORMATION info{};
-    if (!GetFileInformationByHandle(file.get(), &info) ||
-        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)))
-        return std::nullopt;
-    std::array<wchar_t, 512> local{};
-    const auto canonicalName = [&](wchar_t* output, DWORD capacity) {
-        return GetFinalPathNameByHandleW(file.get(), output, capacity,
-                                         FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    };
-    const auto length = canonicalName(local.data(), static_cast<DWORD>(local.size()));
-    if (!length)
-        return std::nullopt;
-    std::wstring large;
-    std::wstring_view name;
-    if (length < local.size()) {
-        name = {local.data(), length};
-    } else {
-        large.resize(length);
-        const auto written = canonicalName(large.data(), length);
-        if (!written || written >= length)
-            return std::nullopt;
-        name = {large.data(), written};
-    }
-    fs::path resolved;
-    if (name.starts_with(L"\\\\?\\UNC\\")) {
-        resolved = std::wstring(L"\\\\") + std::wstring(name.substr(8));
-    } else if (name.starts_with(L"\\\\?\\") && name.size() >= 7 && name[5] == L':' &&
-               name[6] == L'\\') {
-        resolved = name.substr(4);
-    } else {
-        return std::nullopt;
-    }
-    const auto combine = [](DWORD high, DWORD low) { return (uint64_t{high} << 32) | low; };
-    return FileStamp{path,
-                     std::move(resolved),
-                     {},
-                     combine(info.nFileSizeHigh, info.nFileSizeLow),
-                     FileStamp::NativeIdentity{combine(info.ftLastWriteTime.dwHighDateTime,
-                                                       info.ftLastWriteTime.dwLowDateTime),
-                                               combine(info.nFileIndexHigh, info.nFileIndexLow),
-                                               info.dwVolumeSerialNumber}};
-}
-#endif
-
-std::optional<FileStamp> ProbeFile(const fs::path& path) {
-#if defined(_WIN32)
-    if (auto native = ProbeWindowsFile(path))
-        return native;
-#endif
-    std::error_code error;
-    auto resolved = fs::canonical(path, error);
-    if (error)
-        return std::nullopt;
-    const fs::directory_entry entry(resolved, error);
-    if (error || !entry.is_regular_file(error) || error)
-        return std::nullopt;
-    const auto size = entry.file_size(error);
-    if (error)
-        return std::nullopt;
-    const auto modified = entry.last_write_time(error);
-    if (error)
-        return std::nullopt;
-    return FileStamp{path, std::move(resolved), modified, size};
-}
+using ModelFiles::Current;
+using ModelFiles::FileStamp;
+using ModelFiles::ProbeFile;
+using ModelFiles::SameFileStamp;
 
 FileStamp Stamp(const fs::path& path) {
     auto stamp = ProbeFile(path);
@@ -157,21 +67,6 @@ FileStamp Stamp(const fs::path& path) {
     Require(size > 0 && size <= MaxFileBytes,
             "glTF 리소스는 비어 있지 않고 64 MiB 이하여야 합니다.");
     return std::move(*stamp);
-}
-
-bool SameFileStamp(const FileStamp& expected, const FileStamp& actual) {
-    if (actual.resolved != expected.resolved || actual.size != expected.size)
-        return false;
-#if defined(_WIN32)
-    if (expected.native || actual.native)
-        return expected.native == actual.native;
-#endif
-    return expected.modified == actual.modified;
-}
-
-bool Current(const FileStamp& stamp) {
-    const auto actual = ProbeFile(stamp.requested);
-    return actual && SameFileStamp(stamp, *actual);
 }
 
 std::vector<uint8> Snapshot(const FileStamp& stamp) {
@@ -346,15 +241,26 @@ void LoadBuffers(cgltf_data& document, ResourceFiles& files,
     }
 }
 
-void ValidateDocument(const cgltf_data& document) {
+bool ValidateDocument(const cgltf_data& document) {
     Require(
         document.asset.version && std::string_view(document.asset.version) == "2.0" &&
             (!document.asset.min_version || std::string_view(document.asset.min_version) == "2.0"),
         "glTF 2.0 파일만 지원합니다.");
-    for (cgltf_size i = 0; i < document.extensions_required_count; ++i)
-        if (std::string_view(document.extensions_required[i]) != "KHR_materials_emissive_strength")
+    bool quantized = false;
+    for (cgltf_size i = 0; i < document.extensions_required_count; ++i) {
+        const std::string_view extension = document.extensions_required[i];
+        if (extension == "KHR_mesh_quantization")
+            quantized = true;
+        else if (extension != "KHR_materials_emissive_strength" &&
+                 extension != "KHR_texture_transform")
             throw std::runtime_error(std::string("지원하지 않는 glTF 필수 확장: ") +
                                      document.extensions_required[i]);
+    }
+    const auto used = std::span(document.extensions_used, document.extensions_used_count);
+    Require(quantized ==
+                std::ranges::any_of(
+                    used, [](std::string_view name) { return name == "KHR_mesh_quantization"; }),
+            "KHR_mesh_quantization은 extensionsUsed와 extensionsRequired에 모두 선언해야 합니다.");
     Require(document.animations_count == 0 && document.skins_count == 0,
             "정적 glTF 가져오기는 애니메이션과 스킨을 지원하지 않습니다.");
     Require(document.nodes_count <= MaxNodes && document.materials_count <= MaxResources &&
@@ -366,9 +272,42 @@ void ValidateDocument(const cgltf_data& document) {
         for (auto* parent = document.nodes[index].parent; parent; parent = parent->parent)
             Require(++depth < MaxDepth, "glTF 노드 계층이 너무 깊거나 순환합니다.");
     }
+    return quantized;
 }
 
-void ValidateStorage(cgltf_data& document) {
+void ValidateAttribute(const cgltf_attribute& attribute, bool quantized) {
+    const auto& data = *attribute.data;
+    Require(data.offset % 4 == 0 && data.stride % 4 == 0,
+            "glTF 정점 속성의 오프셋과 간격은 4바이트 단위여야 합니다.");
+    const bool floating = data.component_type == cgltf_component_type_r_32f && !data.normalized;
+    const bool signedInteger = data.component_type == cgltf_component_type_r_8 ||
+                               data.component_type == cgltf_component_type_r_16;
+    const bool unsignedInteger = data.component_type == cgltf_component_type_r_8u ||
+                                 data.component_type == cgltf_component_type_r_16u;
+    const bool integer = quantized && (signedInteger || unsignedInteger);
+    switch (attribute.type) {
+    case cgltf_attribute_type_position:
+        Require(data.type == cgltf_type_vec3 && (floating || integer),
+                "glTF 위치 접근자의 형식이 올바르지 않습니다.");
+        break;
+    case cgltf_attribute_type_normal:
+    case cgltf_attribute_type_tangent:
+        Require(data.type == (attribute.type == cgltf_attribute_type_normal ? cgltf_type_vec3
+                                                                            : cgltf_type_vec4) &&
+                    (floating || (quantized && signedInteger && data.normalized)),
+                "glTF 법선 또는 접선 접근자의 형식이 올바르지 않습니다.");
+        break;
+    case cgltf_attribute_type_texcoord:
+        Require(data.type == cgltf_type_vec2 &&
+                    (floating || integer || (unsignedInteger && data.normalized)),
+                "glTF UV 접근자의 형식이 올바르지 않습니다.");
+        break;
+    default:
+        break;
+    }
+}
+
+void ValidateStorage(cgltf_data& document, bool quantized) {
     for (size_t index = 0; index < document.buffer_views_count; ++index) {
         const auto& view = document.buffer_views[index];
         Require(!view.has_meshopt_compression && view.buffer && view.buffer->data &&
@@ -398,6 +337,9 @@ void ValidateStorage(cgltf_data& document) {
             const auto& primitive = document.meshes[mesh].primitives[index];
             Require(!primitive.has_draco_mesh_compression && primitive.targets_count == 0,
                     "정적 glTF 가져오기는 Draco 메시와 모프 대상을 지원하지 않습니다.");
+            for (const auto& attribute :
+                 std::span(primitive.attributes, primitive.attributes_count))
+                ValidateAttribute(attribute, quantized);
             if (primitive.indices)
                 Require(primitive.indices->stride ==
                             cgltf_component_size(primitive.indices->component_type),
@@ -481,12 +423,65 @@ ModelTransform LocalTransform(const cgltf_node& node) {
     return result;
 }
 
-const cgltf_accessor* Attribute(const cgltf_primitive& primitive, cgltf_attribute_type type) {
+const cgltf_accessor* Attribute(const cgltf_primitive& primitive, cgltf_attribute_type type,
+                                cgltf_int channel = 0) {
     const auto attributes = std::span(primitive.attributes, primitive.attributes_count);
     const auto it = std::ranges::find_if(attributes, [&](const auto& attribute) {
-        return attribute.type == type && attribute.index == 0;
+        return attribute.type == type && attribute.index == channel;
     });
     return it == attributes.end() ? nullptr : it->data;
+}
+
+template <size_t N> std::array<float, N> ReadAttribute(const cgltf_accessor& data, size_t index) {
+    std::array<float, N> values{};
+    Require(cgltf_accessor_read_float(&data, index, values.data(), N),
+            "glTF 정점 속성을 읽을 수 없습니다.");
+    if (data.normalized && (data.component_type == cgltf_component_type_r_8 ||
+                            data.component_type == cgltf_component_type_r_16))
+        for (auto& value : values)
+            value = std::max(value, -1.f);
+    return values;
+}
+
+struct TextureMapping {
+    cgltf_int channel = 0;
+    Vec2 offset{}, uAxis{1, 0}, vAxis{0, 1};
+    bool operator==(const TextureMapping&) const = default;
+
+    Vec2 Apply(double u, double v) const {
+        const auto result = offset + uAxis * u + vAxis * v;
+        return {Finite(result.x), Finite(result.y)};
+    }
+};
+
+TextureMapping SharedMapping(const cgltf_material* material) {
+    if (!material)
+        return {};
+    const auto& pbr = material->pbr_metallic_roughness;
+    std::optional<TextureMapping> shared;
+    for (const auto* view :
+         {&pbr.base_color_texture, &pbr.metallic_roughness_texture, &material->normal_texture,
+          &material->occlusion_texture, &material->emissive_texture}) {
+        if (!view->texture)
+            continue;
+        TextureMapping mapping;
+        mapping.channel = view->texcoord;
+        if (view->has_transform) {
+            const auto& t = view->transform;
+            if (t.has_texcoord)
+                mapping.channel = t.texcoord;
+            const auto angle = Finite(t.rotation);
+            const auto c = std::cos(angle), s = std::sin(angle);
+            mapping.offset = {Finite(t.offset[0]), Finite(t.offset[1])};
+            mapping.uAxis = Vec2{c, s} * Finite(t.scale[0]);
+            mapping.vAxis = Vec2{-s, c} * Finite(t.scale[1]);
+        }
+        Require(mapping.channel >= 0, "glTF UV 채널 번호가 음수입니다.");
+        Require(!shared || *shared == mapping,
+                "정적 glTF의 한 재질에 속한 텍스처는 같은 UV 채널과 변환을 사용해야 합니다.");
+        shared = mapping;
+    }
+    return shared.value_or(TextureMapping{});
 }
 
 struct Importer {
@@ -502,8 +497,7 @@ struct Importer {
     int32 Texture(const cgltf_texture_view& view) {
         if (!view.texture)
             return -1;
-        Require(view.texcoord == 0 && view.texture->image,
-                "정적 glTF 텍스처는 UV0와 PNG 또는 JPEG 이미지를 사용해야 합니다.");
+        Require(view.texture->image, "정적 glTF 텍스처는 PNG 또는 JPEG 이미지를 사용해야 합니다.");
         const auto& source = *view.texture->image;
         auto& cached = images[cgltf_image_index(&document, &source)];
         if (cached >= 0)
@@ -605,21 +599,10 @@ struct Importer {
     void ReadPrimitive(const cgltf_primitive& primitive, uint32 node, const std::string& name) {
         const auto* positions = Attribute(primitive, cgltf_attribute_type_position);
         const auto* normals = Attribute(primitive, cgltf_attribute_type_normal);
-        const auto* uv = Attribute(primitive, cgltf_attribute_type_texcoord);
-        const auto isFloat3 = [](const cgltf_accessor* attribute) {
-            return attribute->type == cgltf_type_vec3 &&
-                   attribute->component_type == cgltf_component_type_r_32f &&
-                   !attribute->normalized;
-        };
-        Require(primitive.type == cgltf_primitive_type_triangles && positions &&
-                    isFloat3(positions),
+        const auto mapping = SharedMapping(primitive.material);
+        const auto* uv = Attribute(primitive, cgltf_attribute_type_texcoord, mapping.channel);
+        Require(primitive.type == cgltf_primitive_type_triangles && positions,
                 "정적 glTF 가져오기는 위치가 있는 삼각형 메시를 지원합니다.");
-        Require(!normals || isFloat3(normals), "glTF 법선 접근자의 형식이 올바르지 않습니다.");
-        Require(!uv || (uv->type == cgltf_type_vec2 &&
-                        ((!uv->normalized && uv->component_type == cgltf_component_type_r_32f) ||
-                         (uv->normalized && (uv->component_type == cgltf_component_type_r_8u ||
-                                             uv->component_type == cgltf_component_type_r_16u)))),
-                "glTF UV0 접근자의 형식이 올바르지 않습니다.");
         const auto count = positions->count;
         const auto indexCount = primitive.indices ? primitive.indices->count : count;
         const auto vertexCount = normals ? count : indexCount;
@@ -634,7 +617,7 @@ struct Importer {
         Require(uv || (usedMaterial.baseColorTexture < 0 && usedMaterial.normalTexture < 0 &&
                        usedMaterial.metallicTexture < 0 && usedMaterial.occlusionTexture < 0 &&
                        usedMaterial.emissiveTexture < 0),
-                "텍스처가 있는 glTF 프리미티브에는 UV0가 필요합니다.");
+                "glTF 재질이 지정한 UV 채널이 프리미티브에 없습니다.");
         ModelSubmesh out;
         out.name = name;
         out.node = node;
@@ -644,21 +627,14 @@ struct Importer {
         out.indices.resize(indexCount);
         vertices += vertexCount;
         indices += indexCount;
-        std::array<float, 3> value{};
         for (size_t index = 0; index < count; ++index) {
             auto& vertex = out.vertices[index];
-            Require(cgltf_accessor_read_float(positions, index, value.data(), 3),
-                    "glTF 위치를 읽을 수 없습니다.");
-            vertex.position = Vector(value.data());
-            if (normals) {
-                Require(cgltf_accessor_read_float(normals, index, value.data(), 3),
-                        "glTF 법선을 읽을 수 없습니다.");
-                vertex.normal = Normal(Vector(value.data()), {0, 1, 0});
-            }
+            vertex.position = Vector(ReadAttribute<3>(*positions, index).data());
+            if (normals)
+                vertex.normal = Normal(Vector(ReadAttribute<3>(*normals, index).data()), {0, 1, 0});
             if (uv) {
-                Require(cgltf_accessor_read_float(uv, index, value.data(), 2),
-                        "glTF UV0를 읽을 수 없습니다.");
-                vertex.texCoords = {Finite(value[0]), Finite(value[1])};
+                const auto [u, v] = ReadAttribute<2>(*uv, index);
+                vertex.texCoords = mapping.Apply(Finite(u), Finite(v));
             }
         }
         for (size_t index = 0; index < indexCount; ++index) {
@@ -821,9 +797,9 @@ Ref<ModelAsset> ModelAsset::ReadGltf(const std::string& filepath, std::string& e
         const auto status = cgltf_parse(&options, bytes.data(), bytes.size(), &source);
         const std::unique_ptr<cgltf_data, decltype(&cgltf_free)> document(source, cgltf_free);
         Require(status == cgltf_result_success && document, "glTF 파일을 해석할 수 없습니다.");
-        ValidateDocument(*document);
+        const bool quantized = ValidateDocument(*document);
         LoadBuffers(*document, files, buffers);
-        ValidateStorage(*document);
+        ValidateStorage(*document, quantized);
         Ref<ModelAsset> model(new ModelAsset);
         model->sourcePath = key;
         model->staticGltf_ = true;

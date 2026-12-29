@@ -11,6 +11,23 @@
 #endif
 
 #if defined(STAGE_VERT)
+#if defined(DIRECT3D12)
+void ReadSkinInstance(uint drawIndex, uint vertexId, inout float3 position, inout float3 normal,
+                      inout float4 vertexData) {
+    if (drawIndex == 0u)
+        return;
+    const uint skin = uint(gSceneDraws[drawIndex].visibility.z);
+    if (skin == 0u)
+        return;
+    uint stream = skin - 1u;
+    const uint address = vertexId * 64u;
+    BeginNonUniformResourceIndex(stream, LUX_SKIN_STREAMS);
+    position = asfloat(LoadByte3(gSkinStreams[stream], address));
+    normal = asfloat(LoadByte3(gSkinStreams[stream], address + 36u));
+    vertexData = asfloat(LoadByte4(gSkinStreams[stream], address + 48u));
+    EndNonUniformResourceIndex();
+}
+#endif
 uint SceneDrawIndex(uint instanceId, float compactBase) {
 #if defined(DIRECT3D12)
     if (compactBase > 0.0f)

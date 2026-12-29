@@ -2,7 +2,9 @@
 #include "Forge/LuxForgeApi.h"
 #include <cstdio>
 #include <cstring>
+#include <d3d12.h>
 #include <dxgi.h>
+#include <thread>
 #include <unknwn.h>
 #include <unordered_map>
 #include <windows.h>
@@ -107,6 +109,68 @@ private:
     ULONG_PTR original_ = 0;
 };
 
+bool TestFenceTimeout(HMODULE module, const LuxForgeApi& api, LuxForgeDevice* device) {
+    const auto hold = reinterpret_cast<ID3D12Fence* (*)(LuxForgeDevice*, uint64_t*)>(
+        GetProcAddress(module, "LuxForgeTestHoldNextSlot"));
+    uint64_t value = 0;
+    auto* fence = hold ? hold(device, &value) : nullptr;
+    if (!fence)
+        return false;
+    LuxForgeStats before{}, after{};
+    api.stats(device, &before);
+    std::jthread release([&] {
+        Sleep(180);
+        fence->Signal(value);
+    });
+    const auto first = api.beginFrame(device);
+    const auto retry = first == LUX_FORGE_FRAME_TIMEOUT ? api.beginFrame(device) : first;
+    api.stats(device, &after);
+    release.join();
+    if (retry == LUX_FORGE_FRAME_READY)
+        api.endFrame(device);
+    return first == LUX_FORGE_FRAME_TIMEOUT && retry == LUX_FORGE_FRAME_TIMEOUT &&
+           before.liveBuffers == after.liveBuffers && before.bufferBytes == after.bufferBytes &&
+           before.pendingDeletes == after.pendingDeletes &&
+           api.beginFrame(device) == LUX_FORGE_FRAME_READY && api.clear(device, 0, 0, 0, 1) &&
+           api.endFrame(device) && api.waitIdle(device);
+}
+
+bool TestSkinLifetime(const LuxForgeApi& api, LuxForgeDevice* device) {
+    if (!api.waitIdle(device) || api.createSkinInstance(device, 0))
+        return false;
+    LuxForgeStats baseline{}, single{}, shared{}, released{};
+    api.stats(device, &baseline);
+    const float seed[12] = {};
+    const auto first = api.createSkinBuffer(device, 1, 1, seed, 3);
+    api.stats(device, &single);
+    const auto second = api.createSkinInstance(device, first);
+    api.stats(device, &shared);
+    if (!first || !second || first == second ||
+        shared.bufferBytes - single.bufferBytes + sizeof(seed) !=
+            single.bufferBytes - baseline.bufferBytes)
+        return false;
+    const float palette[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    if (api.beginFrame(device) != LUX_FORGE_FRAME_READY ||
+        !api.updateSkinBuffer(device, first, palette, 1) ||
+        !api.updateSkinBuffer(device, second, palette, 1))
+        return false;
+    api.destroyBuffer(device, first);
+    if (api.createSkinInstance(device, first) || !api.endFrame(device) || !api.waitIdle(device))
+        return false;
+    api.stats(device, &released);
+    if (released.bufferBytes != single.bufferBytes || released.liveBuffers != single.liveBuffers ||
+        api.beginFrame(device) != LUX_FORGE_FRAME_READY ||
+        !api.updateSkinBuffer(device, second, palette, 1))
+        return false;
+    api.destroyBuffer(device, second);
+    if (!api.endFrame(device) || !api.waitIdle(device))
+        return false;
+    api.stats(device, &released);
+    return released.bufferBytes == baseline.bufferBytes &&
+           released.liveBuffers == baseline.liveBuffers &&
+           released.validationErrors == baseline.validationErrors;
+}
+
 bool TestSwapChainRecovery(HMODULE module, const LuxForgeApi& api, LuxForgeDevice* device) {
     const auto failNext = reinterpret_cast<void (*)()>(
         GetProcAddress(module, "LuxForgeTestFailNextSwapChainCreation"));
@@ -182,6 +246,7 @@ int main() {
     desc.windowType = LUX_FORGE_WINDOW_WIN32;
     desc.width = 320;
     desc.height = 240;
+    desc.gpuTimeoutNs = 10'000'000;
     bool passed = true;
     {
         DeviceCreationFailure failure(module);
@@ -239,6 +304,14 @@ int main() {
         api->getInfo(device, &info);
         std::printf("Recovered GPU: %s (%s)\n", info.deviceName, info.apiName);
         passed = TestSwapChainRecovery(module, *api, device) && passed;
+        const bool skinLifetime = TestSkinLifetime(*api, device);
+        std::printf("%s: shared skin lifetime and queued deletion\n",
+                    skinLifetime ? "PASS" : "FAIL");
+        passed = skinLifetime && passed;
+        const bool timeout = TestFenceTimeout(module, *api, device);
+        std::printf("%s: frame fence timeout retains the slot and recovers\n",
+                    timeout ? "PASS" : "FAIL");
+        passed = timeout && passed;
         api->destroy(device);
     }
     DestroyWindow(window);
