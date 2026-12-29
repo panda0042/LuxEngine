@@ -10,3 +10,9 @@ Official source: https://cactus.tistory.com/193
 License: Public Domain. This is recorded separately from the Kenney CC0 grants.
 The original font bytes, embedded Public Domain declaration and a notice of the
 author's explicit font-specific license are preserved in DungGeunMo/.
+
+Tidal Cove uses Rocky Ridge (Pure Sky) from Poly Haven (CC0 1.0 Universal).
+Greg Zaal took the original photograph and Jarod Guest edited the sky.
+https://polyhaven.com/a/rocky_ridge_puresky
+The CC0 grant covers the HDR image only. TidalCove/License.txt lists the
+sample's generated color lookup tables and synthesized impact sound separately.

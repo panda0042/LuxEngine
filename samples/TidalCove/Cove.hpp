@@ -1,4 +1,5 @@
 #pragma once
+#include "RowJobs.hpp"
 #include <LuxEngine/Audio/AudioEngine.hpp>
 #include <LuxEngine/Physics/GranularSand.hpp>
 #include <LuxEngine/Renderer/Water/SandGrainLayer.hpp>
@@ -7,6 +8,8 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <memory>
+#include <span>
 
 namespace Cove {
 using namespace LuxEngine;
@@ -21,9 +24,10 @@ struct View {
 
 View Tour(double t);
 View OceanView(double seconds);
+View ReefView(double seconds);
 View FieldView(double seconds);
 Render3DSettings Lighting();
-Render3DSettings OceanLighting();
+Render3DSettings OceanLighting(bool sunset = false, bool enhanced = true);
 std::filesystem::path AssetRoot();
 std::string Path(const std::filesystem::path& path);
 
@@ -40,6 +44,11 @@ struct Contact {
 class World {
 public:
     void Init(GpuDevice& gpu);
+    void InitSimulation();
+    void EvaluateTerrain();
+    std::span<const Vertex3D> WaterVertices() const;
+    std::span<const Vertex3D> BreakerVertices() const;
+    size_t ImpactDrops() const;
     void Reset();
     void BeginFracture();
     void SetOcean(bool active);
@@ -76,6 +85,8 @@ private:
     void Terrain(GpuDevice& gpu);
     void UpdateFilm();
     void UpdateSwell();
+    void BuildBreaker();
+    void BuildStrand(GpuDevice& gpu);
     void MoveRock(double dt);
     void StepGrains(double dt);
     SandSupport Support(double x, double z) const;
@@ -85,6 +96,10 @@ private:
     void DrawField(Renderer3D::Context& renderer, const PerspectiveCamera& camera);
     void DrawSurf(Renderer3D::Context& renderer, const PerspectiveCamera& camera);
     void DrawReef(Renderer3D::Context& renderer);
+    void InitReef();
+    void InitParticles(GpuDevice& gpu);
+    void InitSpray();
+    void UpdateSpray();
     void DrawSediment(Renderer3D::Context& renderer, const PerspectiveCamera& camera);
     static double Base(double x, double z);
 
@@ -92,8 +107,11 @@ private:
         static constexpr int Side = 241;
         std::vector<Vertex3D> v;
         Mesh3D mesh;
-        void Update(GpuDevice& gpu);
-    } sand, water;
+        void Normals(RowJobs& jobs);
+        void Sync(GpuDevice& gpu);
+    } sand, water, breaker;
+
+    std::unique_ptr<RowJobs> jobs;
 
     struct Stone {
         Mesh3D mesh;
@@ -109,13 +127,16 @@ private:
     };
 
     std::vector<Pebble> pebbles;
-    Material3D sandPaint, seaPaint, stonePaint;
-    Mesh3D handStone, particle, cloudQuad;
-    GpuTexture capillary, soft, sandColor;
+    std::vector<Pebble> reef;
+    Material3D sandPaint, wetSandPaint, seaPaint, stonePaint;
+    Mesh3D handStone, particle, cloudQuad, strand;
+    GpuTexture capillary, soft, sandColor, wetRoughness, aerosol;
     std::array<GpuTexture, 3> grains;
     static constexpr int Suspended = 4096, Disturbed = 1536;
     Mesh3D sedimentMesh;
     std::vector<Vertex3D> sedimentVertices;
+    Mesh3D mistMesh;
+    std::vector<Vertex3D> mistVertices;
     SandBed bed;
     std::vector<Mesh3D> grainPages;
     std::vector<Vertex3D> grainVertices;
@@ -137,17 +158,43 @@ private:
     bool onFloor = false;
 
     struct Site {
-        std::array<double, 20> waves;
+        std::array<double, 26> waves;
         double bedHeight;
+        double reef = 0;
+        double shade = 0;
     };
 
     static Site SampleSite(double x, double z);
+    using WavePhase = std::array<double, 26>;
+    static WavePhase PhaseAt(double seconds);
+    static double WaveLevel(const Site& site, const WavePhase& phase, const BeachWave* wave,
+                            double z);
     void SetWaveTime();
     double Surface(const Site& site, double x, double z, const BeachWave* cached = nullptr) const;
-    std::array<double, 20> oscillation{};
+    WavePhase oscillation{};
     std::vector<Site> sites;
     BeachSwell swell;
     std::vector<BeachWave> waveGrid;
+
+    struct SpraySource {
+        double x, z, offset;
+        double obstacle = 0;
+        double birth = -10;
+        BeachWave launch{};
+        double impulse = 0;
+    };
+
+    static constexpr uint32 OpenWaterSources = 4600;
+
+    struct Airborne {
+        Vec3 point;
+        double radius, opacity;
+    };
+
+    std::vector<SpraySource> sources;
+    std::vector<Airborne> splashDrops, seaMist;
+    size_t impactDrops = 0;
+    bool lowSun = false;
     double waveTime = -1;
     bool ocean = false;
     static constexpr int FirstWetRow = 21, WetRows = 204;
@@ -157,10 +204,14 @@ private:
     }
 
     static constexpr double Spacing = .037;
+    int Cell(double coordinate) const;
+    double WaterHeight(double x, double z) const;
     std::array<double, Grid::Side> axis{};
     ShoreFilmGrid film;
     std::vector<ShoreContact> contacts;
     double filmTime = -1, terrainTime = -1;
+    double evaluatedTime = -1;
+    bool deformed = false;
     double lastWash = 0;
     Vec3 lastDrag{};
     Vec3 pickup{};

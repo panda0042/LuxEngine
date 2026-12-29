@@ -1,0 +1,40 @@
+{
+  "name": "TidalCove",
+  "license": "CC0-1.0",
+  "license_scope": ["rocky_ridge_puresky_4k.hdr"],
+  "assets": [
+    {
+      "source": "https://polyhaven.com/a/rocky_ridge_puresky",
+      "artists": ["Greg Zaal", "Jarod Guest"],
+      "download": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/rocky_ridge_puresky_4k.hdr",
+      "md5": "82a9fe5e7184408d7da4821401b54c26"
+    }
+  ],
+  "generated": {
+    "source": "samples/TidalCove/BuildGrade.py",
+    "method": "17x17x17 display color lookup tables for daylight and sunset",
+    "files": ["Daylight.cube", "Sunset.cube"]
+  },
+  "files": [
+    {
+      "path": "rocky_ridge_puresky_4k.hdr",
+      "bytes": 18336135,
+      "sha256": "82efe60eea01151530c16f841270bfbdb5dd5eafdc3f285fb3cc368d8c0a7501"
+    },
+    {
+      "path": "Daylight.cube",
+      "bytes": 132666,
+      "sha256": "463697f993d180a30bd47d9649c387fd9c436eb59bd92b769770b283cc1d24cc"
+    },
+    {
+      "path": "Sunset.cube",
+      "bytes": 132666,
+      "sha256": "04467a87f3f823c12358ae82e325a522978962660d4c1e69aff72bace9b47a44"
+    },
+    {
+      "path": "License.txt",
+      "bytes": 498,
+      "sha256": "c5f4da01be8bed6ae5d0b09da8d049208a547ea220079bd3a4512adae7eeb62a"
+    }
+  ]
+}

@@ -4,7 +4,7 @@
 
 namespace Cove {
 namespace {
-enum class SceneView { Coast, Grains, Ocean, Field };
+enum class SceneView { Coast, Grains, Ocean, Sunset, Field };
 
 class ShoreLayer final : public SceneLayer {
 public:
@@ -13,8 +13,9 @@ public:
         world_.Init(gpu);
         if (grains_)
             world_.BeginFracture();
-        if (mode == SceneView::Ocean)
+        if (mode == SceneView::Ocean || mode == SceneView::Sunset)
             world_.SetOcean(true);
+        defaults_ = world_.IsOcean() ? OceanLighting(mode == SceneView::Sunset) : Lighting();
         world_.field = mode == SceneView::Field;
     }
 
@@ -36,8 +37,9 @@ public:
             accumulated_ -= 1. / 60;
         }
         if (settings.environmentPath.empty())
-            settings.environmentPath =
-                world_.IsOcean() ? OceanLighting().environmentPath : Lighting().environmentPath;
+            settings.environmentPath = defaults_.environmentPath;
+        if (settings.colorGradingLut.empty() && settings.colorGradingStrength > 0)
+            settings.colorGradingLut = defaults_.colorGradingLut;
         if (settings.waterReflection.environmentPath.empty())
             settings.waterReflection.environmentPath = settings.environmentPath;
         return world_.Prepare(gpu_, settings, eye_);
@@ -51,6 +53,7 @@ private:
     using Clock = std::chrono::steady_clock;
     GpuDevice& gpu_;
     bool grains_ = false;
+    Render3DSettings defaults_;
     World world_;
     Clock::time_point last_{};
     double accumulated_ = 0;
@@ -70,6 +73,11 @@ const bool grainsRegistered = SceneLayer::Register(
 const bool oceanRegistered =
     SceneLayer::Register("lux.tidal-cove-ocean", [](GpuDevice& gpu) -> std::unique_ptr<SceneLayer> {
         return std::make_unique<ShoreLayer>(gpu, SceneView::Ocean);
+    });
+
+const bool sunsetRegistered = SceneLayer::Register(
+    "lux.tidal-cove-sunset", [](GpuDevice& gpu) -> std::unique_ptr<SceneLayer> {
+        return std::make_unique<ShoreLayer>(gpu, SceneView::Sunset);
     });
 
 const bool fieldRegistered =

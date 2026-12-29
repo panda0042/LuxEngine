@@ -1,0 +1,154 @@
+{
+  "format": "LuxEngine.Scene",
+  "version": 1,
+  "settings": {
+    "clear_color": [
+      0.11999999731779099,
+      0.14000000059604645,
+      0.1599999964237213,
+      1.0
+    ],
+    "exposure": 1.0499999523162842,
+    "render_layer": "lux.tidal-cove-sunset",
+    "gravity2d": [
+      0.0,
+      -9.8100004196167
+    ],
+    "gravity3d": [
+      0.0,
+      -9.8100004196167,
+      0.0
+    ],
+    "override_gravity": false,
+    "fixed_step": 0.01666666753590107,
+    "physics_substeps": 1,
+    "render3d": {
+      "mode": 1,
+      "sun_direction": [
+        -0.174111511711507,
+        -0.10096947707809449,
+        0.9795357809636716
+      ],
+      "sun_color": [
+        1.0,
+        0.454,
+        0.217
+      ],
+      "sun_intensity": 4.650000095367432,
+      "environment_color": [
+        0.33,
+        0.39,
+        0.51
+      ],
+      "environment_intensity": 0.38999998569488525,
+      "environment_rotation": -130.0,
+      "environment": "",
+      "image_based_lighting": true,
+      "skybox": true,
+      "tone_mapping": true,
+      "temporal_antialiasing": true,
+      "temporal_sharpness": 0.23999999463558197,
+      "gtao_radius": 0.4000000059604645,
+      "contact_shadow_distance": 0.2199999988079071,
+      "shadow_light_angular_radius": 0.004699999932199717,
+      "bloom_intensity": 0.08399999886751175,
+      "physical_bloom": true,
+      "local_exposure": 0.3100000023841858,
+      "color_grade": {
+        "temperature_kelvin": 7850.0,
+        "tint": 0.0,
+        "saturation": 1.1200000047683716,
+        "vibrance": 0.23000000417232513,
+        "contrast": 1.1200000047683716,
+        "lift": [
+          0.0010000000474974513,
+          0.003000000026077032,
+          0.006000000052154064
+        ],
+        "gamma": [
+          1.149999976158142,
+          1.1200000047683716,
+          1.100000023841858
+        ],
+        "gain": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shadows": [
+          -0.12999999523162842,
+          0.009999999776482582,
+          0.2800000011920929
+        ],
+        "midtones": [
+          0.2199999988079071,
+          0.04500000178813934,
+          -0.019999999552965164
+        ],
+        "highlights": [
+          0.004999999888241291,
+          -0.20000000298023224,
+          -0.3199999928474426
+        ]
+      },
+      "bloom_radius": 1.3200000524520874,
+      "bloom_scatter": 0.7400000095367432,
+      "bloom_firefly_suppression": 0.5,
+      "color_grading_strength": 0.9399999976158142,
+      "atmosphere_solar_irradiance": 5.099999904632568,
+      "aerosol_density": 1.2400000095367432,
+      "vignette": 0.09000000357627869,
+      "wind_velocity": [
+        1.2,
+        0.5
+      ],
+      "shadows": true,
+      "shadow_resolution": 2048,
+      "shadow_range": 16.0,
+      "shadow_depth_bias": 4.999999873689376e-05,
+      "shadow_normal_bias": 0.0010000000474974513,
+      "water_reflection": {
+        "environment": "",
+        "rotation": -130.0,
+        "intensity": 0.4099999964237213,
+        "face_size": 512,
+        "temporal_antialiasing": true
+      }
+    }
+  },
+  "entities": [
+    {
+      "id": 1,
+      "components": {
+        "tag": {
+          "name": "노을 바다"
+        },
+        "transform": {
+          "position": [
+            -0.919301320461327,
+            1.4294493971806985,
+            2.0301105002559963
+          ],
+          "rotation": [
+            -0.2443072276137059,
+            -0.3458689177216939,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "camera": {
+          "primary": true,
+          "perspective": true,
+          "fov": 60.0,
+          "ortho_size": 10.0,
+          "near_clip": 0.023,
+          "far_clip": 900.0
+        }
+      }
+    }
+  ]
+}

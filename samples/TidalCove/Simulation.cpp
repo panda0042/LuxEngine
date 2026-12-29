@@ -52,30 +52,54 @@ World::Site World::SampleSite(double x, double z) {
     const double near = smooth((.4 - z) / 1.8) * (1 - smooth((-z - 4) / 2));
     add(8, .012 * near, halfPi + 11.2 * z + 5.7 * x);
     add(9, .007 * near, halfPi + 19.1 * z - 7.1 * x);
+    add(10, .24, 1.03 * x + .24 * z + .33 * std::sin(2.2 * x));
+    add(11, .052 * chop, 1.94 * x + 2.43 * z + .65 * std::cos(.81 * x - .41 * z));
+    add(12, .018 * chop, 4.41 * z - 4.95 * x + .35 * std::sin(3.3 * z + 1.7 * x));
     return site;
 }
 
-void World::SetWaveTime() {
-    constexpr std::array frequency{1.47, 2.2, -3.4, -4.6, 3.6, -5., -1.7, -2.6, -5.5, -6.2};
+World::WavePhase World::PhaseAt(double seconds) {
+    WavePhase phase;
+    constexpr std::array frequency{1.47, 2.2,  -3.4, -4.6, 3.6,   -5.,  -1.7,
+                                   -2.6, -5.5, -6.2, -.79, -4.61, -7.43};
     for (size_t i = 0; i < frequency.size(); ++i) {
-        oscillation[2 * i] = std::cos(frequency[i] * time);
-        oscillation[2 * i + 1] = std::sin(frequency[i] * time);
+        phase[2 * i] = std::cos(frequency[i] * seconds);
+        phase[2 * i + 1] = std::sin(frequency[i] * seconds);
     }
+    return phase;
+}
+
+void World::SetWaveTime() {
+    oscillation = PhaseAt(time);
+}
+
+double World::WaveLevel(const Site& site, const WavePhase& phase, const BeachWave* wave, double z) {
+    double level = 0;
+    for (size_t i = 0; i < 16; ++i)
+        level += site.waves[i] * phase[i];
+    if (wave) {
+        const double offshore = smooth((-z - 9.) / 52.);
+        double ripple = 0;
+        for (size_t i = 16; i < 20; ++i)
+            ripple += site.waves[i] * phase[i];
+        const double group = site.waves[20] * phase[20] + site.waves[21] * phase[21];
+        double crossSwell = 0;
+        for (size_t i = 22; i < site.waves.size(); ++i)
+            crossSwell += site.waves[i] * phase[i];
+        level = (wave->height * (1 + group) + crossSwell + ripple +
+                 level * (.31 + .52 * smooth(-z / 4))) *
+                (1 - .91 * offshore);
+    }
+    return level;
 }
 
 double World::Surface(const Site& site, double x, double z, const BeachWave* cached) const {
-    double level = 0;
-    for (size_t i = 0; i < 16; ++i)
-        level += site.waves[i] * oscillation[i];
-    if (ocean) {
-        const auto wave = cached ? *cached : swell.Sample(x, -z, time).value();
-        const double offshore = smooth((-z - 9.) / 52.);
-        double ripple = 0;
-        for (size_t i = 16; i < site.waves.size(); ++i)
-            ripple += site.waves[i] * oscillation[i];
-        level =
-            (wave.height + ripple + level * (.31 + .52 * smooth(-z / 4))) * (1 - .91 * offshore);
+    BeachWave sample;
+    if (ocean && !cached) {
+        sample = swell.Sample(x, -z, time).value();
+        cached = &sample;
     }
+    double level = WaveLevel(site, oscillation, cached, z);
     const double age = time - entry.time;
     if (age >= 0 && age < 3.4) {
         const double dx = x - entry.position.x, dz = z - entry.position.z;
@@ -111,7 +135,8 @@ void World::Reset() {
     dragging = false;
     onFloor = false;
     submerged = false;
-    filmTime = terrainTime = waveTime = -1;
+    filmTime = terrainTime = waveTime = evaluatedTime = -1;
+    deformed = false;
     film.Reset();
     std::fill(contacts.begin(), contacts.end(), ShoreContact{});
     impacts = 0;
@@ -119,6 +144,9 @@ void World::Reset() {
     entry = {};
     dug = 0;
     droplets.clear();
+    seaMist.clear();
+    splashDrops.clear();
+    impactDrops = 0;
     SetWaveTime();
     UpdateFilm();
 }
@@ -150,6 +178,7 @@ void World::ContactSand(Vec3 p, double amount) {
         double lifted = 0;
         if (!bed.PressAndLift(at.x, at.z, .224, depth, count * 1.1e-9, lifted))
             continue;
+        deformed = true;
         dug = std::max(dug, -bed.Height(at.x, at.z));
         if (lifted > 0) {
             const double h = Base(at.x, at.z);
@@ -212,8 +241,10 @@ void World::Step(double dt) {
     time += dt;
     SetWaveTime();
     if (time - lastWash > .05) {
-        const double front = Sea(0, 0) / .112;
-        bed.Wash(front - .5, .9, .021);
+        if (deformed) {
+            const double front = Sea(0, 0) / .112;
+            bed.Wash(front - .5, .9, .021);
+        }
         lastWash = time;
     }
     if (!held)
@@ -306,6 +337,13 @@ View OceanView(double seconds) {
     return {{-1.4 + .92 * shift, 1.21 + .42 * shift, 1.51 + .61 * std::sin(travel)},
             {.46 + .45 * shift, .14 + .12 * std::sin(travel), -2.45},
             60};
+}
+
+View ReefView(double seconds) {
+    const double phase = 2 * std::numbers::pi * seconds / 18.;
+    return {{.12 + .38 * std::sin(phase), .67 + .19 * std::cos(phase), .38 + .25 * std::cos(phase)},
+            {2.42, .26, -2.44},
+            53};
 }
 
 View Tour(double t) {

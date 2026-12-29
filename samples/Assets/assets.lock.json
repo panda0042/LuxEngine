@@ -136,6 +136,15 @@
       "files": 3,
       "version": "4K HDR skies",
       "manifest_sha256": "5706e37ebd715543865fd1f29dd9ea7d79f3de5f114318df600252a4c07dbce4"
+    },
+    {
+      "name": "TidalCove",
+      "source": "https://polyhaven.com/a/rocky_ridge_puresky",
+      "license": "CC0-1.0",
+      "license_scope": ["rocky_ridge_puresky_4k.hdr"],
+      "files": 4,
+      "version": "4K Rocky Ridge (Pure Sky) and two sample-generated 17x17x17 LUTs",
+      "manifest_sha256": "53df3e9b82e4d1f470b0d5cfe98713d93f93a485b1240efa666a092e64909e12"
     }
   ],
   "admission": "Existing CC0 graphics/audio plus the official Public Domain DungGeunMo Korean font; source grants, archive CRC/SHA-256 and copied-byte roster verified manually."

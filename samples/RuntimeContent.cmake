@@ -15,6 +15,8 @@ set(_lux_layer_assets
     TropicalCoast/BeachSand/albedo.jpg TropicalCoast/BeachSand/normal.jpg
     TropicalCoast/BeachSand/roughness.jpg
     LakesideOcean/coastal-capillary.png
+    TidalCove/rocky_ridge_puresky_4k.hdr TidalCove/License.txt TidalCove/source-manifest.json
+    TidalCove/Daylight.cube TidalCove/Sunset.cube
     HaeundaeSky/kloofendal_48d_partly_cloudy_puresky_4k.hdr HaeundaeSky/License.txt HaeundaeSky/source-manifest.json
     LakesideOcean/wasteland_clouds_puresky_4k.hdr LakesideOcean/cinematic-sky.json
     TropicalCoast/Boulder01/boulder_01_2k.gltf TropicalCoast/Boulder01/boulder_01.bin
@@ -37,7 +39,7 @@ endforeach()
 set(_lux_mere_scene "${CMAKE_SOURCE_DIR}/scenes/AstralMere/AstralMere.lux")
 set(_lux_layer_scenes "${_lux_mere_scene}")
 string(APPEND _lux_runtime_manifest "scenes/AstralMere.lux\n")
-foreach(_scene IN ITEMS TidalCove TidalCoveGrains TidalCoveField TidalCoveOcean)
+foreach(_scene IN ITEMS TidalCove TidalCoveGrains TidalCoveField TidalCoveOcean TidalCoveReef TidalCoveSunset)
     list(APPEND _lux_layer_scenes "${CMAKE_CURRENT_LIST_DIR}/TidalCove/${_scene}.lux")
     string(APPEND _lux_runtime_manifest "scenes/${_scene}.lux\n")
 endforeach()
