@@ -121,6 +121,7 @@ public:
     virtual bool CreateSkinBuffer(uint32 vertices, uint32 bones, std::span<const float> seed,
                                   uint64& handle) = 0;
     virtual bool UpdateSkinBuffer(uint64 handle, std::span<const float> palette) = 0;
+    virtual bool CreateSkinInstance(uint64 source, uint64& handle) = 0;
     virtual bool UpdateOceanBuffer(uint64 handle, float timeSeconds) = 0;
     virtual bool UpdateBuffer(uint64 handle, const void* data, uint32 sizeBytes,
                               uint32 offsetBytes) = 0;

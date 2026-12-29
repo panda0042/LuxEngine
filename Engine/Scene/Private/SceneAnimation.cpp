@@ -41,7 +41,7 @@ public:
     }
 
     Ref<ModelAsset> LoadModel(const std::string& path, std::string& error) {
-        auto& model = models_[path];
+        auto& model = models_[path].asset;
         if (!model)
             model = ModelAsset::LoadFbx(path, error);
         return model;

@@ -1044,6 +1044,93 @@ void ObjectMotion() {
     Check(session.gpu.GetFrameStats().skinningDispatches == 1 &&
               session.gpu.GetFrameStats().deformedMotionDraws == 1 && skinErrors < 64,
           "GPU skinning and previous bone motion match the independently submitted CPU pose");
+    const auto single = capture;
+    auto badRig = rig;
+    badRig.vertices.front().weights.front().bone = 2;
+    Check(!computed.UploadSkinned(&session.gpu, badRig), "reject an out-of-range skin index");
+    badRig.vertices.front().weights = {{0, -1}};
+    Check(!computed.UploadSkinned(&session.gpu, badRig), "reject a negative skin weight");
+    badRig.vertices.front().weights = {{0, std::numeric_limits<float>::infinity()}};
+    Check(!computed.UploadSkinned(&session.gpu, badRig) && computed.IsValid(),
+          "reject a non-finite weight without replacing the mesh");
+    if (session.gpu.GetInfo().deviceType == "The Forge / Direct3D 12") {
+        auto* module = SDL_LoadObject((std::string(SDL_GetBasePath()) + "LuxForge.dll").c_str());
+        auto fail = module ? SDL_LoadFunction(module, "LuxForgeTestFailNextSkinBatch") : nullptr;
+        Check(fail != nullptr, "skin batch preparation fault available");
+        std::array<Mesh3D, 17> others;
+        auto otherRig = rig;
+        otherRig.bones.resize(3);
+        otherRig.vertices.resize(65, rig.vertices.back());
+        for (auto& mesh : others)
+            if (!mesh.UploadSkinned(&session.gpu, otherRig))
+                return Check(false, "different-sized skin batch members upload");
+        const auto batch = [&](double tip, bool reject) {
+            return CaptureFrame(session, capture, [&] {
+                const std::array other{Mat4{}, Mat4::Translate({-tip, 0, 0}), Mat4{}};
+                const std::array palette{Mat4{}, Mat4::Translate({tip, 0, 0})};
+                if (reject && fail)
+                    fail();
+                if (computed.UpdateSkin({}, {}, {}) || computed.UpdateSkin(other, {}, {}) ||
+                    !computed.UpdateSkin(palette, {-.24, -.8, 0}, {.24 + tip, .8, 0}) ||
+                    computed.UpdateSkin(palette, {}, {}))
+                    return false;
+                for (auto& mesh : others)
+                    if (!mesh.UpdateSkin(other, {-.24 - tip, -.8, 0}, {.24, .8, 0}))
+                        return false;
+                if (!session.gpu.Clear(0, 0, 0, 1))
+                    return false;
+                context.BeginScene(camera, SceneRenderView(settings, 1));
+                context.DrawCube({0, 0, -1}, {10, 10, .1}, backdrop);
+                context.DrawMesh(computed, Mat4::Identity(), material);
+                context.EndScene();
+                return context.GetLastAssetError().empty();
+            });
+        };
+        Check(batch(0, false) && batch(.48, false) && capture.rgba == single.rgba &&
+                  session.gpu.GetFrameStats().skinningDispatches == 2,
+              "two batches retain the independently moving strip and its previous positions");
+        const auto bytes = session.gpu.GetMemoryStats().allocationBytes;
+        Check(batch(0, false) && batch(.48, true) && capture.rgba == single.rgba &&
+                  session.gpu.GetFrameStats().skinningDispatches == 17,
+              "preparation failure dispatches each affected skin exactly once");
+        Check(batch(0, false) && batch(.48, false) && capture.rgba == single.rgba &&
+                  session.gpu.GetFrameStats().skinningDispatches == 2 &&
+                  session.gpu.GetMemoryStats().allocationBytes == bytes,
+              "retry recovers batching without changing resources or motion");
+        if (module)
+            SDL_UnloadObject(module);
+    }
+    const auto sharedSkin = [&](double tip, bool instanced, bool split) {
+        return CaptureFrame(session, capture, [&] {
+            const std::array palette{Mat4{}, Mat4::Translate({tip, 0, 0})};
+            if (!computed.UpdateSkin(palette, {-.24, -.8, 0}, {.24 + tip, .8, 0}) ||
+                !session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            context.BeginScene(camera, SceneRenderView(settings, 1));
+            auto left = material;
+            left.gpuInstancing = instanced;
+            left.motionInstance = 91;
+            auto right = left;
+            right.motionInstance = 92;
+            right.albedoColor = {.01f, 1, .01f, 1};
+            if (split)
+                right.roughness = .25f;
+            context.DrawMesh(computed, Mat4::Translate({-.55 - tip * .5, 0, 0}), left);
+            context.DrawMesh(computed, Mat4::Translate({.55, 0, 0}), right);
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        });
+    };
+    if (!sharedSkin(0, false, false) || !sharedSkin(.25, false, false))
+        return Check(false, "independent moving skin placements");
+    const auto separate = capture;
+    Check(sharedSkin(0, true, false) && sharedSkin(.25, true, false) &&
+              capture.rgba == separate.rgba &&
+              session.gpu.GetFrameStats().instancedDrawCalls == 2 &&
+              session.gpu.GetFrameStats().skinningDispatches == 1,
+          "one skin buffer instances color and motion with independent transforms and tints");
+    Check(sharedSkin(0, true, true) && !session.gpu.GetFrameStats().instancedDrawCalls,
+          "different surface parameters split shared skin draws");
     settings.motionBlurShutter = 0;
     settings.temporalAntialiasing = false;
     settings.dlss = true;

@@ -17,6 +17,19 @@ struct AtmosphereSettings {
     double aerosolDensity = 1;
 };
 
+struct SolarLocation {
+    double latitudeDegrees = 0;
+    double longitudeDegrees = 0;
+    unsigned dayOfYear = 1;
+    double utcHours = 12;
+    bool leapYear = false;
+};
+
+// UTC day of year starts at 1. Longitude is positive east. +X east, +Y up, -Z north.
+LUX_API Vec3 SolarDirection(const SolarLocation& location);
+LUX_API Vec3 AtmosphereSolarTransmittance(Vec3 towardSun, double altitudeMeters,
+                                          double aerosolDensity);
+
 struct AtmospherePanorama {
     uint32 width;
     uint32 height;

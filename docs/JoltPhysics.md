@@ -119,6 +119,10 @@ if (scene.Overlap3D(center, area, nearby, playerId, false,
 
 ### 정적 삼각형 메시 충돌체
 
+`PhysicsWorld::PrepareTriangleMeshes(bodies, workers)`는 구역 전환 전에 3D 정적 메시의 Jolt 형상을 준비한다. 트리거와 다른 형상은 받지 않는다. 월드와 동시에 다른 작업을 실행하지 않는 시점에 호출한다. 호출한 스레드를 포함해 최대 8개 스레드를 사용한다. 모델의 공유 메시 주소와 축별 스케일이 모두 일치하면 한 형상을 사용한다. 메시 데이터는 공유하는 동안 변경하지 않고, 편집할 때는 새 데이터로 교체한다.
+
+완료되면 준비 목록 전체를 교체한다. 실패하면 기존 목록과 활성 바디가 유지된다. 목록에 없는 바디는 기존처럼 동기화할 때 생성한다. `PreparedTriangleMeshCount()`로 고유 형상 수를 확인하고 `PrepareTriangleMeshes({})`로 준비 목록의 참조만 해제한다. 활성 바디의 참조는 남는다. 구역을 넓게 준비할수록 메모리 사용량이 커질 수 있다.
+
 `TriangleMeshCollider3DComponent`는 로컬 정점과 삼각형 인덱스를 담은 `TriangleMeshCollider3DData`를 공유한다. 정점은 65,536개, 인덱스는 393,216개까지 허용한다. 씬 계층의 월드 변환을 사용하고, 음수 스케일로 반전되는 경우 삼각형 순서를 보정한다. 씬 JSON의 `triangle_mesh_collider3d`에 정점과 인덱스를 저장한다.
 
 지형처럼 정적인 3D 표면에 사용한다. 3D 강체를 함께 지정할 때는 `BodyType::Static`을 사용한다. 같은 정점·인덱스의 공유 객체로 유지되는 바디는 형상을 재사용한다. 지형 청크를 제거하면 해당 충돌체는 즉시 레이캐스트에서 사라진다.

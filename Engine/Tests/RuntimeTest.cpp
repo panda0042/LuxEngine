@@ -244,6 +244,115 @@ void Assets() {
                   model->materials.front().emissiveTexture == 0,
               "required glTF emissive strength preserves HDR radiance and its color texture");
     }
+    {
+        std::ifstream input(files.root / "triangle.gltf");
+        auto document = nlohmann::json::parse(input);
+        auto& material = document["materials"][0];
+        auto& base = material["pbrMetallicRoughness"]["baseColorTexture"];
+        auto& transform = base["extensions"]["KHR_texture_transform"];
+        transform = {{"offset", {.25, .4}}, {"scale", {3, .6}}, {"rotation", 1.57079632679}};
+        document["extensionsUsed"] = {"KHR_texture_transform"};
+        const auto file = files.root / "mapped.gltf";
+        const auto load = [&] {
+            std::ofstream(file) << document.dump();
+            return ModelAsset::Load(Utf8Path(file), error);
+        };
+        const auto transformed = load();
+        Check(transformed &&
+                  std::abs(transformed->submeshes[0].vertices[1].texCoords.x + .35) < .001 &&
+                  std::abs(transformed->submeshes[0].vertices[1].texCoords.y - 3.4) < .001,
+              "glTF scales, rotates and offsets UVs even for an optional texture transform");
+        document["extensionsRequired"] = document["extensionsUsed"];
+        transform["texCoord"] = 1;
+        Check(load() == transformed && !error.empty(),
+              "a missing alternate UV channel keeps the last good mesh and reports failure");
+        auto& attributes = document["meshes"][0]["primitives"][0]["attributes"];
+        attributes.erase("TEXCOORD_0");
+        attributes["TEXCOORD_1"] = 2;
+        material["normalTexture"] = base;
+        const auto restored = load();
+        Check(restored && error.empty() && restored != transformed &&
+                  restored->submeshes[0].vertices[1].texCoords ==
+                      transformed->submeshes[0].vertices[1].texCoords,
+              "restoring the shared alternate UV set recovers the transformed mesh");
+        material["normalTexture"]["extensions"]["KHR_texture_transform"]["scale"] = {1, 1};
+        Check(load() == restored && !error.empty(),
+              "incompatible texture transforms keep the last good mesh and report failure");
+        material["normalTexture"] = base;
+        const auto retry = load();
+        Check(retry && error.empty() &&
+                  retry->submeshes[0].vertices[1].texCoords ==
+                      restored->submeshes[0].vertices[1].texCoords,
+              "a corrected transform reloads without applying the UV mapping twice");
+    }
+    {
+        std::ifstream input(files.root / "triangle.gltf");
+        auto document = nlohmann::json::parse(input);
+        constexpr std::array<uint8, 54> bytes{
+            0,   128, 0, 0, 0,   0,   0,   0,   255, 127, 0,   0,   0, 0, 0,   0,   0, 0,
+            255, 127, 0, 0, 0,   0,   128, 127, 0,   0,   128, 127, 0, 0, 128, 127, 0, 0,
+            128, 127, 0, 0, 127, 127, 0,   0,   0,   0,   0,   0,   0, 0, 1,   0,   2, 0};
+        WriteModelBytes(files.root / "quantized.bin", bytes);
+        document["buffers"][0] = {{"byteLength", bytes.size()}, {"uri", "quantized.bin"}};
+        auto& views = document["bufferViews"];
+        auto& accessors = document["accessors"];
+        for (size_t i = 0; i < 3; ++i) {
+            views[i]["byteOffset"] = i == 0 ? 0 : i == 1 ? 24 : 36;
+            views[i]["byteStride"] = i == 0 ? 8 : 4;
+            views[i]["byteLength"] = i == 0 ? 24 : 12;
+            accessors[i]["componentType"] = i == 0 ? 5122 : 5120;
+            accessors[i]["normalized"] = true;
+        }
+        views[3]["byteOffset"] = 48;
+        accessors[0]["min"] = {-32768, 0, 0};
+        accessors[0]["max"] = {32767, 32767, 0};
+        auto& base = document["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"];
+        base["extensions"]["KHR_texture_transform"] = {{"scale", {.5, 2}}, {"offset", {.25, 0}}};
+        const auto file = files.root / "quantized.gltf";
+        const auto load = [&] {
+            std::ofstream(file) << document.dump();
+            return ModelAsset::Load(Utf8Path(file), error);
+        };
+        Check(!load() && !error.empty(), "integer positions require KHR_mesh_quantization");
+        document["extensionsUsed"] = {"KHR_mesh_quantization", "KHR_texture_transform"};
+        Check(!load() && !error.empty(), "mesh quantization cannot be an optional extension");
+        document["extensionsRequired"] = {"KHR_mesh_quantization"};
+        const auto model = load();
+        Check(model && error.empty() && model->submeshes.size() == 1,
+              "a declared quantized triangle loads");
+        const auto& mesh = model->submeshes.front();
+        const auto& first = mesh.vertices.at(0);
+        Check(mesh.boundsMin.x == -1 && mesh.boundsMax.x == 1 && mesh.boundsMax.y == 1 &&
+                  std::abs(
+                      model->nodes.at(mesh.node).worldTransform.TransformPoint(first.position).x +
+                      .5) < 1e-5 &&
+                  std::abs(first.normal.x + std::sqrt(.5)) < 1e-6 &&
+                  first.texCoords == Vec2{-.25, 2},
+              "signed minima clamp before normal normalization, node and texture transforms");
+        accessors[1]["normalized"] = false;
+        Check(load() == model && !error.empty(), "raw integer normals keep the last good model");
+        accessors[1]["normalized"] = true;
+        accessors[1]["componentType"] = 5121;
+        accessors[1]["byteOffset"] = 0;
+        Check(load() == model && !error.empty(), "unsigned normals are invalid");
+        accessors[1]["componentType"] = 5120;
+        accessors[1].erase("byteOffset");
+        views[1].erase("byteStride");
+        Check(load() == model && !error.empty(), "packed three-byte normals need padding");
+        views[1]["byteStride"] = 4;
+        accessors[2]["byteOffset"] = 1;
+        Check(load() == model && !error.empty() && first.texCoords == Vec2{-.25, 2},
+              "misaligned UVs leave the previous vertices intact");
+        accessors[2].erase("byteOffset");
+        accessors[2]["normalized"] = false;
+        accessors[2]["componentType"] = 5121;
+        accessors[0]["normalized"] = false;
+        const auto retry = load();
+        Check(retry && retry != model && error.empty() && retry->submeshes.size() == 1 &&
+                  retry->submeshes[0].boundsMin.x == -32768 &&
+                  retry->submeshes[0].vertices.at(0).texCoords == Vec2{64.25, 254},
+              "corrected raw positions and unsigned UVs reload with a single UV transform");
+    }
     std::ifstream source(files.root / "triangle.gltf", std::ios::binary);
     auto escaped = nlohmann::ordered_json::parse(source);
     const auto nested = files.root / "nested";
@@ -316,6 +425,26 @@ void PlayerGpu() {
         PerspectiveCamera view(ToRadians(45), 4.0 / 3.0, .1, 100);
         view.SetPosition({0, 0, 3});
         view.SetTarget({0, 0, 0});
+        const auto drawWhole = [&](const std::string& file, bool expected) {
+            Check(gpu.RequestFrameCapture() && gpu.BeginFrame() == GpuDevice::FrameStart::Ready &&
+                      gpu.Clear(.01f, .02f, .04f, 1),
+                  "begin direct GLB rendering");
+            context.BeginScene(view, SceneRenderView(settings.render3D, settings.exposure));
+            const bool drawn = context.DrawMeshAsset(file, Mat4::Identity(), {});
+            context.EndScene();
+            Check(gpu.EndFrame(), "present the directly loaded model");
+            GpuFrameCapture frame;
+            Check(gpu.ReadFrameCapture(frame), "capture the directly loaded model");
+            Check(drawn == expected && context.GetLastAssetError().empty() == expected,
+                  "the default mesh API reports the whole GLB load result");
+            if (expected)
+                Check(hasBothParts(frame), "the default mesh API preserves both GLB instances");
+        };
+        drawWhole(modelPath, true);
+        const auto missing = files.root / "missing.glb";
+        drawWhole(Utf8Path(missing), false);
+        std::filesystem::copy_file(model, missing);
+        drawWhole(Utf8Path(missing), true);
         Check(gpu.RequestFrameCapture() && gpu.BeginFrame() == GpuDevice::FrameStart::Ready &&
                   gpu.Clear(.01f, .02f, .04f, 1),
               "begin drawing the snapshotted GLB");
@@ -554,6 +683,62 @@ int MaterialStreamingGpu() {
     const auto blue = pixel();
     Check(blue[2] > blue[0] + 35 && blue[2] > blue[1] + 35 && frame() == 0 && pixel() == blue,
           "the newest revision publishes once and renders its blue pixels");
+    for (int replacementFrame : {0, 2, 1}) {
+        namespace fs = std::filesystem;
+        const auto region = files.root / "prefetched-material.lux";
+        Check(scene.Serialize(Gltf::Utf8Path(region)), "save textured preload fixture");
+        SceneManager manager;
+        if (replacementFrame != 2) {
+            auto prepared = manager.PreloadAsync(region).get();
+            Check(prepared && manager.IsPreloaded(region), "prepare texture on scene workers");
+        }
+        auto resident = manager.Load(region);
+        Check(bool(resident), "transfer the prepared texture to an active scene");
+        const auto stamp = fs::last_write_time(texturePath);
+        const auto saved = files.root / "original-blue.tga";
+        const auto replace = [&] {
+            fs::rename(texturePath, saved);
+            writeTexture({0, 255, 0}, replacementFrame == 0 ? 1024 : 2048);
+            fs::last_write_time(texturePath, stamp);
+        };
+        if (replacementFrame == 0)
+            replace();
+        Renderer3D::Context fresh(&gpu);
+        Renderer3D::ScopedContext selected(fresh);
+        const auto deadline = SDL_GetTicks() + 15000;
+        unsigned publications = 0;
+        uint64 publishedBytes = 0;
+        bool first = true;
+        do {
+            SDL_Delay(3);
+            Check(gpu.RequestFrameCapture() && gpu.BeginFrame() == GpuDevice::FrameStart::Ready &&
+                      gpu.Clear(0, 0, 0, 1),
+                  "begin a preloaded material frame");
+            fresh.BeginScene(cameras.camera3D,
+                             SceneRenderView(settings.render3D, settings.exposure));
+            resident.scene->OnRender3D();
+            fresh.EndScene();
+            Check(gpu.EndFrame() && gpu.ReadFrameCapture(capture) && pixel() != blue,
+                  "a replacement must never publish obsolete pixels");
+            const auto uploaded = gpu.GetFrameStats().uploadBytes;
+            if (uploaded >= fullMipBytes) {
+                ++publications;
+                publishedBytes = uploaded;
+            }
+            if (first && replacementFrame != 0) {
+                Check(fresh.HasPendingMaterialTextures(), "replace an in-flight material");
+                replace();
+            }
+            first = false;
+        } while (fresh.HasPendingMaterialTextures() && SDL_GetTicks() < deadline);
+        const uint64 expected =
+            replacementFrame == 0 ? fullMipBytes : fullMipBytes + 2048ull * 2048 * 4;
+        Check(!fresh.HasPendingMaterialTextures() && publications == 1 && pixel() == green &&
+                  publishedBytes == expected && fresh.GetLastAssetError().empty(),
+              "publish the replacement once with its complete mip chain");
+        fs::remove(texturePath);
+        fs::rename(saved, texturePath);
+    }
     const auto pressureFrame = [&](int count) {
         Check(gpu.BeginFrame() == GpuDevice::FrameStart::Ready && gpu.Clear(0, 0, 0, 1),
               "begin material pressure frame");

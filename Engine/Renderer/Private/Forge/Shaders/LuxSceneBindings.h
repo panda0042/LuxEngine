@@ -28,6 +28,14 @@ DECL_TEXTURE(Persistent, Tex2D(float4), gAerial)
 DECL_BUFFER(Persistent, Buffer(LuxDraw), gSceneDraws)
 #if defined(DIRECT3D12)
 DECL_BUFFER(Persistent, Buffer(uint), gVisibleDraws)
+#ifndef LUX_SKIN_STREAMS
+#define LUX_SKIN_STREAMS 256
+#endif
+#ifdef __cplusplus
+DECL_ARRAY_RWBUFFERS(Persistent, ByteBuffer, gSkinStreams, LUX_SKIN_STREAMS)
+#else
+DECL_BUFFER(Persistent, ByteBuffer, gSkinStreams[LUX_SKIN_STREAMS])
+#endif
 #endif
 #ifdef LUX_RAY_BINDINGS
 DECL_RAYTRACING(Persistent, RaytracingAccelerationStructure, gRayScene)

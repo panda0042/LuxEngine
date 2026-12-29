@@ -2,6 +2,7 @@ lux_engine_module(Assets
     PUBLIC_DEPENDENCIES LuxModuleCore LuxModuleRHI
     PRIVATE_DEPENDENCIES SDL3::SDL3
     HEADERS
+        Private/ModelFileStamp.hpp
         Public/LuxEngine/Assets/AssetManager.hpp
         Public/LuxEngine/Assets/BasicModelLibrary.hpp
         Public/LuxEngine/Assets/ModelAsset.hpp

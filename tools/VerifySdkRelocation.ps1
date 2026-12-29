@@ -139,6 +139,8 @@ try {
         $work = Join-Path $consumerTestDir 'Ninja Header Dependencies'
         & $cmakeExe "-DSDK_PREFIX=$SdkPrefix" "-DTEST_ROOT=$work" -P $fixture
         if ($LASTEXITCODE -ne 0) { throw "Ninja did not track an indirect consumer header" }
+        & python (Join-Path $PSScriptRoot 'Tests/TestSdkParallelCopy.py') $SdkPrefix
+        if ($LASTEXITCODE -ne 0) { throw "Concurrent SDK consumers failed to restore runtime files" }
     }
 
     Write-Host "`n=== SDK Relocation & MinimalGame Verification: ALL PASSED ==="

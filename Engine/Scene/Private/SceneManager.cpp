@@ -628,6 +628,7 @@ struct SceneManager::State {
         std::string data;
         std::vector<Stamp> dependencies;
         uint64 used = 0;
+        Ref<PreparedRenderAssets> assets;
     };
 
     struct StreamJob {
@@ -693,7 +694,8 @@ struct SceneManager::State {
     }
 
     void Store(std::map<std::string, CacheEntry>& cache, const std::string& key, std::string data,
-               std::vector<Stamp> dependencies, uint64 expectedGeneration) {
+               std::vector<Stamp> dependencies, uint64 expectedGeneration,
+               Ref<PreparedRenderAssets> assets = {}) {
         std::lock_guard lock(mutex);
         if (generation != expectedGeneration || data.size() > MaxCacheBytes)
             return;
@@ -702,7 +704,7 @@ struct SceneManager::State {
             cache.erase(found);
         }
         cacheBytes += data.size();
-        cache[key] = {std::move(data), std::move(dependencies), ++sequence};
+        cache[key] = {std::move(data), std::move(dependencies), ++sequence, std::move(assets)};
         while (cacheBytes > MaxCacheBytes || rawCache.size() + preloadCache.size() > 32) {
             auto* oldestCache = &rawCache;
             auto oldest = rawCache.end();
@@ -1170,6 +1172,10 @@ SceneLoadResult SceneManager::State::LoadTop(const fs::path& requested, bool pre
                 auto scene = std::make_shared<Scene>();
                 if (scene->DeserializeFromString(candidate.data)) {
                     scene->SetSourcePath(key);
+                    if (candidate.assets)
+                        scene->preparedAssets_[0] = std::move(candidate.assets);
+                    else if (submittedGeneration)
+                        scene->PrepareRenderAssets();
                     return {std::move(scene), {}};
                 }
             }
@@ -1179,9 +1185,13 @@ SceneLoadResult SceneManager::State::LoadTop(const fs::path& requested, bool pre
         context.cacheGeneration = currentGeneration;
         std::string snapshot;
         auto scene = LoadResolved(path, context, {}, preload ? &snapshot : nullptr);
+        if (submittedGeneration)
+            scene->PrepareRenderAssets();
         if (preload) {
+            auto assets = scene->preparedAssets_.find(0);
             Store(preloadCache, key, std::move(snapshot), std::move(context.dependencies),
-                  currentGeneration);
+                  currentGeneration,
+                  assets == scene->preparedAssets_.end() ? nullptr : assets->second);
         }
         return {std::move(scene), {}};
     } catch (const std::exception& error) {
@@ -1600,10 +1610,12 @@ SceneStreamingStats SceneManager::ApplyStreaming(Scene& target, const std::vecto
     for (const auto id : anchors)
         affected.erase(id);
     auto references = target.PrepareRegionReferences(staged, affected);
+    auto assets = target.preparedAssets_;
     SceneStreamingStats stats;
     for (const auto root : unloads)
         if (staged.IsAlive(root)) {
             UnloadSubtree(staged, root, unloads.size() == 1 && loads.empty());
+            assets.erase(root);
             ++stats.unloadedRegions;
         }
     for (const auto& [root, load] : loads)
@@ -1615,10 +1627,19 @@ SceneStreamingStats SceneManager::ApplyStreaming(Scene& target, const std::vecto
                 RestoreSubtree(staged, root, load.prepared.get());
             else
                 state_->RefreshOne(staged, root, *load.source.scene);
+            const auto& prepared = load.source.scene->preparedAssets_;
+            if (const auto batch = prepared.find(0); batch != prepared.end())
+                assets[root] = batch->second;
+            else
+                assets.erase(root);
             ++stats.loadedRegions;
         }
+    std::erase_if(assets, [&](const auto& entry) {
+        return affected.contains(entry.first) && !staged.IsAlive(entry.first);
+    });
     if (!target.CommitRegion(staged, anchors, affected, references))
         throw std::runtime_error("씬 스트리밍 상태를 적용할 수 없습니다.");
+    target.preparedAssets_.swap(assets);
     return stats;
 }
 

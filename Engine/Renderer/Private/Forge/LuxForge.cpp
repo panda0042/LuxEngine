@@ -16,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <type_traits>
@@ -145,6 +146,12 @@ struct LuxForgeDevice {
     uint32_t height = 0;
     int vsyncInterval = 1;
     GpuCmdRing cmdRing = {};
+#if defined(DIRECT3D12)
+    uint64_t gpuTimeoutNs = 0;
+    HANDLE frameReady = nullptr;
+    Fence* armedFence = nullptr;
+    uint64_t armedValue = 0;
+#endif
     // Acquisition waits belong to command-ring slots; presentation waits belong to images.
     std::vector<Semaphore*> imageAcquired;
     std::vector<Semaphore*> renderFinished;
@@ -186,6 +193,10 @@ struct LuxForgeDevice {
 
     struct FrameResources {
         Visibility visibility;
+#if defined(DIRECT3D12)
+        DescriptorSet* skinBatches = nullptr;
+        uint32_t skinBatchesUsed = 0;
+#endif
         DescriptorSet* drawSet = nullptr;
         Buffer* uniforms = nullptr;
         Buffer* vertices = nullptr;
@@ -222,9 +233,20 @@ struct LuxForgeDevice {
         float lastTime = 0;
     };
 
+    struct SkinBind {
+        Buffer* buffer = nullptr;
+        uint32_t live = 0;
+
+        ~SkinBind() {
+            if (buffer)
+                removeResource(buffer);
+        }
+    };
+
     struct SkinBuffers {
         uint32_t verts = 0, bones = 0;
-        Buffer* seed = nullptr;
+        std::shared_ptr<SkinBind> bind;
+        uint64_t allocation = 0;
         Buffer* palettes[8]{};
         DescriptorSet* set = nullptr;
         uint64_t frame = 0;
@@ -232,6 +254,15 @@ struct LuxForgeDevice {
 
     Shader* skinShader = nullptr;
     Pipeline* skinPipeline = nullptr;
+    uint64_t skinBindBytes = 0;
+    uint32_t liveSkinBinds = 0;
+#if defined(DIRECT3D12)
+    Shader* skinBatchShader = nullptr;
+    Pipeline* skinBatchPipeline = nullptr;
+    static constexpr uint32_t kMaxSkinBatches = 32;
+    std::array<uint32_t, LUX_SKIN_BATCH_SIZE> skinJobs{};
+    uint32_t skinCount = 0, minSkinGroups = 0, maxSkinGroups = 0;
+#endif
 
     struct BufferSlot {
         Buffer* buffer = nullptr;
@@ -360,6 +391,7 @@ struct LuxForgeDevice {
         DescriptorSet* set = nullptr;
         uint32_t entries = 0;
         uint64_t lastUse = 0;
+        std::array<uint64_t, LUX_SKIN_STREAMS> skinAllocations{};
     };
 
     ScenePage scenePages[8][kMaxScenePasses]{};
@@ -669,6 +701,7 @@ void ShutdownRadianceCascades(LuxForgeDevice* device);
 void ShutdownRestir(LuxForgeDevice* device);
 void CollectRestir(LuxForgeDevice* device);
 void BeginSceneFrame(LuxForgeDevice* device);
+void FlushSkinJobs(LuxForgeDevice* device);
 int EndFrame(LuxForgeDevice* device);
 bool AddDepthTarget(LuxForgeDevice* device);
 void RemoveDepthTarget(LuxForgeDevice* device);
@@ -1004,8 +1037,8 @@ void ReleaseBuffer(LuxForgeDevice* device, LuxForgeDevice::BufferSlot& slot) {
         for (auto* buffer : skin->palettes)
             if (buffer)
                 removeResource(buffer);
-        if (skin->seed)
-            removeResource(skin->seed);
+        if (skin->bind.use_count() == 1 && skin->bind->buffer)
+            device->skinBindBytes -= skin->bind->buffer->mSize;
         delete skin;
     }
     if (auto* ocean = slot.ocean) {
@@ -1395,6 +1428,10 @@ void Shutdown2D(LuxForgeDevice* device) {
             removeDescriptorSet(device->renderer, frame.drawSet);
         if (frame.visibility.set)
             removeDescriptorSet(device->renderer, frame.visibility.set);
+#if defined(DIRECT3D12)
+        if (frame.skinBatches)
+            removeDescriptorSet(device->renderer, frame.skinBatches);
+#endif
         for (auto* buffer : {frame.visibility.input, frame.visibility.indices,
                              frame.visibility.arguments, frame.visibility.readback})
             if (buffer)
@@ -1408,6 +1445,12 @@ void Shutdown2D(LuxForgeDevice* device) {
     device->buffers.assign(1, {});
     device->freeBufferIds.clear();
     device->pendingBuffers.clear();
+#if defined(DIRECT3D12)
+    if (device->skinBatchPipeline)
+        removePipeline(device->renderer, device->skinBatchPipeline);
+    if (device->skinBatchShader)
+        removeShader(device->renderer, device->skinBatchShader);
+#endif
     for (auto* pipeline : {device->oceanFftPipeline, device->oceanAssemblePipeline,
                            device->skinPipeline, device->visibilityPipeline})
         if (pipeline)
@@ -1527,6 +1570,10 @@ void Destroy(LuxForgeDevice* device) {
             EndFrame(device);
         if (device->graphicsQueue)
             waitQueueIdle(device->graphicsQueue);
+#if defined(DIRECT3D12)
+        if (device->frameReady)
+            CloseHandle(device->frameReady);
+#endif
         RemoveCaptureBuffer(device);
         if (device->timingQueries)
             exitQueryPool(device->renderer, device->timingQueries);
@@ -1577,6 +1624,9 @@ LuxForgeDevice* Create(const LuxForgeInitDesc* desc, char* error, size_t errorSi
     device->validationErrorBase = g_ValidationErrors.load();
     device->validationWarningBase = g_ValidationWarnings.load();
     device->framesInFlight = desc->framesInFlight ? desc->framesInFlight : 2;
+#if defined(DIRECT3D12)
+    device->gpuTimeoutNs = desc->gpuTimeoutNs;
+#endif
     if (device->framesInFlight > 8)
         device->framesInFlight = 8;
     // The shared Forge renderer enables validation at build time. Report the actual mode,
@@ -1729,6 +1779,45 @@ void CollectGpuTimings(LuxForgeDevice* device, uint32_t slot) {
     }
 }
 
+#if defined(DIRECT3D12)
+int WaitForFrameSlot(LuxForgeDevice* device, Fence* fence) {
+    auto* native = fence->mDx.pFence;
+    const auto target = fence->mDx.mFenceValue;
+    const auto start = Clock::now();
+    for (;;) {
+        const auto completed = native->GetCompletedValue();
+        if (completed == UINT64_MAX) {
+            g_ResetRequested.store(true);
+            return Fail(device, "GPU device was lost during frame wait"), LUX_FORGE_FRAME_ERROR;
+        }
+        if (completed >= target)
+            return LUX_FORGE_FRAME_READY;
+        if (!device->frameReady)
+            device->frameReady = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!device->frameReady)
+            return Fail(device, "Cannot create frame fence event"), LUX_FORGE_FRAME_ERROR;
+        if (device->armedFence != fence || device->armedValue != target) {
+            if (FAILED(native->SetEventOnCompletion(target, device->frameReady)))
+                return Fail(device, "Cannot arm frame fence event"), LUX_FORGE_FRAME_ERROR;
+            device->armedFence = fence;
+            device->armedValue = target;
+        }
+        DWORD timeout = INFINITE;
+        if (device->gpuTimeoutNs) {
+            const uint64_t elapsed =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+            if (elapsed >= device->gpuTimeoutNs)
+                return Fail(device, "GPU frame fence timed out"), LUX_FORGE_FRAME_TIMEOUT;
+            const auto remaining = device->gpuTimeoutNs - elapsed;
+            timeout = static_cast<DWORD>(
+                std::min<uint64_t>(1 + (remaining - 1) / 1'000'000, INFINITE - 1));
+        }
+        if (WaitForSingleObject(device->frameReady, timeout) == WAIT_FAILED)
+            return Fail(device, "Cannot wait for frame fence"), LUX_FORGE_FRAME_ERROR;
+    }
+}
+#endif
+
 int BeginFrame(LuxForgeDevice* device) {
     if (!device)
         return LUX_FORGE_FRAME_ERROR;
@@ -1747,14 +1836,26 @@ int BeginFrame(LuxForgeDevice* device) {
     device->frameStats.cpuWaitMs = 0;
     device->frameStats.uploadWaitMs = 0;
     device->frameStats.uploadCpuMs = 0;
-    device->element = getNextGpuCmdRingElement(&device->cmdRing, true, 1);
+    const auto& ring = device->cmdRing;
+    auto* fence = ring.pFences[(ring.mPoolIndex + 1) % ring.mPoolCount][0];
+#if defined(DIRECT3D12)
+    if (fence->mDx.pFence->GetCompletedValue() != fence->mDx.mFenceValue) {
+        const auto start = Clock::now();
+        const int result = WaitForFrameSlot(device, fence);
+        device->frameStats.cpuWaitMs = ElapsedMs(start);
+        if (result != LUX_FORGE_FRAME_READY)
+            return result;
+    }
+#else
     FenceStatus status = FENCE_STATUS_COMPLETE;
-    getFenceStatus(device->renderer, device->element.pFence, &status);
+    getFenceStatus(device->renderer, fence, &status);
     if (status == FENCE_STATUS_INCOMPLETE) {
         const auto start = Clock::now();
-        waitForFences(device->renderer, 1, &device->element.pFence);
+        waitForFences(device->renderer, 1, &fence);
         device->frameStats.cpuWaitMs = ElapsedMs(start);
     }
+#endif
+    device->element = getNextGpuCmdRingElement(&device->cmdRing, true, 1);
     resetCmdPool(device->renderer, device->element.pCmdPool);
     device->frameSlot = device->cmdRing.mPoolIndex;
     if (device->slotSubmitted[device->frameSlot] > device->completedFrames)
@@ -1767,6 +1868,9 @@ int BeginFrame(LuxForgeDevice* device) {
         frame.retired.clear();
         frame.vertexUsed = 0;
         frame.draws = 0;
+#if defined(DIRECT3D12)
+        frame.skinBatchesUsed = 0;
+#endif
     }
     // Block 0 of this frame: no lighting until SetLighting (zeroes, like a fresh Vulkan frame).
     if (device->lightBuffers[device->frameSlot])
@@ -1897,6 +2001,7 @@ bool PrepareCaptureBuffer(LuxForgeDevice* device, uint32_t width, uint32_t heigh
 int EndFrame(LuxForgeDevice* device) {
     if (!device || !device->frameOpen)
         return device ? Fail(device, "EndFrame without BeginFrame") : 0;
+    FlushSkinJobs(device);
     EndPass(device);
     if (device->pendingUploadBytes) {
         const ResourceUpload upload(device);
@@ -2210,10 +2315,11 @@ void Stats(const LuxForgeDevice* device, LuxForgeStats* stats) {
         }
     };
     buffer(device->captureBuffer);
+    stats->bufferBytes += device->skinBindBytes;
+    stats->liveBuffers += device->liveSkinBinds;
     for (const auto& slot : device->buffers) {
         buffer(slot.buffer, !slot.pendingDelete);
         if (const auto* skin = slot.skin) {
-            buffer(skin->seed, !slot.pendingDelete);
             for (auto* palette : skin->palettes)
                 buffer(palette, !slot.pendingDelete);
         }
@@ -2626,6 +2732,8 @@ int UpdateBuffer(LuxForgeDevice* device, uint32_t id, const void* data, uint32_t
 void DestroyBuffer(LuxForgeDevice* device, uint32_t id) {
     if (!IsLiveBuffer(device, id))
         return;
+    if (auto* skin = device->buffers[id].skin; skin && --skin->bind->live == 0)
+        --device->liveSkinBinds;
     device->buffers[id].pendingDelete = true;
     device->pendingBuffers.push_back({device->frameNumber + (device->frameOpen ? 1u : 0u), id});
 }
@@ -2706,6 +2814,8 @@ int DrawIndexed(LuxForgeDevice* device, uint32_t vertexBuffer, uint32_t indexBuf
     const uint32_t textureId = texture ? texture : device->whiteTexture;
     if (texture && !HasTexture(device, texture))
         return Fail(device, "DrawIndexed with an unknown or destroyed texture");
+    if (device->buffers[vertexBuffer].skin)
+        FlushSkinJobs(device);
     auto& frame = device->frames[device->frameSlot];
     if (frame.draws >= LuxForgeDevice::kMaxDraws)
         return Fail(device, "Too many draw calls in one frame for the Forge backend");
@@ -3705,6 +3815,8 @@ enum class SceneLayer : uint8_t { Opaque, Water, Blend, ShadowOnly };
 struct SceneMesh {
     const LuxForgeSceneDraw* draw;
     SceneLayer layer;
+    uint32_t skinStream = 0;
+    const LuxForgeDevice::SkinBind* bind = nullptr;
 #if defined(DIRECT3D12)
     bool matteBlend = false;
 #endif
@@ -4080,7 +4192,8 @@ bool CompatibleInstances(const SceneMesh& a, const SceneMesh& b) {
     const auto& x = *a.draw;
     const auto& y = *b.draw;
     return ((!x.cullIndex && !y.cullIndex) || (x.cullIndex && y.cullIndex == x.cullIndex + 1)) &&
-           a.material == b.material && a.layer == b.layer && x.vertexBuffer == y.vertexBuffer &&
+           a.material == b.material && a.layer == b.layer &&
+           (x.vertexBuffer == y.vertexBuffer || (a.bind && a.bind == b.bind)) &&
            x.indexBuffer == y.indexBuffer && x.indexCount == y.indexCount &&
            x.previousVertexBuffer == y.previousVertexBuffer &&
            bool(x.motionInstance) == bool(y.motionInstance) &&
@@ -4179,7 +4292,7 @@ uint32_t WriteSceneDraws(LuxForgeDevice* device, const LuxForgeScene& scene,
         mesh.material = materialIndex;
         const auto& slot = device->buffers[draw.vertexBuffer];
         const bool eligible = (draw.sampling & LUX_FORGE_GPU_INSTANCING) && draw.alphaMode != 2 &&
-                              !WaterDraw(draw) && !slot.skin && !slot.ocean && !slot.streamed &&
+                              !WaterDraw(draw) && !slot.ocean && !slot.streamed &&
                               draw.triplanarScale == 0;
         if (eligible) {
             const auto* material = reinterpret_cast<const uint8_t*>(&block) + materialStart;
@@ -4190,6 +4303,7 @@ uint32_t WriteSceneDraws(LuxForgeDevice* device, const LuxForgeScene& scene,
                 std::memcpy(previousMaterial.data(), material, materialBytes);
         }
         canContinue = eligible;
+        block.visibility[2] = float(mesh.skinStream);
         block.lod[0] = draw.lodTransition;
         block.lod[3] = float((seed ^ (seed >> 32)) & 0xffffffu);
         block.projectionOptions[3] = float(firstDraw + i);
@@ -4223,6 +4337,37 @@ struct SceneRasterSize {
 #endif
 
 #if defined(DIRECT3D12)
+void BindSkinStreams(LuxForgeDevice* device, std::vector<SceneMesh>& visible, uint32_t pass) {
+    auto& page = device->scenePages[device->frameSlot][pass];
+    Buffer* buffers[LUX_SKIN_STREAMS];
+    std::array<uint64_t, LUX_SKIN_STREAMS> allocations{};
+    uint32_t count = 0;
+    for (auto& mesh : visible) {
+        const auto& draw = *mesh.draw;
+        if (!(draw.sampling & LUX_FORGE_GPU_INSTANCING) || draw.alphaMode == 2 || WaterDraw(draw))
+            continue;
+        const auto& slot = device->buffers[draw.vertexBuffer];
+        if (!slot.skin || slot.skin->bind->live < 2)
+            continue;
+        buffers[count] = slot.buffer;
+        allocations[count] = slot.skin->allocation;
+        mesh.skinStream = ++count;
+        mesh.bind = slot.skin->bind.get();
+        if (count == LUX_SKIN_STREAMS)
+            break;
+    }
+    if (!count || allocations == page.skinAllocations)
+        return;
+    std::fill(buffers + count, buffers + LUX_SKIN_STREAMS, buffers[0]);
+    DescriptorData streams{};
+    streams.mIndex = SRT_RES_IDX(LuxSceneSrt, Persistent, gSkinStreams);
+    streams.ppBuffers = buffers;
+    streams.mCount = LUX_SKIN_STREAMS;
+    for (uint32_t i = 0; i < page.entries; ++i)
+        updateDescriptorSet(device->renderer, i, page.set, 1, &streams);
+    page.skinAllocations = allocations;
+}
+
 bool PrepareSceneDescriptors(LuxForgeDevice* device, uint32_t firstDraw, uint32_t count,
                              uint32_t entries) {
     const auto slot = device->frameSlot;
@@ -4267,6 +4412,7 @@ bool PrepareSceneDescriptors(LuxForgeDevice* device, uint32_t firstDraw, uint32_
         }
         if (page.set)
             removeDescriptorSet(device->renderer, page.set);
+        page.skinAllocations.fill(0);
         page.set = next;
         page.entries = entries;
         DescriptorDataRange range{pass * LuxForgeDevice::kSceneStride, LuxForgeDevice::kSceneStride,
@@ -4295,6 +4441,7 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
         return device ? Fail(device, "renderScene outside a frame") : 0;
     if (!input || (drawCount && !draws))
         return Fail(device, "renderScene needs a scene and its draws");
+    FlushSkinJobs(device);
     if (!InitScene(device))
         return 0;
     if (device->scenePasses >= LuxForgeDevice::kMaxScenePasses)
@@ -4477,6 +4624,7 @@ int RenderScene(LuxForgeDevice* device, const LuxForgeScene* input, const LuxFor
 #if defined(DIRECT3D12)
     params[19].mIndex = SRT_RES_IDX(LuxSceneSrt, Persistent, gVisibleDraws);
     params[19].ppBuffers = frame.visibility.indices ? &frame.visibility.indices : &frame.uniforms;
+    BindSkinStreams(device, visible, pass);
 #endif
     for (uint32_t i = 0; i < 8; ++i) {
         params[i].mIndex = indices[i];
@@ -5030,7 +5178,8 @@ const LuxForgeApi g_Api = {LUX_FORGE_API_VERSION,
                            UpdateOceanBuffer,
                            CreateSkinBuffer,
                            UpdateSkinBuffer,
-                           PrepareVisibility};
+                           PrepareVisibility,
+                           CreateSkinInstance};
 } // namespace
 
 extern "C" LUX_FORGE_EXPORT const LuxForgeApi* LuxForgeGetApi(void) {
@@ -5047,6 +5196,21 @@ extern "C" LUX_FORGE_EXPORT void LuxForgeTestFailNextSwapChainCreation() {
 }
 
 #if defined(DIRECT3D12)
+extern "C" LUX_FORGE_EXPORT ID3D12Fence* LuxForgeTestHoldNextSlot(LuxForgeDevice* device,
+                                                                  uint64_t* value) {
+    if (!device || device->frameOpen || !value || !WaitIdle(device))
+        return nullptr;
+    auto& ring = device->cmdRing;
+    const auto index = (ring.mPoolIndex + 1) % ring.mPoolCount;
+    auto* fence = ring.pFences[index][0];
+    *value = ++fence->mDx.mFenceValue;
+    return fence->mDx.pFence;
+}
+
+extern "C" LUX_FORGE_EXPORT void LuxForgeTestFailNextSkinBatch() {
+    g_FailSkinBatch.store(true);
+}
+
 extern "C" LUX_FORGE_EXPORT uint32_t LuxForgeTestSingleTargetPipelines() {
     return g_SingleTargetPipelines.load();
 }

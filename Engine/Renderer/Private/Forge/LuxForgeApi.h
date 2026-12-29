@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-#define LUX_FORGE_API_VERSION 42u
+#define LUX_FORGE_API_VERSION 44u
 #define LUX_FORGE_GPU_INSTANCING 512u
 #define LUX_FORGE_SAMPLING_GRAINS 1024u
 #define LUX_FORGE_SAMPLING_WATER_SPECULAR_AA 128u
@@ -50,6 +50,7 @@ typedef struct LuxForgeInitDesc {
     int validation;
     uint64_t maxFrameVertexBytes; // 0 = 256 MiB
     int disableRayInstancePool;
+    uint64_t gpuTimeoutNs;
 } LuxForgeInitDesc;
 
 typedef struct LuxForgeInfo {
@@ -70,6 +71,7 @@ typedef struct LuxForgeInfo {
 #define LUX_FORGE_FRAME_READY 0
 #define LUX_FORGE_FRAME_SKIPPED 1
 #define LUX_FORGE_FRAME_ERROR (-1)
+#define LUX_FORGE_FRAME_TIMEOUT (-2)
 
 // Vertex layout of drawTriangles (matches LuxEngine::RenderVertex): 64 bytes.
 typedef struct LuxForgeVertex {
@@ -335,6 +337,7 @@ typedef struct LuxForgeApi {
                                  const float* seed, uint32_t float4Count);
     int (*updateSkinBuffer)(LuxForgeDevice*, uint32_t buffer, const float* palette, uint32_t bones);
     LuxForgeBounds* (*prepareVisibility)(LuxForgeDevice*, uint32_t drawCount);
+    uint32_t (*createSkinInstance)(LuxForgeDevice*, uint32_t source);
 } LuxForgeApi;
 
 typedef const LuxForgeApi* (*LuxForgeGetApiFn)(void);

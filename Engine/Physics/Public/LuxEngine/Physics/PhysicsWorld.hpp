@@ -91,6 +91,8 @@ public:
     ~PhysicsWorld();
     PhysicsWorld(const PhysicsWorld&) = delete;
     PhysicsWorld& operator=(const PhysicsWorld&) = delete;
+    bool PrepareTriangleMeshes(std::span<const PhysicsBodyDescription> bodies, uint32 workers = 1);
+    size_t PreparedTriangleMeshCount() const;
     // Descriptors are a complete world snapshot. Missing/invalid bodies are removed;
     // valid descriptors still synchronize, and false reports any invalid input.
     bool Synchronize(std::span<const PhysicsBodyDescription> bodies);

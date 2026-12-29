@@ -3,6 +3,7 @@
 #include <LuxEngine/Assets/ModelAsset.hpp>
 #include <LuxEngine/Platform/Window.hpp>
 #include <LuxEngine/Renderer/Renderer3D/Renderer3D.hpp>
+#include <LuxEngine/Scene/Entity.hpp>
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
@@ -285,26 +286,39 @@ void CheckAnimatedModel(le::Window& window, le::GpuDevice& gpu, le::Renderer3D::
     std::string error;
     const auto model = le::ModelAsset::LoadFbx(LUX_FBX_ANIMATED_FIXTURE, error);
     Require(model && model->submeshes.size() == 1, "Animated FBX fixture failed: " + error);
+    const auto renderModel = le::ModelAsset::ReloadFbx(LUX_FBX_ANIMATED_FIXTURE, error);
+    Require(renderModel && renderModel != model, "Reference poses must use an independent cache");
     le::PerspectiveCamera camera(le::ToRadians(40), 1.6f, .1f, 100);
     camera.SetPosition({1, .4f, 8});
     camera.SetTarget({1, .4f, 0});
-    const auto capture = [&](double rightTime) {
+    enum class PoseSource { Clip, Explicit, Edited };
+    const auto capture = [&](double rightTime, bool gpuSkinning = false,
+                             PoseSource source = PoseSource::Clip, bool rayShadows = false,
+                             bool instanced = false) {
         Require(gpu.RequestFrameCapture(), "Animated frame capture request failed");
         BeginFrame(window, gpu);
         Require(gpu.Clear(Background.x, Background.y, Background.z, 1), "Animated clear failed");
-        renderer.BeginScene(camera, le::SceneRenderView::Unlit(le::DirectionalLight{}));
+        auto view = le::SceneRenderView::Unlit(le::DirectionalLight{});
+        view.settings.rayTracing.shadows = rayShadows;
+        renderer.BeginScene(camera, view);
         for (int instance = 0; instance < 2; ++instance) {
             const double time = instance == 0 ? 0 : rightTime;
             le::ModelPose pose;
             Require(model->Evaluate(time, 0, pose, error), error);
             le::Material3D material;
             material.doubleSided = true;
+            material.gpuSkinning = gpuSkinning;
+            material.gpuInstancing = instanced;
             material.albedoColor =
                 instance == 0 ? le::Vec4{1, .05f, .05f, 1} : le::Vec4{.05f, 1, .05f, 1};
             const auto world = le::Mat4::Translate({instance == 0 ? -1.5f : 1.5f, 0, 0}) *
                                pose.nodeWorldTransforms[model->submeshes[0].node];
+            if (source == PoseSource::Edited)
+                for (auto& vertex : pose.submeshes.at(0))
+                    vertex.position.x += .375;
             Require(renderer.DrawMeshAsset(LUX_FBX_ANIMATED_FIXTURE, world, material, 0, 0, time,
-                                           static_cast<le::uint64>(instance + 1)),
+                                           static_cast<le::uint64>(instance + 1),
+                                           source == PoseSource::Clip ? nullptr : &pose),
                     "Animated FBX draw failed: " + renderer.GetLastAssetError());
         }
         renderer.EndScene();
@@ -338,6 +352,183 @@ void CheckAnimatedModel(le::Window& window, le::GpuDevice& gpu, le::Renderer3D::
     Require(std::abs(redSecond - redFirst) < 1.0 && greenSecond - greenFirst > 40 &&
                 greenFirst - redFirst > 100,
             "CPU skinning/GPU updates did not preserve independently animated instances");
+
+    const auto pairDispatches = gpu.GetInfo().deviceType == "The Forge / Direct3D 12" ? 1u : 2u;
+    const auto accelerated = capture(.75, true);
+    Require(gpu.GetFrameStats().skinningDispatches == pairDispatches,
+            "enabling GPU skinning on a paused pose must replace both cached CPU meshes");
+    Require(std::abs(centroid(accelerated, false) - redSecond) < 1 &&
+                std::abs(centroid(accelerated, true) - greenSecond) < 1,
+            "changing skinning paths moved an animated instance");
+    const auto cpuAgain = capture(.75);
+    Require(gpu.GetFrameStats().skinningDispatches == 0 && cpuAgain.rgba == second.rgba,
+            "disabling GPU skinning must restore the original CPU result");
+    const auto explicitCpu = capture(.75, false, PoseSource::Explicit);
+    Require(gpu.GetFrameStats().skinningDispatches == 0 && explicitCpu.rgba == cpuAgain.rgba,
+            "CPU render poses must match full CPU geometry after switching from GPU skinning");
+    if (gpu.GetInfo().rayTracing) {
+        capture(.75);
+        capture(.75, false, PoseSource::Clip, true);
+        const auto rayStats = gpu.GetFrameStats();
+        Require(rayStats.rayTracedPasses && rayStats.accelerationStructureBuilds >= 2,
+                "paused raster meshes must rejoin the ray-traced scene");
+        Require(capture(.75).rgba == cpuAgain.rgba,
+                "returning from ray tracing must preserve the CPU pose");
+    }
+    const auto gpuAgain = capture(.75, true);
+    Require(gpu.GetFrameStats().skinningDispatches == pairDispatches &&
+                gpuAgain.rgba == accelerated.rgba,
+            "re-enabling GPU skinning must restore the same animated geometry");
+    const auto fullPose = capture(.75, true, PoseSource::Explicit);
+    Require(gpu.GetFrameStats().skinningDispatches == pairDispatches &&
+                fullPose.rgba == accelerated.rgba,
+            "compact skinning must match the full pose on the same GPU");
+    const auto edited = capture(.75, true, PoseSource::Edited);
+    Require(gpu.GetFrameStats().skinningDispatches == 0 &&
+                centroid(edited, true) > centroid(fullPose, true) + 10,
+            "nonlinear overrides must use their edited geometry");
+    const auto restored = capture(.75, true);
+    Require(gpu.GetFrameStats().skinningDispatches == pairDispatches &&
+                restored.rgba == accelerated.rgba,
+            "returning from an override must restore the original pose");
+
+    BeginFrame(window, gpu);
+    le::Material3D retryMaterial;
+    retryMaterial.doubleSided = retryMaterial.gpuSkinning = true;
+    for (const double time : {.25, .75}) {
+        renderer.BeginScene(camera, le::SceneRenderView::Unlit(le::DirectionalLight{}));
+        Require(renderer.DrawMeshAsset(LUX_FBX_ANIMATED_FIXTURE, le::Mat4::Identity(),
+                                       retryMaterial, 0, 0, time, 2),
+                "the second palette write in one frame must fall back to CPU geometry");
+        renderer.EndScene();
+    }
+    Require(gpu.EndFrame() && gpu.GetFrameStats().skinningDispatches == 1,
+            "a pending palette must never be overwritten");
+    const auto retry = capture(.75, true);
+    Require(gpu.GetFrameStats().skinningDispatches == 1 && retry.rgba == accelerated.rgba,
+            "a paused instance must retry a transient GPU skin update on the next frame");
+    Require(capture(.75, true).rgba == retry.rgba && gpu.GetFrameStats().skinningDispatches == 0,
+            "a recovered paused pose must not be submitted twice");
+
+    if (pairDispatches == 1) {
+        const auto grouped = capture(.75, true, PoseSource::Clip, false, true);
+        Require(grouped.rgba == accelerated.rgba && gpu.GetFrameStats().instancedDrawCalls &&
+                    !gpu.GetFrameStats().skinningDispatches,
+                "paused skin instances must preserve independent deformations");
+        const auto changed = capture(.25, true, PoseSource::Clip, false, true);
+        Require(gpu.GetFrameStats().instancedDrawCalls &&
+                    gpu.GetFrameStats().skinningDispatches == 1 &&
+                    changed.rgba == capture(.25, true).rgba,
+                "a moving instance and a paused instance must match separate draws");
+        const auto asset = le::ModelAsset::ReloadFbx(LUX_FBX_ANIMATED_FIXTURE, error);
+        Require(bool(asset), error);
+        le::Scene scene;
+        for (int i = 0; i < 256; ++i) {
+            auto entity = scene.CreateEntity("Skin");
+            auto& mesh = entity.AddComponent<le::MeshRendererComponent>();
+            mesh.meshPath = LUX_FBX_ANIMATED_FIXTURE;
+            mesh.modelSubmesh = 0;
+            mesh.material.gpuSkinning = true;
+            auto& motion = entity.AddComponent<le::ModelAnimationComponent>();
+            motion.modelPath = mesh.meshPath;
+            motion.nodeIndex = asset->submeshes[0].node;
+            motion.time = i / 256.;
+            motion.clip = 0;
+        }
+        scene.OnUpdate(1. / 60);
+        BeginFrame(window, gpu);
+        Require(gpu.Clear(0, 0, 0, 1), "skin batch clear failed");
+        renderer.BeginScene(camera, le::SceneRenderView::Unlit(le::DirectionalLight{}));
+        // Reject fresh evaluations so a lost frame sample cannot pass by recomputing it.
+        asset->nodes.emplace_back();
+        bool submitted = true;
+        retryMaterial.gpuInstancing = true;
+        for (int i = 0; i < 514; ++i)
+            submitted &= renderer.DrawMeshAsset(LUX_FBX_ANIMATED_FIXTURE, le::Mat4::Identity(),
+                                                retryMaterial, 0, 0, (i % 256) / 256., 5000 + i);
+        asset->nodes.pop_back();
+        renderer.EndScene();
+        Require(gpu.EndFrame() && submitted && renderer.GetLastAssetError().empty(),
+                "all 256 scene-owned skin phases must survive history eviction");
+        Require(gpu.GetFrameStats().skinningDispatches == 34,
+                "after 32 full batches the final two skins must dispatch independently");
+        Require(gpu.GetFrameStats().uploadBytes < 1024,
+                "instances of one model must upload the immutable triangle only once");
+        Require(gpu.GetFrameStats().instancedObjects >= 256 && gpu.GetFrameStats().drawCalls >= 258,
+                "skin streams beyond the scene descriptor limit must draw independently");
+    }
+
+    const auto path = fs::temp_directory_path() /
+                      ("lux-fbx-snapshot-" + std::to_string(SDL_GetTicksNS()) + ".fbx");
+    fs::copy_file(LUX_FBX_ANIMATED_FIXTURE, path);
+
+    struct Cleanup {
+        fs::path file;
+
+        ~Cleanup() {
+            std::error_code error;
+            fs::remove(file, error);
+        }
+    } cleanup{path};
+
+    const auto drawSnapshot = [&](bool replace, bool warning) {
+        BeginFrame(window, gpu);
+        Require(gpu.Clear(0, 0, 0, 1), "FBX snapshot clear failed");
+        renderer.BeginScene(camera, le::SceneRenderView::Unlit(le::DirectionalLight{}));
+        const bool left =
+            renderer.DrawMeshAsset(Utf8(path), le::Mat4::Identity(), {}, 0, 0, .25, 1);
+        if (replace)
+            std::ofstream(path, std::ios::binary | std::ios::trunc) << "invalid";
+        const bool right =
+            renderer.DrawMeshAsset(Utf8(path), le::Mat4::Translate({1, 0, 0}), {}, 0, 0, .75, 2);
+        renderer.EndScene();
+        Require(gpu.EndFrame(), "FBX snapshot presentation failed");
+        Require(left && right && !renderer.GetLastAssetError().empty() == warning,
+                "a scene must draw one FBX revision and recheck on the next scene");
+    };
+    drawSnapshot(true, false);
+    drawSnapshot(false, true);
+    fs::copy_file(LUX_FBX_ANIMATED_FIXTURE, path, fs::copy_options::overwrite_existing);
+    drawSnapshot(false, false);
+
+    if (gpu.GetInfo().deviceType == "The Forge / Direct3D 12") {
+        const auto asset = le::ModelAsset::ReloadFbx(Utf8(path), error);
+        le::ModelPose pose;
+        Require(asset && asset->Evaluate(0, 0, pose, error), "CPU stream history fixture");
+        auto padding = pose.submeshes.front().front();
+        padding.weights.clear();
+        constexpr size_t vertices = 147456;
+        constexpr le::uint32 count = 8;
+        asset->submeshes.front().vertices.resize(vertices, padding);
+        pose.submeshes.front().resize(vertices, padding);
+        auto view = le::SceneRenderView::Unlit(le::DirectionalLight{});
+        view.settings.temporalAntialiasing = true;
+        camera.SetHistoryId(8123);
+        le::Renderer3D::Context streams(&gpu);
+        le::Material3D streamMaterial;
+        streamMaterial.gpuInstancing = true;
+        for (int frame = 0; frame < 5; ++frame) {
+            BeginFrame(window, gpu);
+            Require(gpu.Clear(0, 0, 0, 1), "CPU stream clear");
+            streams.BeginScene(camera, view);
+            pose.submeshes.front().front().position.x += .01;
+            for (le::uint32 i = 0; i < count; ++i)
+                Require(streams.DrawMeshAsset(Utf8(path), le::Mat4::Identity(), streamMaterial, 0,
+                                              0, 0, i + 1, &pose),
+                        "CPU stream draw failed");
+            streams.EndScene();
+            Require(gpu.EndFrame() && streams.GetLastAssetError().empty(), "CPU stream submission");
+            if (frame >= 3)
+                Require(gpu.GetFrameStats().uploadWaitMs == 0,
+                        "independent CPU skins must not wait for a buffer copy when instancing is "
+                        "requested");
+            if (frame)
+                Require(gpu.GetFrameStats().deformedMotionDraws == count &&
+                            gpu.GetFrameStats().uploadBytes ==
+                                count * vertices * sizeof(le::RenderVertex),
+                        "CPU staging must not evict previous positions or re-upload indices");
+        }
+    }
 
     Require(gpu.RequestFrameCapture(), "Cache lifetime capture request failed");
     BeginFrame(window, gpu);

@@ -20,7 +20,7 @@ void Check(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 
-bool Near(float left, float right) {
+bool Near(double left, double right) {
     return std::abs(left - right) < 0.001f;
 }
 
@@ -184,6 +184,138 @@ AnimationStack:6001)");
           "FBX CPU morph targets were not evaluated with their animated channel");
 }
 
+void ReplacedClip(const fs::path& directory) {
+    const auto path = directory / "replaced.fbx";
+    auto source = Fixture(true);
+    Write(path, source);
+    const auto timestamp = fs::last_write_time(path);
+    const auto bytes = fs::file_size(path);
+    std::string error;
+    const auto original = ModelAsset::LoadFbx(path.string(), error);
+    Check(original && original->animations.size() == 1, "load original clip");
+    const auto pose = original->EvaluateShared(.5, 0, error);
+    Check(pose != nullptr, "sample original clip");
+    const auto bone = original->submeshes.at(0).bones.at(0).node;
+    int version = 0;
+    const auto replace = [&](const std::string& contents) {
+        const auto next = directory / "pending.fbx";
+        Write(next, contents);
+        fs::last_write_time(next, timestamp);
+        Check(fs::file_size(next) == bytes && fs::last_write_time(next) == timestamp,
+              "replacement preserves metadata");
+        fs::rename(path, directory / ("previous-" + std::to_string(version++) + ".fbx"));
+        fs::rename(next, path);
+    };
+    replace(std::string(source.size(), 'x'));
+    Check(!ModelAsset::LoadFbx(path.string(), error) && !error.empty(),
+          "a corrupt equal-metadata replacement must not hit a stale FBX cache");
+    Check(original->EvaluateShared(.5, 0, error) == pose &&
+              Near(pose->nodeLocalTransforms.at(bone).position.x, 1),
+          "failed replacement preserves the caller's original pose");
+    Replace(source, "KeyValueFloat:*2 {a:0,2}", "KeyValueFloat:*2 {a:0,4}");
+    replace(source);
+    const auto repaired = ModelAsset::LoadFbx(path.string(), error);
+    Check(repaired && repaired != original && error.empty(), "reload a repaired clip");
+    const auto updated = repaired->EvaluateShared(.5, 0, error);
+    Check(updated && Near(updated->nodeLocalTransforms.at(bone).position.x, 2) &&
+              Near(pose->nodeLocalTransforms.at(bone).position.x, 1) &&
+              ModelAsset::LoadFbx(path.string(), error) == repaired,
+          "a repaired clip is applied once, without changing retained poses");
+}
+
+void AnimatedNormals(const fs::path& directory) {
+    auto text = Fixture(true);
+    Replace(text, "Indexes:*3 {a:0,1,2} Weights:*3 {a:1,1,1}", "Indexes:*1 {a:1} Weights:*1 {a:1}");
+    Replace(text, R"(C:"OP",6004,6003,"d|X")", R"(C:"OP",6004,6003,"d|Z")");
+    Replace(text, R"(P:"Lcl Translation","Lcl Translation","","A",3,0,0)",
+            R"(P:"Lcl Translation","Lcl Translation","","A",0,0,0)");
+    const auto file = directory / "bent.fbx";
+    Write(file, text);
+    std::string error;
+    const auto model = ModelAsset::LoadFbx(file.string(), error);
+    Check(model && model->submeshes.size() == 1, "load a partially skinned triangle");
+    const auto bind = model->EvaluateShared(0, 0, error);
+    Check(bind && bind->submeshes[0].size() == 3, "sample the bind normal");
+    for (double time : {.125, .5367, 1., .125, .5367, 1.}) {
+        const auto pose = model->EvaluateShared(time, 0, error);
+        Check(pose && error.empty(), "sample a bent triangle");
+        const auto& vertices = pose->submeshes[0];
+        const auto geometric = (vertices[1].position - vertices[0].position)
+                                   .Cross(vertices[2].position - vertices[0].position)
+                                   .Normalized();
+        for (const auto& v : vertices)
+            Check(std::abs(geometric.Dot(v.normal)) > .999999,
+                  "animated normals must follow the deformed geometry");
+        Check(std::abs(bind->submeshes[0][0].normal.Dot(vertices[0].normal)) < .999,
+              "the normal mapping must not freeze the bind normal");
+    }
+}
+
+void SkinInfluences(const fs::path& directory) {
+    auto text = Fixture(true);
+    Replace(text, R"(P:"GeometricTranslation","Vector3D","Vector","",0,0,0)",
+            R"(P:"GeometricTranslation","Vector3D","Vector","",0.125,-0.25,0.0625)");
+    Replace(text, "Indexes:*3 {a:0,1,2} Weights:*3 {a:1,1,1}",
+            "Indexes:*3 {a:0,1,2} Weights:*3 {a:0.75,0.75,0.7500000001}");
+    Replace(text, "Deformer: 4001", R"(
+Model: 3002,"Model::Fixed","LimbNode" {
+ Version:232 Properties70: { P:"Lcl Rotation","Lcl Rotation","","A",0,53,0 }
+}
+Deformer: 4003,"SubDeformer::Fixed","Cluster" {
+ Version:100
+ Indexes:*3 {a:0,1,2} Weights:*3 {a:0.25,0.25,0.2499999999}
+ Transform:*16 {a:1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1}
+ TransformLink:*16 {a:1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1}
+}
+Deformer: 4001)");
+    Replace(text, R"(C:"OO",4002,4001)", R"(C:"OO",4002,4001
+ C:"OO",4003,4001
+ C:"OO",3002,4003
+ C:"OO",3002,0)");
+    for (int variant = 0; variant < 5; ++variant) {
+        auto source = text;
+        if (variant == 1 || variant == 3) {
+            Replace(source, "0.75,0.75,0.7500000001", "0.75,0.75,0.75");
+            Replace(source, "0.25,0.25,0.2499999999", "0.25,0.25,0.25");
+        }
+        if (variant == 1)
+            Replace(source, "Link_DeformAcuracy:50", R"(Link_DeformAcuracy:50
+ SkinningType:"Blend" Indexes:*3 {a:0,1,2} BlendWeights:*3 {a:0,0.7,1})");
+        if (variant == 2)
+            Replace(source, "0.75,0.75,0.7500000001", "1.25,1.25,0.2");
+        if (variant == 4) {
+            Replace(source, "0.75,0.75,0.7500000001", "1e-25,0.75,0.75");
+            Replace(source, "0.25,0.25,0.2499999999", "1e-25,0.25,0.25");
+        }
+        const auto path = directory / "influences.fbx";
+        Write(path, source);
+        std::string error;
+        const auto model = ModelAsset::ReloadFbx(path.string(), error);
+        Check(model && model->submeshes.at(0).bones.size() == 2, "load weighted triangle");
+        // Explicit normals select the independent full ufbx evaluation path.
+        Replace(source, "LayerElementUV:0", R"(LayerElementNormal:0 {
+ Version:101 Name:"" MappingInformationType:"ByPolygonVertex" ReferenceInformationType:"Direct"
+ Normals:*9 {a:0,0,1,0,0,1,0,0,1} }
+ LayerElementUV:0)");
+        Write(path, source);
+        const auto reference = ModelAsset::ReloadFbx(path.string(), error);
+        Check(reference && reference != model, "independent full skin fixture");
+        for (double t : {0., .17123, 1., .501, .17123}) {
+            const auto actual = model->EvaluateShared(t, 0, error);
+            const auto expected = reference->EvaluateShared(t, 0, error);
+            Check(actual && expected && actual->submeshes.at(0).size() == 3 &&
+                      expected->submeshes.at(0).size() == 3,
+                  "evaluate two weighted poses");
+            for (size_t i = 0; i < 3; ++i) {
+                const auto& a = actual->submeshes[0][i].position;
+                const auto& b = expected->submeshes[0][i].position;
+                Check(a.x == b.x && a.y == b.y && a.z == b.z,
+                      "exact weights, blend factors and geometry transforms survive sampling");
+            }
+        }
+    }
+}
+
 void CoordinateConversion(const fs::path& directory) {
     auto text = Fixture(false);
     Replace(text, "P:\"GeometricTranslation\",\"Vector3D\",\"Vector\",\"\",0,0,0", R"(
@@ -331,6 +463,37 @@ void Run(const fs::path& directory, const fs::path& primitives) {
     const auto boneNode = skin->submeshes[0].bones[0].node;
     Check(Near(animated.nodeLocalTransforms[boneNode].position.x, 1),
           "FBX bone animation transform is not exposed");
+    {
+        const auto first = skin->EvaluateShared(.25, 0, error);
+        Check(first && error.empty(), "sample a skinned crowd pose");
+        for (int round = 0; round < 2; ++round) {
+            for (int phase = 0; phase < 12; ++phase)
+                Check(skin->EvaluateShared(phase / 12., 0, error) && error.empty(),
+                      "sample different phases of the same clip");
+        }
+        const auto reused = skin->EvaluateShared(.25, 0, error);
+        Check(reused == first, "repeating crowd phases must reuse the exact immutable pose");
+        std::weak_ptr<const ModelPose> recurring = skin->EvaluateShared(.75, 0, error);
+        auto adjacent = skin->EvaluateShared(std::nextafter(.25, 1.), 0, error);
+        Check(adjacent && adjacent != first, "distinct sample times must never be quantized");
+        Check(skin->EvaluateShared(.33, 0, error) && skin->EvaluateShared(.34, 0, error) &&
+                  !recurring.expired() && skin->EvaluateShared(.75, 0, error) == recurring.lock(),
+              "a recurring phase stays resident without external owners");
+        Check(!skin->EvaluateShared(std::numeric_limits<double>::infinity(), 0, error) &&
+                  !error.empty() && skin->EvaluateShared(.25, 0, error) == first && error.empty(),
+              "failed evaluation preserves every cached phase");
+        std::weak_ptr<const ModelPose> evicted = adjacent;
+        adjacent.reset();
+        for (int i = 0; i < 140; ++i)
+            Check(skin->EvaluateShared((i + .125) / 160., 0, error) != nullptr,
+                  "continuous time sampling");
+        Check(Near(first->nodeLocalTransforms[boneNode].position.x, .5) &&
+                  first->submeshes[0][0].weights[0].weight == 1,
+              "an external owner keeps evicted transforms and weights unchanged");
+        Check(evicted.expired() && recurring.expired() &&
+                  skin->EvaluateShared(.25, 0, error) != first,
+              "the pose cache is bounded");
+    }
     if (!primitives.empty()) {
         size_t count = 0;
         for (const auto& entry : fs::recursive_directory_iterator(primitives)) {
@@ -349,6 +512,9 @@ void Run(const fs::path& directory, const fs::path& primitives) {
           "Malformed FBX was accepted");
     SubmeshesAndTextures(directory);
     MorphTargets(directory);
+    ReplacedClip(directory);
+    AnimatedNormals(directory);
+    SkinInfluences(directory);
     CoordinateConversion(directory);
 }
 

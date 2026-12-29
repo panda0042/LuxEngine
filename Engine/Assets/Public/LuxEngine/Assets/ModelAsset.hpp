@@ -104,6 +104,21 @@ struct ModelPose {
     std::vector<std::vector<Vec3>> deformationPositions{};
 };
 
+struct ModelSkinPalette {
+    std::vector<Mat4> matrices;
+    Vec3 minimum, maximum;
+    size_t vertexCount = 0;
+};
+
+struct ModelSkinningPose {
+    static constexpr size_t MaxFrameSamples = 256;
+    std::vector<ModelTransform> nodeLocalTransforms;
+    std::vector<Mat4> nodeWorldTransforms;
+    std::vector<std::vector<Vec3>> positions, normals;
+    std::vector<ModelSkinPalette> palettes;
+    size_t bytes = 0;
+};
+
 struct ModelPoseOverride {
     uint32 node = 0;
     std::optional<Vec3> position, rotation, scale;
@@ -154,6 +169,17 @@ public:
 
 private:
     friend class Scene;
+    friend class Renderer3D;
+    static ModelSkinPalette ValidateSkin(const ModelSubmesh& part, const std::vector<Mat4>& worlds,
+                                         const std::vector<ModelVertex>& source,
+                                         const std::vector<Vec3>* positions);
+    size_t FbxPoseBytes() const noexcept;
+    size_t SkinJobBytes() const noexcept;
+    size_t PendingSkinVertices(double time, int32 clip, bool includeNormals) const;
+    Ref<ModelSkinningPose> ComputeSkinningPose(double time, int32 clip, bool includeNormals) const;
+    Ref<const ModelSkinningPose> EvaluateSkinningPose(double seconds, int32 clip,
+                                                      bool includeNormals, std::string& error,
+                                                      Ref<ModelSkinningPose> prepared = {}) const;
     bool NodeMatchesMask(size_t node, const std::vector<std::string>& mask) const;
     static Ref<ModelAsset> ReadFbx(const std::string& filepath, std::string& error, bool reload,
                                    int32 requiredSubmesh, bool requireUv,

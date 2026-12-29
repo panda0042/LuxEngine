@@ -38,13 +38,24 @@ STRUCT(MotionVertex)
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
+#if defined(DIRECT3D12)
+MotionVertex VS_MAIN(MotionInput In, SV_InstanceID(uint) instanceId, SV_VertexID(uint) vertexId)
+#else
 MotionVertex VS_MAIN(MotionInput In, SV_InstanceID(uint) instanceId)
+#endif
 {
     INIT_MAIN;
     MotionVertex Out;
-    const float4 local = float4(In.position, 1.0f);
     const uint drawIndex = SceneDrawIndex(instanceId, gDraw.visibility.x);
     Out.drawIndex = drawIndex;
+#if defined(DIRECT3D12)
+    ReadSkinInstance(drawIndex, vertexId, In.position, In.normal, In.vertexData);
+#endif
+#if defined(DIRECT3D12)
+    if (drawIndex != 0u && gSceneDraws[drawIndex].visibility.z > 0.0f)
+        In.previousPosition = In.position;
+#endif
+    const float4 local = float4(In.position, 1.0f);
     Out.uvAlpha = float3(In.uv, In.color.a * InstanceField(float4, drawIndex, albedo).a);
     const float4x4 model = InstanceField(float4x4, drawIndex, model);
     float4 world = mul(model, local);

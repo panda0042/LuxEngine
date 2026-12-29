@@ -25,6 +25,7 @@ Engine/Scene/
 - Assets: CPU 파일 읽기·검증·캐시와 GPU 인터페이스를 통한 업로드.
 - Environment: 환경 이미지 전처리. 렌더러 구현에 의존하지 않는다.
 - Renderer: 2D/3D 렌더링과 The Forge 연결. Assets/RHI/Environment/Platform을 사용한다.
+- `<LuxEngine/Renderer/Renderer3D/StaticInstanceIndex.hpp>`의 `StaticInstanceIndex`는 정적 배치의 중심점을 X축 순으로 정렬한다. `Build`에 넣는 기준점과 `QuerySphere`의 관찰점은 같은 좌표계를 사용한다. 반경보다 거리가 작은 항목의 0부터 시작하는 원래 인덱스를 입력 순으로 반환한다. 같은 위치의 항목도 독립적으로 유지한다. 유효하지 않은 입력은 기존 색인이나 출력 벡터를 바꾸지 않는다. 배치가 변경되면 색인을 다시 만든다.
 - ECS는 Core와 RHI의 값 타입을 사용한다. MeshRendererComponent와 Renderer3D가 공유하는 Material3D는 `<LuxEngine/Renderer/RHI/Material3D.hpp>`에서 선언한다. Scene은 Render3DSettings를 위해 Renderer에 직접 의존한다.
 - Animation과 Audio는 각 기능의 공개 API와 구현을 소유한다.
 - Physics: Qt/Scene과 독립된 Jolt 월드·컴포넌트·접촉 API. 2D와 3D 모두 Jolt를 사용한다. [JoltPhysics.md](JoltPhysics.md) 참고.

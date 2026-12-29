@@ -484,6 +484,7 @@ std::unique_ptr<Scene> Scene::CloneRuntimeState() {
     copy->nextEntityId_ = nextEntityId_;
     copy->sourcePath_ = sourcePath_;
     copy->settings_ = settings_;
+    copy->preparedAssets_ = preparedAssets_;
     copy->referenceIdentities_ = referenceIdentities_;
     copy->entitiesByReferenceIdentity_ = entitiesByReferenceIdentity_;
     ForEachType<SceneComponents>([&]<typename T> {
@@ -581,6 +582,8 @@ bool Scene::ApplyState(Scene& prepared, bool preserveScriptRuntime) {
         return !IsAlive(event.entityA) || !IsAlive(event.entityB);
     });
     modelAssets_.clear();
+    preparedAssets_.swap(prepared.preparedAssets_);
+    prepared.preparedAssets_.clear();
     prepared.modelAssets_.clear();
     prepared.physics2D_.reset();
     prepared.physics3D_.reset();
