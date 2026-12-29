@@ -1,0 +1,10 @@
+Rocky Ridge (Pure Sky)
+Greg Zaal 원본 사진 · Jarod Guest 하늘 편집
+https://polyhaven.com/a/rocky_ridge_puresky
+CC0 1.0 Universal
+https://polyhaven.com/license
+https://creativecommons.org/publicdomain/zero/1.0/
+
+위 CC0 고지는 Poly Haven에서 배포한 rocky_ridge_puresky_4k.hdr에만 적용한다.
+Daylight.cube와 Sunset.cube는 samples/TidalCove/BuildGrade.py로 생성한
+Tidal Cove 전용 17×17×17 색 변환표다. impact.wav는 이 샘플을 위해 합성한 효과음이다.

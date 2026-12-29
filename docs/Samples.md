@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `samples/AsterRidge/` | `SampleAsterRidge` | 고산 지형·숲, 체적 안개, 관측소, 자유 비행과 자동 카메라 |
 | `samples/Haeundae/` | `SampleHaeundae` | 해운대 해변, 도시 지형, 쇄파와 부력 |
-| `samples/TidalCove/` | `SampleTidalCove` | 젖은 모래, 낱알 파쇄와 퇴적, 해안 거품, 수중 굴절 |
+| `samples/TidalCove/` | `SampleTidalCove` | 젖은 모래, 낱알 파쇄와 퇴적, 해안 거품, 암초의 쇄파, 낮과 노을, 수중 굴절 |
 | `samples/LakesideOcean/` | `SampleLakesideOcean` | 노스라이트 곶, FFT 수면, 등대, 부력과 동적 기상 |
 | `samples/CargoYard/` | `SampleCargoYard` | 화물 구역 스트리밍, 동적 상자, 3D 캐릭터 이동과 검수 |
 | `samples/FrontierCounty/` | `SampleFrontierCounty` | 호숫가 월드와 렌더링 디버그 패널. `--smoke-test`로 패널 닫기, 이동, 다시 열기를 24프레임 동안 검사 |
@@ -33,7 +33,7 @@ Visual Studio 같은 다중 구성 생성기는 `cmake --build build --config De
 
 `SampleHaeundae --size 1920x1080 --uncapped`로 연다. 1~9로 시점을 바꾸고 5로 조개껍데기와 모래 입자, 9로 물이 빠진 자리를 본다. F는 해변 상공에서 수면으로 내려오는 자동 비행, G는 한낮·노을·구름 전환, M은 파도 소리다. [재현 방법과 참고 자료](../samples/Haeundae/README.md)에 세부 설정과 적용 범위를 정리했다.
 
-`SampleTidalCove --sand`로 돌이 모래에 닿는 순간을 확대한다. 4는 해안 거품, 5는 돌 충돌, 6은 한 덩어리에서 갈라지는 여덟 낱알을 보여준다. [Tidal Cove 안내서](../samples/TidalCove/README.md)에 촬영 방법과 물리 모델의 범위를 정리했다.
+`SampleTidalCove --sand`로 돌이 모래에 닿는 순간을 확대한다. 4는 해안 거품, 5는 돌 충돌, 6은 한 덩어리에서 갈라지는 여덟 낱알을 보여준다. `--reef`로 암초를 열고 T 키로 낮과 노을을 전환한다. [Tidal Cove 안내서](../samples/TidalCove/README.md)에 촬영 방법과 물리 모델의 범위를 정리했다.
 
 ## Frontier County
 

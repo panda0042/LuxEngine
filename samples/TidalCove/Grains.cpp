@@ -1,5 +1,6 @@
 #include "Cove.hpp"
 #include <algorithm>
+#include <numbers>
 #include <numeric>
 #include <stdexcept>
 
@@ -57,13 +58,7 @@ void WriteGrain(Vertex3D* dst, const SandGrain& g, std::span<const Vec3> shape =
 SandSupport World::Support(double x, double z) const {
     if (sites.empty())
         return {Bed(x, z)};
-    const auto cell = [&](double v) {
-        if (std::abs(v) < 3.32)
-            return int(v / Spacing + Grid::Side / 2);
-        const auto it = std::upper_bound(axis.begin(), axis.end(), v);
-        return std::clamp(int(it - axis.begin()) - 1, 0, Grid::Side - 2);
-    };
-    const int i = cell(x), j = cell(z + 1.47);
+    const int i = Cell(x), j = Cell(z + 1.47);
     const double dx = axis[i + 1] - axis[i], dz = axis[j + 1] - axis[j];
     const double u = std::clamp((x - axis[i]) / dx, 0., 1.);
     const double v = std::clamp((z + 1.47 - axis[j]) / dz, 0., 1.);
@@ -115,6 +110,7 @@ void World::StepGrains(double dt) {
     particles.Collect([this](const SandGrain& g) {
         if (!bed.Deposit(g.position.x, g.position.z, g.Volume()))
             return false;
+        deformed = true;
         suspendedVolume -= g.Volume();
         return true;
     });
@@ -283,6 +279,97 @@ void World::PrepareGrains(GpuDevice& gpu, Vec3 eye) {
                 write(grain.Part(i));
     }
     flush();
+}
+
+void World::BuildStrand(GpuDevice& gpu) {
+    std::vector<Vertex3D> vertices;
+    std::vector<uint32> indices;
+    constexpr double tau = 2 * std::numbers::pi;
+    for (uint32 k = 0; k < 1650; ++k) {
+        const uint32 seed = k * 37 + 44101;
+        const auto value = [seed](uint32 channel) { return MineralHash(seed + channel); };
+        const double x = 9.8 * value(0) - 4.8;
+        const double line = .68 + .17 * std::sin(1.58 * x) + .075 * std::sin(3.92 * x);
+        const double z = k % 3 ? line + .68 * (value(1) + value(2) - 1.) : 2.45 * value(1) - .53;
+        const auto ground = Support(x, z);
+        const bool shell = k % 31 == 0;
+        const double size = shell ? .011 + .022 * value(4) : .0018 + .0084 * std::pow(value(3), 3.);
+        const double yaw = tau * value(5);
+        const auto normal = ground.normal.Normalized();
+        const auto side = normal.Cross({std::sin(yaw), 0, std::cos(yaw)}).Normalized();
+        const auto along = side.Cross(normal);
+        const Vec3 anchor{x, ground.height, z};
+        if (std::ranges::any_of(pebbles, [&](const Pebble& stone) {
+                const auto d = anchor - Vec3{stone.p.x, ground.height, stone.p.z};
+                return d.Dot(d) < (stone.scale + size) * (stone.scale + size);
+            }))
+            continue;
+        const auto start = uint32(vertices.size());
+        if (!shell) {
+            const double tone = .045 + .49 * std::pow(value(6), 1.83);
+            const double warmth = value(7);
+            const double squash = .42 + .52 * value(8);
+            for (size_t n = 0; n < Shape.size(); ++n) {
+                const auto& p = Shape[n];
+                const auto d = side * p.x + normal * (.5 * p.y) + along * (squash * p.z);
+                const double r = size * (.395 + .124 * value(10 + uint32(n)));
+                const double brightness = tone * (.86 + .2 * value(22 + uint32(n)));
+                vertices.push_back(
+                    {anchor + d * r,
+                     d.Normalized(),
+                     {},
+                     {float(brightness * (.94 + .31 * warmth)), float(brightness * .91),
+                      float(brightness * (1. - .47 * warmth)), 1}});
+            }
+            for (const auto n : Faces)
+                indices.push_back(start + n);
+            continue;
+        }
+
+        constexpr int rings = 7, steps = 36;
+        const double warmth = value(6);
+        const double ribs = 8 + std::floor(5 * value(7));
+        for (int row = 0; row <= rings; ++row) {
+            const double t = double(row) / rings;
+            for (int col = 0; col <= steps; ++col) {
+                const double s = 2. * col / steps - 1.;
+                const double groove = std::cos(s * tau * .5 * ribs);
+                const double radius = .13 + t * (1.37 + .05 * groove);
+                const double arch = std::sin(std::numbers::pi * t);
+                const double elevation =
+                    .40 * arch * (1 - .73 * s * s) + .045 * groove * t - .04 - .062 * s * s;
+                const auto p =
+                    anchor + (side * (radius * std::sin(s * .91)) +
+                              along * (radius * std::cos(s * .91) - .69) + normal * elevation) *
+                                 size;
+                const double band = .65 + .13 * groove + .14 * t + .065 * std::cos(21 * t);
+                vertices.push_back({p,
+                                    normal,
+                                    {},
+                                    {float(band), float(band * (.57 + .29 * warmth)),
+                                     float(band * (.37 + .39 * warmth)), 1}});
+                if (row && col) {
+                    const auto d = uint32(vertices.size() - 1);
+                    const auto a = d - (steps + 2);
+                    indices.insert(indices.end(), {a, d - 1, a + 1, a + 1, d - 1, d});
+                }
+            }
+        }
+        for (int row = 0; row <= rings; ++row) {
+            for (int col = 0; col <= steps; ++col) {
+                const uint32 id = start + row * (steps + 1) + col;
+                const auto du =
+                    vertices[id + (col < steps)].position - vertices[id - (col > 0)].position;
+                const auto dv = vertices[id + (row < rings) * (steps + 1)].position -
+                                vertices[id - (row > 0) * (steps + 1)].position;
+                const Vec3 n = dv.Cross(du);
+                if (n.Dot(n) > 1.e-22)
+                    vertices[id].normal = n * (1 / std::sqrt(n.Dot(n)));
+            }
+        }
+    }
+    if (!strand.Upload(&gpu, vertices, indices))
+        throw std::runtime_error("조개와 잔자갈 메시 생성 실패");
 }
 
 void World::DrawField(Renderer3D::Context& renderer, const PerspectiveCamera& camera) {

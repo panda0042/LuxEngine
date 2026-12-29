@@ -212,7 +212,7 @@ if(LUX_BUILD_TESTS)
             set(_grains_scene "${CMAKE_SOURCE_DIR}/samples/TidalCove/TidalCoveGrains.lux")
             add_test(NAME Editor_tidal_grains COMMAND LuxBasicModelUiTests tidal-grains "${_grains_scene}")
             add_test(NAME Runtime_tidal_grains COMMAND LuxPlayer "${_grains_scene}" --frames 120 --size 960 540)
-            foreach(_mode IN ITEMS Ocean Field)
+            foreach(_mode IN ITEMS Ocean Field Reef Sunset)
                 string(TOLOWER "${_mode}" _mode_id)
                 set(_layer_scene "${CMAKE_SOURCE_DIR}/samples/TidalCove/TidalCove${_mode}.lux")
                 add_test(NAME Editor_tidal_${_mode_id} COMMAND LuxBasicModelUiTests tidal-${_mode_id} "${_layer_scene}")
@@ -220,6 +220,7 @@ if(LUX_BUILD_TESTS)
             endforeach()
             set_tests_properties(Editor_tidal_cove Runtime_tidal_cove Editor_tidal_grains Runtime_tidal_grains
                 Editor_tidal_field Runtime_tidal_field Editor_tidal_ocean Runtime_tidal_ocean
+                Editor_tidal_reef Runtime_tidal_reef Editor_tidal_sunset Runtime_tidal_sunset
                 PROPERTIES LABELS "gpu;sample;water"
                 TIMEOUT 240 WORKING_DIRECTORY "$<TARGET_FILE_DIR:LuxPlayer>"
                 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIO_DRIVER=dummy;SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0")

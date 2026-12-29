@@ -1,6 +1,7 @@
 #include "Cove.hpp"
 #include <LuxEngine/Assets/AssetManager.hpp>
 #include <LuxEngine/Assets/ModelAsset.hpp>
+#include <LuxEngine/Renderer/Renderer3D/StaticInstanceIndex.hpp>
 #include <SDL3/SDL_filesystem.h>
 #include <algorithm>
 #include <numbers>
@@ -18,6 +19,16 @@ double Hash(int n) {
 double smooth(double x) {
     x = std::clamp(x, 0., 1.);
     return x * x * (3 - 2 * x);
+}
+
+double Turbulence(double x, double y) {
+    const int i = int(std::floor(x)), j = int(std::floor(y));
+    const double u = smooth(x - i), v = smooth(y - j);
+    const auto row = [&](int k) {
+        const int n = i + 173 * k;
+        return std::lerp(Hash(n), Hash(n + 1), u);
+    };
+    return std::lerp(row(j), row(j + 1), v);
 }
 
 void require(bool ok, const std::string& error) {
@@ -111,26 +122,53 @@ Render3DSettings Lighting() {
     return s;
 }
 
-Render3DSettings OceanLighting() {
+Render3DSettings OceanLighting(bool sunset, bool enhanced) {
     auto s = Lighting();
     s.dynamicAtmosphere = false;
     s.environmentPath =
-        Path(AssetRoot() / "HaeundaeSky/kloofendal_48d_partly_cloudy_puresky_4k.hdr");
-    s.environmentRotation = -115.f;
-    s.environmentIntensity = 1.09f;
-    s.environmentColor = {.26, .42, .6};
-    s.waterReflection = {s.environmentPath, s.environmentRotation, .83f, 512, true};
-    const double az = ToRadians(34.233 + s.environmentRotation);
-    const double el = ToRadians(47.856);
+        Path(AssetRoot() / (sunset ? "TidalCove/rocky_ridge_puresky_4k.hdr"
+                                   : "HaeundaeSky/kloofendal_48d_partly_cloudy_puresky_4k.hdr"));
+    s.environmentRotation = sunset ? -130.f : -115.f;
+    s.environmentIntensity = sunset ? .39f : .96f;
+    s.environmentColor = sunset ? Vec3{.33, .39, .51} : Vec3{.24, .43, .64};
+    s.waterReflection = {s.environmentPath, s.environmentRotation, sunset ? .41f : .79f, 512, true};
+    const double az = ToRadians((sunset ? 50.079 : 34.233) + s.environmentRotation);
+    const double el = ToRadians(sunset ? 5.795 : 47.856);
     s.sun = {{-std::cos(el) * std::cos(az), -std::sin(el), -std::cos(el) * std::sin(az)},
-             {1., .957, .898},
-             5.22f};
-    s.colorGrade.saturation = 1.09f;
-    s.colorGrade.contrast = 1.105f;
-    s.bloomIntensity = .064f;
-    s.bloomFireflySuppression = .31f;
-    s.localExposure = .14f;
-    s.vignette = .072f;
+             sunset ? Vec3{1., .454, .217} : Vec3{1., .913, .798},
+             sunset ? 4.65f : 6.1f};
+    s.shadowLightAngularRadius = .0047f;
+    if (!enhanced) {
+        s.colorGrade.saturation = 1.09f;
+        s.colorGrade.contrast = 1.105f;
+        s.bloomIntensity = .064f;
+        s.bloomFireflySuppression = .31f;
+        s.localExposure = .14f;
+        s.vignette = .072f;
+        return s;
+    }
+    s.temporalSharpness = .24f;
+    s.localExposure = sunset ? .31f : .22f;
+    s.bloomIntensity = sunset ? .084f : .068f;
+    s.bloomRadius = sunset ? 1.32f : .95f;
+    s.bloomScatter = sunset ? .74f : .59f;
+    s.bloomFireflySuppression = sunset ? .5f : .68f;
+    s.vignette = sunset ? .09f : .06f;
+    s.colorGrade.temperatureK = sunset ? 7850.f : 6720.f;
+    s.colorGrade.shadows = sunset ? std::array{-.13f, .01f, .28f} : std::array{-.07f, .08f, .15f};
+    s.colorGrade.midtones =
+        sunset ? std::array{.22f, .045f, -.02f} : std::array{-.02f, .053f, .018f};
+    s.colorGrade.highlights =
+        sunset ? std::array{.005f, -.2f, -.32f} : std::array{-.08f, -.17f, -.245f};
+    s.colorGrade.saturation = sunset ? 1.12f : 1.06f;
+    s.colorGrade.vibrance = sunset ? .23f : .245f;
+    s.colorGrade.contrast = sunset ? 1.12f : 1.14f;
+    s.colorGrade.gamma =
+        sunset ? std::array{1.15f, 1.12f, 1.10f} : std::array{1.03f, 1.045f, 1.07f};
+    s.colorGrade.lift = {.001f, .003f, .006f};
+    s.colorGradingLut =
+        Path(AssetRoot() / (sunset ? "TidalCove/Sunset.cube" : "TidalCove/Daylight.cube"));
+    s.colorGradingStrength = sunset ? .94f : .81f;
     return s;
 }
 
@@ -138,11 +176,11 @@ void World::SetOcean(bool active) {
     Reset();
     ocean = active;
     if (ocean) {
-        require(swell.Configure({3.6, .64, .17}), "해안 너울 설정 실패");
-        seaPaint.albedoColor = {.012f, .195f, .262f, 1};
-        seaPaint.roughness = .077f;
-        seaPaint.normalScale = .45f;
-        seaPaint.water->absorption = {.76, .204, .132};
+        require(swell.Configure({3.6, .74, .17}), "해안 너울 설정 실패");
+        seaPaint.albedoColor = {.008f, .216f, .271f, 1};
+        seaPaint.roughness = .068f;
+        seaPaint.normalScale = .50f;
+        seaPaint.water->absorption = {.87, .196, .142};
         film.Reset();
         filmTime = -1;
         UpdateFilm();
@@ -158,21 +196,29 @@ bool World::IsOcean() const {
     return ocean;
 }
 
-void World::Grid::Update(GpuDevice& gpu) {
+void World::Grid::Normals(RowJobs& workers) {
     const int n = Side;
-    for (int j = 0; j < n; j++)
-        for (int i = 0; i < n; i++) {
-            const int k = j * n + i;
-            const auto u = v[k + (i < n - 1)].position - v[k - (i > 0)].position;
-            const auto w = v[k + (j < n - 1) * n].position - v[k - (j > 0) * n].position;
-            v[k].normal = w.Cross(u).Normalized();
-        }
+    const int rows = int(v.size() / n);
+    workers.Run(0, rows, [&](int begin, int end) {
+        for (int j = begin; j < end; j++)
+            for (int i = 0; i < n; i++) {
+                const int k = j * n + i;
+                const auto u = v[k + (i < n - 1)].position - v[k - (i > 0)].position;
+                const auto w = v[k + (j < rows - 1) * n].position - v[k - (j > 0) * n].position;
+                const auto normal = w.Cross(u).Normalized();
+                v[k].normal = normal.Dot(normal) < .5 ? Up : normal;
+            }
+    });
+}
+
+void World::Grid::Sync(GpuDevice& gpu) {
+    const int n = Side;
     if (mesh.IsValid()) {
         require(mesh.UpdateVertices(v), "해안 메시 갱신 오류");
         return;
     }
     std::vector<uint32> idx;
-    for (uint32 j = 0; j < n - 1; j++)
+    for (uint32 j = 0; j + 1 < v.size() / n; j++)
         for (uint32 i = 0; i < n - 1; i++) {
             uint32 k = j * n + i;
             idx.insert(idx.end(), {k, k + n, k + 1, k + 1, k + n, k + n + 1});
@@ -180,7 +226,9 @@ void World::Grid::Update(GpuDevice& gpu) {
     require(mesh.UploadStreamed(&gpu, v, idx), "해안 격자 초기화 실패");
 }
 
-void World::Init(GpuDevice& gpu) {
+void World::InitSimulation() {
+    jobs = std::make_unique<RowJobs>();
+    seaPaint = WaterSurface::MakeMaterial();
     for (int i = 0; i < Grid::Side; ++i) {
         const double s = (i - Grid::Side / 2) * Spacing;
         const double a = std::max(0., std::abs(s) - 3.33);
@@ -188,11 +236,27 @@ void World::Init(GpuDevice& gpu) {
     }
     sites.resize(Grid::Side * Grid::Side);
     for (int j = 0; j < Grid::Side; ++j)
-        for (int i = 0; i < Grid::Side; ++i)
-            sites[j * Grid::Side + i] = SampleSite(axis[i], axis[j] - 1.47);
+        for (int i = 0; i < Grid::Side; ++i) {
+            auto& site = sites[j * Grid::Side + i];
+            site = SampleSite(axis[i], axis[j] - 1.47);
+            const double x = axis[i], z = axis[j] - 1.47;
+            site.shade = .57 * std::sin(3.6 * x + z * 9.4 + std::cos(x * 1.7)) +
+                         .28 * std::cos(z * 15.7 - 4.7 * x) + .15 * std::sin(z * 34 + 15.6 * x);
+        }
+    sand.v.resize(sites.size());
+    water.v.resize(sites.size());
+    sources.resize(OpenWaterSources);
+    for (int i = 0; i < int(sources.size()); ++i)
+        sources[i] = {Hash(i + 9401) * 10 - 5, -1.18 - Hash(i + 674) * 4.45, Hash(i + 87) * .51};
+    InitReef();
+    InitSpray();
     contacts.resize(Grid::Side * WetRows);
     require(film.Configure(Grid::Side, WetRows, Spacing), "해안 수막 초기화 실패");
     Reset();
+}
+
+void World::Init(GpuDevice& gpu) {
+    InitSimulation();
     auto assets = AssetRoot();
     auto coast = assets / "TropicalCoast";
     auto sandRoot = coast / "BeachSand";
@@ -220,6 +284,14 @@ void World::Init(GpuDevice& gpu) {
     upload(1, tile.normal, Mip::NormalVariance);
     upload(2, tile.roughness, Mip::PerceptualRoughness);
     sandPaint.surface.emplace().detailScale = float(1. / (.77 * tile.widthMetres));
+    wetSandPaint = sandPaint;
+    wetSandPaint.terrainLayer.emplace().baseColorTexture = Path(sandRoot / "albedo.jpg");
+    wetSandPaint.terrainLayer->roughnessTexture = sandPaint.roughnessTexture;
+    wetSandPaint.normalScale = .82f;
+    const std::array<uint8, 4> polished{44, 44, 44, 255};
+    require(wetRoughness.Initialize(&gpu, 1, 1, polished.data(), TextureFilter::Linear,
+                                    TextureColorSpace::Linear),
+            "젖은 모래 거칠기 초기화 실패");
     int w = 0, h = 0;
     std::vector<uint8> bytes;
     require(AssetManager::DecodeTextureCpu(Path(sandRoot / "albedo.jpg"), w, h, bytes) &&
@@ -233,14 +305,11 @@ void World::Init(GpuDevice& gpu) {
                     &gpu, w, h, bytes.data(), TextureFilter::Linear, TextureColorSpace::Linear,
                     {true, TextureAddressMode::Repeat, true, true, TextureMipSemantic::NormalMean}),
             "잔물결 맵을 읽을 수 없습니다.");
-    seaPaint = WaterSurface::MakeMaterial();
     seaPaint.albedoColor = {.019f, .158f, .187f, 1};
     seaPaint.roughness = .089f;
     seaPaint.normalScale = .33f;
     seaPaint.water->absorption = {.61, .215, .14};
     seaPaint.doubleSided = true;
-    sand.v.resize(Grid::Side * Grid::Side);
-    water.v.resize(sand.v.size());
     for (int i = 0; i < 2; i++) {
         const auto folder = coast / (i ? "Rock07" : "Boulder01");
         const std::string n = i ? "rock_07" : "boulder_01";
@@ -274,6 +343,11 @@ void World::Init(GpuDevice& gpu) {
     stonePaint.normalTexture = Path(assets / "TropicalRock/normal.png");
     stonePaint.albedoColor = {1.87f, 2.08f, 2.49f, 1};
     stonePaint.motionInstance = 101;
+    InitParticles(gpu);
+    BuildStrand(gpu);
+}
+
+void World::InitReef() {
     pebbles = {{{4.75, 0, -.29}, 1.32, .5, 0},  {{4.33, 0, -1.48}, .76, 1.31, 1},
                {{3.43, 0, -.61}, .33, -.54, 0}, {{3.68, 0, .54}, .55, -.3, 1},
                {{3.07, 0, .77}, .24, 2.4, 0},   {{2.71, 0, .21}, .17, .71, 1},
@@ -290,7 +364,48 @@ void World::Init(GpuDevice& gpu) {
                            .56 + Hash(i) * 1.7,
                            Hash(i + 37) * 6,
                            i % 2});
-    bytes.resize(128 * 128 * 4);
+    reef = {{{12.4, -.72, -14.1}, 3.1, 1.2, 0},  {{16.5, -.64, -16.3}, 4.3, .45, 1},
+            {{10.3, -.32, -13.7}, 1.52, 3.2, 1}, {{8.87, -.74, -12.8}, 1.45, 2.7, 0},
+            {{7.23, -.63, -12.4}, 1.11, .4, 1},  {{5.8, -.62, -10.8}, 1.12, 1.6, 0},
+            {{20.6, -1.1, -17.2}, 6.3, 3.4, 0},  {{25.3, -1.6, -19.7}, 7.1, 4.4, 1},
+            {{33.2, -1.1, -20.7}, 9.5, 1.6, 0},  {{2.05, -.22, -2.64}, .76, .51, 0},
+            {{2.77, -.28, -2.88}, .61, 1.45, 1}, {{3.15, -.30, -2.18}, .58, 2.65, 0},
+            {{3.56, -.15, -2.06}, .84, 1.37, 1}, {{-4.9, -.68, -9.3}, 1.37, 2.1, 1},
+            {{-5.9, -.48, -9.65}, 1.8, .37, 0},  {{-6.82, -.51, -8.35}, 1.31, .65, 1}};
+    std::vector<Vec3> centers;
+    centers.reserve(sites.size());
+    for (double z : axis)
+        for (double x : axis)
+            centers.emplace_back(x, 0, z - 1.47);
+    StaticInstanceIndex grid;
+    require(grid.Build(centers), "해안 격자 색인 생성 실패");
+    std::vector<uint32> nearby;
+    const auto influence = [&](const Pebble& stone) {
+        if (stone.scale < .075 || stone.p.z > 1.2)
+            return;
+        const Vec3 anchor{stone.p.x, 0, stone.p.z};
+        const double radius = stone.scale;
+        const double width = radius * .57 + .105;
+        require(grid.QuerySphere(anchor, radius + width * 1.6, nearby), "암초 영향 범위 오류");
+        for (const auto id : nearby) {
+            const auto delta = centers[id] - anchor;
+            const double distance = std::sqrt(delta.Dot(delta));
+            auto& site = sites[id];
+            const double edge = radius * (.89 + .105 * site.shade);
+            const double ring = 1 - smooth(std::abs(distance - edge) / width);
+            site.reef = std::max(site.reef, ring * smooth(radius / .26));
+        }
+    };
+    std::ranges::stable_sort(pebbles, {}, &Pebble::type);
+    std::ranges::stable_sort(reef, {}, &Pebble::type);
+    for (const auto& stone : pebbles)
+        influence(stone);
+    for (const auto& stone : reef)
+        influence(stone);
+}
+
+void World::InitParticles(GpuDevice& gpu) {
+    std::vector<uint8> bytes(128 * 128 * 4);
     for (int j = 0; j < 128; j++)
         for (int i = 0; i < 128; i++) {
             const double x = (i - 63.5) / 64., z = (j - 63.5) / 64.;
@@ -301,6 +416,21 @@ void World::Init(GpuDevice& gpu) {
     require(soft.Initialize(&gpu, 128, 128, bytes.data(), TextureFilter::Linear,
                             TextureColorSpace::Linear),
             "부유물 텍스처 업로드 실패");
+    for (int j = 0; j < 128; ++j) {
+        for (int i = 0; i < 128; ++i) {
+            const double u = (i - 63.5) / 64., v = (j - 63.5) / 64.;
+            const double x = u + .16 * Turbulence(v * 6.5, u * 4.3);
+            const double y = v - .15 * Turbulence(u * 5.8, v * 4.7);
+            const double density = .34 * Turbulence(7 * x, 5 * y) +
+                                   .29 * Turbulence(13 * y, 17 * x) +
+                                   .21 * Turbulence(27 * x, 33 * y) + .16 * Hash(j * 128 + i);
+            const double falloff = smooth(1 - u * u - v * v);
+            bytes[(j * 128 + i) * 4 + 3] = uint8(255 * falloff * smooth((density - .34) * 3.1));
+        }
+    }
+    require(aerosol.Initialize(&gpu, 128, 128, bytes.data(), TextureFilter::Linear,
+                               TextureColorSpace::Linear, {true, TextureAddressMode::Repeat, true}),
+            "물안개 텍스처 업로드 실패");
     const std::array<Vertex3D, 4> quad{{{{-1, -1, 0}, {0, 0, 1}, {0, 1}},
                                         {{1, -1, 0}, {0, 0, 1}, {1, 1}},
                                         {{1, 1, 0}, {0, 0, 1}, {1, 0}},
@@ -314,6 +444,16 @@ void World::Init(GpuDevice& gpu) {
         indices.insert(indices.end(), {k, k + 1, k + 2, k, k + 2, k + 3});
     }
     require(sedimentMesh.UploadStreamed(&gpu, sedimentVertices, indices), "부유 입자 초기화 실패");
+    const size_t capacity =
+        sources.size() - OpenWaterSources + (OpenWaterSources + 4) / 5 + 3 * Grid::Side;
+    indices.clear();
+    mistVertices.clear();
+    for (uint32 i = 0; i < capacity; ++i) {
+        const auto k = i * 4;
+        mistVertices.insert(mistVertices.end(), quad.begin(), quad.end());
+        indices.insert(indices.end(), {k, k + 1, k + 2, k, k + 2, k + 3});
+    }
+    require(mistMesh.UploadStreamed(&gpu, mistVertices, indices), "물안개 초기화 실패");
 }
 
 void World::UpdateSwell() {
@@ -323,7 +463,12 @@ void World::UpdateSwell() {
     for (size_t i = 0; i < axis.size(); ++i)
         offshore[i] = 1.47 - axis[i];
     waveGrid.resize(axis.size() * axis.size());
-    require(swell.SampleGrid(axis, offshore, time, waveGrid), "너울 격자 계산 실패");
+    jobs->Run(0, Grid::Side, [&](int begin, int end) {
+        const auto rows = std::span(offshore).subspan(begin, end - begin);
+        const auto out =
+            std::span(waveGrid).subspan(begin * axis.size(), rows.size() * axis.size());
+        require(swell.SampleGrid(axis, rows, time, out), "너울 격자 계산 실패");
+    });
     waveTime = time;
 }
 
@@ -333,105 +478,156 @@ void World::UpdateFilm() {
     UpdateSwell();
     const double dt = std::min(.25, time - filmTime);
     const auto history = film.Cells();
-    for (int j = FilmStart(); j < FirstWetRow + WetRows; ++j) {
-        const double z = axis[j] - 1.47;
-        const double dz = Spacing / (axis[j + 1] - axis[j]);
-        for (int i = 0; i < Grid::Side; ++i) {
-            const double x = axis[i];
-            const auto k = (j - FirstWetRow) * Grid::Side + i;
-            const auto& site = sites[j * Grid::Side + i];
-            const double delta = bed.Height(x, z);
-            const double depth =
-                Surface(site, x, z, ocean ? &waveGrid[j * Grid::Side + i] : nullptr) -
-                site.bedHeight - delta;
-            const double turbulence = 1 - smooth((depth - .021) / .069);
-            const double rise = (depth - history[k].previousDepth) / dt;
-            const double drift = std::clamp(rise * 1.8, -.33, .46) * smooth(depth / .019) *
-                                 (1 - smooth((depth - .035) / .18));
-            const double breaker = ocean ? waveGrid[j * Grid::Side + i].foam : 0.;
-            const double bore = ocean ? .41 * breaker * waveGrid[j * Grid::Side + i].speed : 0.;
-            contacts[k] = {depth,
-                           std::max(0., -delta),
-                           turbulence,
-                           {.065 * breaker, (drift + bore) * dz},
-                           breaker};
+    jobs->Run(FilmStart(), FirstWetRow + WetRows, [&](int begin, int end) {
+        for (int j = begin; j < end; ++j) {
+            const double z = axis[j] - 1.47;
+            const double dz = Spacing / (axis[j + 1] - axis[j]);
+            for (int i = 0; i < Grid::Side; ++i) {
+                const double x = axis[i];
+                const auto k = (j - FirstWetRow) * Grid::Side + i;
+                const auto& site = sites[j * Grid::Side + i];
+                const double delta = deformed ? bed.Height(x, z) : 0.;
+                const double depth =
+                    Surface(site, x, z, ocean ? &waveGrid[j * Grid::Side + i] : nullptr) -
+                    site.bedHeight - delta;
+                const double turbulence = 1 - smooth((depth - .021) / .069);
+                const double rise = (depth - history[k].previousDepth) / dt;
+                const double drift = std::clamp(rise * 1.8, -.33, .46) * smooth(depth / .019) *
+                                     (1 - smooth((depth - .035) / .18));
+                const double waveFoam = ocean ? waveGrid[j * Grid::Side + i].foam : 0.;
+                const double rebound = ocean ? site.reef * smooth(depth / .08) *
+                                                   (.26 + .74 * smooth((rise + .32) / 1.08))
+                                             : 0.;
+                const double aeration = std::min(1., waveFoam + .57 * rebound);
+                const double bore =
+                    ocean ? .41 * aeration * waveGrid[j * Grid::Side + i].speed : 0.;
+                contacts[k] = {depth,
+                               std::max(0., -delta),
+                               turbulence,
+                               {.065 * aeration, (drift + bore) * dz},
+                               aeration};
+            }
         }
-    }
+    });
     require(film.Advance(dt, contacts), "해안 수막 계산 실패");
     filmTime = time;
 }
 
-void World::Terrain(GpuDevice& gpu) {
-    if ((terrainTime == time || (fractureSite && terrainTime >= 0)) && sand.mesh.IsValid() &&
-        water.mesh.IsValid())
+std::span<const Vertex3D> World::WaterVertices() const {
+    return water.v;
+}
+
+void World::EvaluateTerrain() {
+    if (evaluatedTime == time || (fractureSite && evaluatedTime >= 0))
         return;
+    require(!sites.empty(), "해안 격자가 준비되지 않았습니다");
     UpdateSwell();
     const auto history = film.Cells();
     const double age = time - entry.time;
     const double impact = age >= 0 && age < 2.6 ? std::exp(-2 * age) : 0.;
     const ShoreFilm dry{};
-    peakFoamThickness = 0;
-    for (int j = 0; j < Grid::Side; j++) {
-        const double z = axis[j] - 1.47;
-        const bool inFilm = j >= FilmStart() && j < FirstWetRow + WetRows;
-        for (int i = 0; i < Grid::Side; i++) {
-            const double x = axis[i];
-            const int k = j * Grid::Side + i;
-            auto& floor = sand.v[k];
-            auto& sea = water.v[k];
-            const double delta = bed.Height(x, z);
-            const double height = sites[k].bedHeight + delta;
-            const auto& f = inFilm ? history[k - FirstWetRow * Grid::Side] : dry;
-            const double surface = inFilm && time == filmTime
-                                       ? height + f.previousDepth
-                                       : Surface(sites[k], x, z, ocean ? &waveGrid[k] : nullptr);
-            double wet = std::max(f.wetness, 1 - smooth((height - .025) / .113));
-            double shade = (1 - .405 * wet) * (1. + std::clamp(delta * 2.3, -.30, .14));
-            floor.position = {x, height, z};
-            floor.color = {float(1.08 * shade), float(.97 * shade), float(.864 * shade), 1};
-            floor.texCoords = {x * .77, z * .77};
-            double level = surface;
-            if (f.retainedDepth > .002)
-                level = std::max(level, height + f.retainedDepth);
-            const double depth = level - height;
-            double foam = f.foam * (ocean ? .49 : 1.04);
-            if (ocean) {
-                const auto& crest = waveGrid[k];
-                const double streak = .71 + .21 * std::sin(7.3 * x - z * 3.1 + time) +
-                                      .13 * std::cos(13.1 * x + 11 * z + 2 * time);
-                foam = std::max(foam, crest.foam * streak + .22 * crest.spray);
-                const double reefDistance = std::hypot(x - 2.12, z + 2.55);
-                foam += (.11 + .58 * crest.foam) * (1 - smooth(std::abs(reefDistance - .56) / .44));
+    std::array<double, Grid::Side> peak{};
+    const bool updateBed = deformed || evaluatedTime < 0;
+    jobs->Run(0, Grid::Side, [&](int begin, int end) {
+        for (int j = begin; j < end; j++) {
+            const double z = axis[j] - 1.47;
+            const bool inFilm = j >= FilmStart() && j < FirstWetRow + WetRows;
+            for (int i = 0; i < Grid::Side; i++) {
+                const double x = axis[i];
+                const int k = j * Grid::Side + i;
+                auto& floor = sand.v[k];
+                auto& sea = water.v[k];
+                const double delta = deformed ? bed.Height(x, z) : 0.;
+                const double height = sites[k].bedHeight + delta;
+                const auto& f = inFilm ? history[k - FirstWetRow * Grid::Side] : dry;
+                const double surface =
+                    inFilm && time == filmTime
+                        ? height + f.previousDepth
+                        : Surface(sites[k], x, z, ocean ? &waveGrid[k] : nullptr);
+                double wet = std::max(f.wetness, 1 - smooth((height - .025) / .113));
+                double shade = (1 - .405 * wet) * (1. + std::clamp(delta * 2.3, -.30, .14));
+                if (updateBed) {
+                    floor.position = {x, height, z};
+                    floor.texCoords = {x * .77, z * .77};
+                }
+                if (ocean) {
+                    const double saturation = smooth((wet - .32) / .63);
+                    const double glaze = smooth((wet - .78 + .021 * sites[k].shade) / .22);
+                    const double tone = (1.01 + .065 * sites[k].shade) * (1 - .55 * saturation);
+                    floor.color = {float(1.065 * tone), float(.981 * tone), float(.866 * tone),
+                                   float(1. - glaze)};
+                } else {
+                    floor.color = {float(1.08 * shade), float(.97 * shade), float(.864 * shade), 1};
+                }
+                double level = surface;
+                if (f.retainedDepth > .002)
+                    level = std::max(level, height + f.retainedDepth);
+                const double depth = level - height;
+                double foam = f.foam * (ocean ? .51 : 1.04);
+                if (ocean) {
+                    const auto& crest = waveGrid[k];
+                    const double streak = .71 + .21 * std::sin(7.3 * x - z * 3.1 + time) +
+                                          .13 * std::cos(13.1 * x + 11 * z + 2 * time);
+                    const double cap = smooth((level - .08) / .32);
+                    foam = std::max(foam, crest.foam * streak + .28 * crest.spray);
+                    foam += (.17 + .27 * crest.foam + .16 * cap) * sites[k].reef *
+                            (.78 + .22 * sites[k].shade);
+                }
+                if (depth >= -.035 && depth < .082) {
+                    const double froth =
+                        (1 - smooth((depth - .009) / .073)) *
+                        ((ocean ? .40 : .56) + .23 * std::sin(x * 4.2 + z * 7.3 - time * 2) +
+                         .12 * std::sin(x * 15 - z * 27 + time));
+                    foam = std::max(foam, froth);
+                }
+                if (!ocean && depth > 0 && depth < .145) {
+                    const double wake = (1 - smooth((depth - .036) / .109)) *
+                                        (.66 + .14 * std::sin(6.2 * x + 9.4 * z - time * 1.6));
+                    foam = std::max(foam, wake + .17 * f.foam);
+                }
+                if (impact > 0) {
+                    const double dx = x - entry.position.x, dz = z - entry.position.z;
+                    const double radius = std::sqrt(dx * dx + dz * dz);
+                    foam += impact * (1. - smooth(std::abs(radius - age * 1.4) / .29));
+                }
+                const double bubbles =
+                    std::min(.045, f.foamThickness + .003 * foam * smooth(depth / .022));
+                const double lift = std::min(std::max(0., depth * .35), bubbles * .48);
+                peak[j] = std::max(peak[j], bubbles);
+                sea.position = {x, level + lift, z};
+                sea.texCoords = {bubbles, f.foamAge};
+                const auto alpha = float(1 - std::clamp(foam, 0., 1.));
+                if (ocean) {
+                    const double shallows = 1 - smooth((depth - .25) / 1.9);
+                    const double cloud = smooth((level + .06) / .54);
+                    sea.color = {1.f, float(.66 + .58 * shallows + .29 * cloud),
+                                 float(.86 + .16 * shallows + .11 * cloud), alpha};
+                } else
+                    sea.color = {1, 1, 1, alpha};
             }
-            if (depth >= -.035 && depth < .082) {
-                const double froth =
-                    (1 - smooth((depth - .009) / .073)) *
-                    ((ocean ? .40 : .56) + .23 * std::sin(x * 4.2 + z * 7.3 - time * 2) +
-                     .12 * std::sin(x * 15 - z * 27 + time));
-                foam = std::max(foam, froth);
-            }
-            if (!ocean && depth > 0 && depth < .145) {
-                const double wake = (1 - smooth((depth - .036) / .109)) *
-                                    (.66 + .14 * std::sin(6.2 * x + 9.4 * z - time * 1.6));
-                foam = std::max(foam, wake + .17 * f.foam);
-            }
-            if (impact > 0) {
-                const double dx = x - entry.position.x, dz = z - entry.position.z;
-                const double radius = std::sqrt(dx * dx + dz * dz);
-                foam += impact * (1. - smooth(std::abs(radius - age * 1.4) / .29));
-            }
-            const double bubbles =
-                std::min(.045, f.foamThickness + .003 * foam * smooth(depth / .022));
-            const double lift = std::min(std::max(0., depth * .35), bubbles * .48);
-            peakFoamThickness = std::max(peakFoamThickness, bubbles);
-            sea.position = {x, level + lift, z};
-            sea.texCoords = {bubbles, f.foamAge};
-            sea.color = {1, 1, 1, float(1 - std::clamp(foam, 0., 1.))};
         }
+    });
+    peakFoamThickness = *std::max_element(peak.begin(), peak.end());
+    if (updateBed)
+        sand.Normals(*jobs);
+    water.Normals(*jobs);
+    if (ocean) {
+        BuildBreaker();
+        UpdateSpray();
     }
-    sand.Update(gpu);
-    water.Update(gpu);
-    terrainTime = time;
+    evaluatedTime = time;
+}
+
+void World::Terrain(GpuDevice& gpu) {
+    EvaluateTerrain();
+    if (terrainTime == evaluatedTime && sand.mesh.IsValid() && water.mesh.IsValid())
+        return;
+    if (deformed || terrainTime < filmTime || !sand.mesh.IsValid())
+        sand.Sync(gpu);
+    water.Sync(gpu);
+    if (ocean)
+        breaker.Sync(gpu);
+    terrainTime = evaluatedTime;
 }
 
 CoastalWaterFrame World::Prepare(GpuDevice& gpu, Render3DSettings& settings, Vec3 eye) {
@@ -440,8 +636,14 @@ CoastalWaterFrame World::Prepare(GpuDevice& gpu, Render3DSettings& settings, Vec
     settings.weatherTime = time;
     const double level = Sea(eye.x, eye.z);
     const double air = smooth((eye.y - level - .035) / .21);
-    settings.fog.color = ocean ? Vec3{.58, .77, .91} : Vec3{.38, .51, .64};
-    settings.fog.density = float((ocean ? .00074 : .0018) * air);
+    const bool sunset = ocean && settings.sun.direction.y > -.3;
+    lowSun = sunset;
+    if (ocean)
+        seaPaint.albedoColor = sunset ? Vec4{.026f, .101f, .154f, 1} : Vec4{.008f, .216f, .271f, 1};
+    settings.fog.color = sunset  ? Vec3{1., .55, .33}
+                         : ocean ? Vec3{.49, .68, .88}
+                                 : Vec3{.38, .51, .64};
+    settings.fog.density = float((sunset ? .0021 : ocean ? .00115 : .0018) * air);
     settings.fog.heightFalloff = 0;
     settings.fog.maxDistance = 240;
     CoastalWaterFrame frame{float(std::fmod(time, 256.)), 0, 1, std::nullopt, 0.};
@@ -520,55 +722,21 @@ void World::DrawSediment(Renderer3D::Context& renderer, const PerspectiveCamera&
     renderer.DrawMesh(sedimentMesh, Mat4::Identity(), dust, &soft);
 }
 
-void World::DrawSurf(Renderer3D::Context& renderer, const PerspectiveCamera& camera) {
-    Material3D mist;
-    mist.alphaMode = MaterialAlphaMode::Blend;
-    mist.emissive = {.51, .61, .63};
-    const auto dir = camera.GetTarget() - camera.GetPosition();
-    const auto facing = Mat4::RotateY(std::atan2(-dir.x, -dir.z));
-    Material3D spray;
-    spray.alphaMode = MaterialAlphaMode::Opaque;
-    spray.gpuInstancing = true;
-    spray.albedoColor = {.72f, .88f, .92f, 1};
-    spray.roughness = .24f;
-    spray.emissive = {.58, .65, .7};
-    for (int i = 0; i < 4600; ++i) {
-        const double x = Hash(i + 9401) * 10 - 5;
-        const double z = -1.18 - Hash(i + 674) * 4.45;
-        const double age = std::fmod(time + Hash(i + 87) * .51, .51);
-        const auto wave = swell.Sample(x, -z, time - age).value();
-        if (wave.spray < .19)
-            continue;
-        const double v = (.64 + Hash(i + 313) * 1.61) * wave.spray;
-        const Vec3 p{x + age * (.5 - Hash(i + 321)), wave.height + .012 + age * (v - 4.905 * age),
-                     z + age * wave.speed * .89};
-        if (p.y < Sea(p.x, p.z))
-            continue;
-        if (i % 5 == 0) {
-            const double r = .032 + .32 * age;
-            mist.albedoColor = {.87f, .95f, 1, float(.084 * wave.spray * std::exp(-3 * age))};
-            renderer.DrawMesh(cloudQuad, Mat4::Translate(p) * facing * Mat4::Scale({r, r * .85, r}),
-                              mist, &soft);
-        } else {
-            const double r = .0006 + .0036 * Hash(i + 51);
-            renderer.DrawMesh(particle, Mat4::Translate(p) * Mat4::Scale({r, 1.4 * r, r}), spray);
-        }
-    }
-}
-
 void World::DrawReef(Renderer3D::Context& renderer) {
-    static constexpr std::array<Pebble, 9> reef{{{{12.4, -.72, -14.1}, 3.1, 1.2, 0},
-                                                 {{16.5, -.64, -16.3}, 4.3, .45, 1},
-                                                 {{10.3, -.32, -13.7}, 1.52, 3.2, 1},
-                                                 {{8.87, -.74, -12.8}, 1.45, 2.7, 0},
-                                                 {{7.23, -.63, -12.4}, 1.11, .4, 1},
-                                                 {{5.8, -.62, -10.8}, 1.12, 1.6, 0},
-                                                 {{20.6, -1.1, -17.2}, 6.3, 3.4, 0},
-                                                 {{25.3, -1.6, -19.7}, 7.1, 4.4, 1},
-                                                 {{33.2, -1.1, -20.7}, 9.5, 1.6, 0}}};
+    Material3D shell;
+    shell.alphaMode = MaterialAlphaMode::Opaque;
+    shell.roughness = .59f;
+    shell.specularAntialiasing = true;
+    renderer.DrawMesh(strand, Mat4::Identity(), shell);
     for (const auto& b : reef) {
         auto paint = stones[b.type].paint;
-        paint.albedoColor = {.58f, .62f, .64f, 1};
+        const bool wet = b.scale < 1.9;
+        paint.gpuInstancing = true;
+        paint.albedoColor = wet ? Vec4{.45f, .515f, .54f, 1} : Vec4{.72f, .68f, .63f, 1};
+        if (wet) {
+            paint.roughness = .41f;
+            paint.surface.emplace().clearCoat = .45f;
+        }
         const double scale = b.scale;
         renderer.DrawMesh(stones[b.type].mesh,
                           Mat4::Translate(b.p) * Mat4::RotateY(b.yaw) *
@@ -579,8 +747,9 @@ void World::DrawReef(Renderer3D::Context& renderer) {
 
 void World::Draw(Renderer3D::Context& renderer, const PerspectiveCamera& camera) {
     const Mat4 id = Mat4::Identity();
-    renderer.DrawMeshWithTextures(sand.mesh, id, sandPaint,
+    renderer.DrawMeshWithTextures(sand.mesh, id, ocean ? wetSandPaint : sandPaint,
                                   {.baseColor = &sandColor,
+                                   .roughness = ocean ? &wetRoughness : nullptr,
                                    .detailColor = &grains[0],
                                    .detailNormal = &grains[1],
                                    .detailRoughness = &grains[2],
@@ -620,8 +789,13 @@ void World::Draw(Renderer3D::Context& renderer, const PerspectiveCamera& camera)
         p.y = Bed(p.x, p.z) + b.scale * .10;
         auto paint = stones[b.type].paint;
         paint.motionInstance = ++idx;
+        paint.gpuInstancing = true;
         const float wet = p.y < .105 ? .58f : 1.f;
         paint.albedoColor = {wet * 1.11f, wet * .94f, wet * .81f, 1};
+        if (ocean && b.scale > .07 && p.y < .18) {
+            paint.roughness = .41f;
+            paint.surface.emplace().clearCoat = .4f;
+        }
         const auto s = b.scale;
         renderer.DrawMesh(stones[b.type].mesh,
                           Mat4::Translate(p) * Mat4::RotateY(b.yaw) * Mat4::Scale({s, s, s}),
@@ -635,8 +809,10 @@ void World::Draw(Renderer3D::Context& renderer, const PerspectiveCamera& camera)
                               Mat4::Scale({Radius, Radius, Radius}),
                           stonePaint);
     renderer.DrawMeshWithTextures(water.mesh, id, seaPaint, {.normal = &capillary});
-    if (ocean)
+    if (ocean) {
+        renderer.DrawMeshWithTextures(breaker.mesh, id, seaPaint, {.normal = &capillary});
         DrawSurf(renderer, camera);
+    }
     const double age = time - entry.time;
     if (age >= 0 && age < 1.6) {
         Material3D spray;
