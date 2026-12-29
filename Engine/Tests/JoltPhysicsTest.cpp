@@ -16,6 +16,48 @@ void Check(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 
+void PreparedMeshes() {
+    using namespace LuxEngine;
+    PhysicsWorld world;
+    auto mesh = std::make_shared<TriangleMeshCollider3DData>();
+    mesh->vertices = {{-2, 1, -2}, {0, 1, 2}, {2, 1, -2}};
+    mesh->indices = {0, 1, 2};
+    PhysicsBodyDescription floor;
+    floor.entity = 1;
+    floor.shape = ColliderShape3D::TriangleMesh;
+    floor.mesh = mesh;
+    const auto ground = [&](double y) {
+        RaycastHit3D hit;
+        return world.BodyCount() == 1 && world.Raycast({0, 10, 0}, {0, -1, 0}, 20, hit) &&
+               std::abs(hit.point.y - y) < .001;
+    };
+    std::array batch{floor, floor, floor};
+    batch[1].entity = 2;
+    batch[2].entity = 3;
+    batch[2].size = {-1, 2, 1};
+    Check(world.PrepareTriangleMeshes(batch, 2) && world.PreparedTriangleMeshCount() == 2 &&
+              world.BodyCount() == 0,
+          "prepare unique mesh scales without spawning bodies");
+    Check(world.Synchronize({&floor, 1}) && ground(1), "prepared floor");
+    auto malformed = std::make_shared<TriangleMeshCollider3DData>(*mesh);
+    malformed->indices[2] = 3;
+    batch[2].mesh = malformed;
+    Check(!world.PrepareTriangleMeshes(batch, 2) && !world.GetLastError().empty() &&
+              world.PreparedTriangleMeshCount() == 2 && ground(1),
+          "failed preparation preserves cache and active world");
+    batch[2].mesh = mesh;
+    Check(world.PrepareTriangleMeshes(batch, 2) && world.GetLastError().empty() &&
+              world.PreparedTriangleMeshCount() == 2 && ground(1),
+          "corrected preparation replaces without duplicates");
+    Check(world.Synchronize({}) && world.Synchronize({&batch[2], 1}) && ground(2),
+          "re-enter mirrored region");
+    floor.size.y = 3;
+    Check(world.Synchronize({&floor, 1}) && ground(3), "uncached scale cooks normally");
+    Check(world.PrepareTriangleMeshes({}) && !world.PreparedTriangleMeshCount() && ground(3),
+          "release prepared meshes without removing active bodies");
+    Check(!PhysicsWorld(true).PrepareTriangleMeshes(batch), "reject planar meshes");
+}
+
 void FastTriggers() {
     using namespace LuxEngine;
     for (bool planar : {false, true}) {
@@ -387,6 +429,7 @@ int Run(int, char**) {
         }
     }
     RestingContacts();
+    PreparedMeshes();
     FastTriggers();
     StackStability();
     RecoverFromColliderConflict();

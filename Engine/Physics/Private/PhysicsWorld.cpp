@@ -31,9 +31,11 @@
 #include <LuxEngine/Core/Log.hpp>
 #include <LuxEngine/Physics/PhysicsWorld.hpp>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <future>
 #include <limits>
 #include <map>
 #include <numbers>
@@ -297,6 +299,14 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
     bool wakeSleeping = false;
     size_t staticTriggers = 0;
     std::map<uint32, Entry> entries;
+    using MeshKey =
+        std::tuple<std::shared_ptr<const TriangleMeshCollider3DData>, double, double, double>;
+    std::map<MeshKey, JPH::RefConst<JPH::Shape>> prepared;
+
+    static MeshKey KeyFor(const PhysicsBodyDescription& body) {
+        return {body.mesh, body.size.x, body.size.y, body.size.z};
+    }
+
     std::vector<const PhysicsBodyDescription*> incoming;
     std::map<uint32, CharacterEntry> characters;
     std::vector<Collision3DEvent> contacts, began;
@@ -511,6 +521,69 @@ bool PhysicsWorld::ValidTriangleMesh(const TriangleMeshCollider3DData& mesh) {
     return true;
 }
 
+size_t PhysicsWorld::PreparedTriangleMeshCount() const {
+    return impl_->prepared.size();
+}
+
+bool PhysicsWorld::PrepareTriangleMeshes(std::span<const PhysicsBodyDescription> bodies,
+                                         uint32 workers) {
+    impl_->error.clear();
+    impl_->characterError.clear();
+    if (bodies.size() > MaxBodies || (impl_->planar && !bodies.empty())) {
+        impl_->error = "Mesh preparation requires a 3D world and at most " +
+                       std::to_string(MaxBodies) + " bodies";
+        return false;
+    }
+
+    struct Request {
+        const PhysicsBodyDescription* body;
+        JPH::RefConst<JPH::Shape>* shape;
+        std::string error;
+    };
+
+    decltype(impl_->prepared) next;
+    std::vector<Request> pending;
+    for (const auto& body : bodies) {
+        if (body.shape != ColliderShape3D::TriangleMesh || body.type != BodyType::Static ||
+            body.trigger || BodyValidationError(body)) {
+            impl_->error = "Invalid static mesh body #" + std::to_string(body.entity);
+            return false;
+        }
+        const auto [item, inserted] = next.try_emplace(Impl::KeyFor(body));
+        if (!inserted)
+            continue;
+        const auto old = impl_->prepared.find(item->first);
+        if (old != impl_->prepared.end())
+            item->second = old->second;
+        else
+            pending.push_back({&body, &item->second, {}});
+    }
+    std::atomic_size_t cursor{0};
+    const auto prepare = [&] {
+        for (;;) {
+            const size_t i = cursor.fetch_add(1, std::memory_order_relaxed);
+            if (i >= pending.size())
+                return;
+            auto& job = pending[i];
+            *job.shape = CreateTriangleMesh(*job.body->mesh, job.body->size, job.error);
+        }
+    };
+    std::vector<std::future<void>> tasks;
+    for (size_t i = 1; i < std::min<size_t>({workers, 8, pending.size()}); ++i)
+        tasks.push_back(std::async(std::launch::async, prepare));
+    prepare();
+    for (auto& task : tasks)
+        task.get();
+    for (const auto& job : pending) {
+        if (!*job.shape) {
+            impl_->error = "Mesh #" + std::to_string(job.body->entity) + ": " + job.error;
+            return false;
+        }
+    }
+    impl_->prepared.swap(next);
+    return true;
+}
+
 bool PhysicsWorld::Synchronize(std::span<const PhysicsBodyDescription> input) {
     return Synchronize(input, 0);
 }
@@ -612,7 +685,10 @@ bool PhysicsWorld::Synchronize(std::span<const PhysicsBodyDescription> input, do
                                               static_cast<float>(description.radius));
             } else if (description.shape == ColliderShape3D::TriangleMesh) {
                 std::string error;
-                shape = CreateTriangleMesh(*description.mesh, description.size, error);
+                const auto cached = impl_->prepared.find(Impl::KeyFor(description));
+                shape = cached == impl_->prepared.end()
+                            ? CreateTriangleMesh(*description.mesh, description.size, error)
+                            : cached->second;
                 if (!shape) {
                     report(id, error.c_str());
                     continue;
