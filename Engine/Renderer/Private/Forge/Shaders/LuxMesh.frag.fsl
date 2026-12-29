@@ -1,5 +1,7 @@
 #include "Lux2DResources.h"
 
+#include "LuxLightAttenuation.h"
+
 STRUCT(MeshOutput)
 {
     DATA(float4, position, SV_Position);
@@ -41,10 +43,10 @@ float4 PS_MAIN(MeshOutput In)
             const float4 source = gLights.pointPositionRadius[i];
             const float4 sourceColor = gLights.pointColorIntensity[i];
             const float3 delta = source.xyz - In.world;
-            const float distance = length(delta);
-            const float falloff = saturate(1.0f - distance / max(source.w, 1e-5f));
+            const float attenuation = LocalLightAttenuation(delta, source.w,
+                    gLights.pointDirectionOuter[i], gLights.pointPhotometry[i]);
             result += Brdf(color.rgb, metal, rough, normal, v, SafeDirection(delta, normal)) * sourceColor.rgb *
-                      max(sourceColor.w, 0.0f) * falloff * falloff;
+                      max(sourceColor.w, 0.0f) * attenuation;
         }
         color.rgb = result;
     }
@@ -61,8 +63,9 @@ float4 PS_MAIN(MeshOutput In)
             if (source.w <= 0.0f || distance >= source.w)
                 continue;
             const float facing = distance > 0.00001f ? max(0.0f, dot(normal, toLight / distance)) : 1.0f;
-            const float falloff = 1.0f - distance / source.w;
-            light += sourceColor.rgb * (facing * falloff * falloff * max(0.0f, sourceColor.w));
+            const float attenuation = LocalLightAttenuation(toLight, source.w,
+                    gLights.pointDirectionOuter[i], gLights.pointPhotometry[i]);
+            light += sourceColor.rgb * (facing * attenuation * max(0.0f, sourceColor.w));
         }
         color.rgb *= 0.15f + light;
     }

@@ -38,6 +38,28 @@ settings.sun.color = LuxEngine::AtmosphereSolarTransmittance(towardSun, 2., sett
 
 두 함수는 씬 설정을 변경하지 않는다. 예제처럼 대기 상단 광량은 그대로 두고 직사광에만 투과율을 한 번 적용한다. 이미 지표에서 측정한 직사광을 사용한다면 이 보정을 생략한다.
 
+## 점광원과 스포트라이트
+
+`PointLight`는 기본적으로 기존 상대 강도와 반경 감쇠를 사용한다. `LocalLightUnits::Candela`를 선택하면 광도를 `physicalCamera.luminanceScale`로 나누고 거리의 제곱에 반비례하도록 감쇠한다. 광원에서 0.1m 이내의 거리는 0.1m로 제한하고, 반경에 가까워질수록 0까지 부드럽게 줄인다. 단위와 거리 감쇠는 [Khronos의 점광원 모델](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_lights_punctual/README.md)을 참고했다.
+
+아래 설정은 높이 5m에서 아래쪽으로 빛을 비춘다. 각도는 축과 원뿔 표면 사이의 반각이며 단위는 도다. 안쪽 30도까지는 중심과 같은 광도를 사용하고, 30도에서 65도 사이에서는 점차 어두워진다.
+
+```cpp
+LuxEngine::PointLight lamp;
+lamp.position = {0, 5, 0};
+lamp.radius = 26;
+lamp.units = LuxEngine::LocalLightUnits::Candela;
+lamp.intensity = 18000;
+lamp.direction = {0, -1, 0};
+lamp.innerConeDegrees = 30;
+lamp.outerConeDegrees = 65;
+settings.localLights.push_back(lamp);
+```
+
+두 각도가 모두 0이면 전 방향 점광원이다. 스포트라이트는 0이 아닌 유한한 방향 벡터와 0도 이상 90도 이하의 반각이 필요하다. 안쪽 반각이 바깥쪽보다 크면 씬 설정을 거부한다.
+
+`Render3DSettings::localLights`는 씬의 `settings.render3d.local_lights`에 저장한다. 기존 씬에는 빈 목록을 적용한다. 한 패스에서 최대 16개를 사용하며 `SceneRenderView::pointLights`에 전달된 광원을 먼저 배정한다. 엔티티에서 선별한 광원도 이 목록에 들어간다. 남은 슬롯은 설정의 순서대로 채우고 제외한 수를 `droppedPointLights`로 확인한다. 그림자 요청은 각 광원의 `castsShadow`로 제어한다. Forge ABI 45를 사용하므로 엔진, 렌더러와 셰이더를 함께 배포한다.
+
 ## 실시간 GPU 렌더링
 
 방향광 레이 그림자는 `shadowLightAngularRadius`가 0이면 태양 중심으로 한 번 질의한다. 양수이면 1차 표면에서 태양 원반의 피복률을 구한다. 래스터 그림자와 중심 광선이 모두 완전히 밝으면 추가 질의를 생략한다. 그 외에는 중심과 바깥쪽 네 표본을 검사하고 밝고 어두운 표본이 섞일 때만 내부 20개를 더 검사한다. 넓은 반그림자가 많을수록 비용이 커진다. 2차 표면의 방향광과 점광원은 단일 가시성 검사를 유지한다. 래스터 그림자의 기본 3×3 비교 필터는 텍셀 경계에서 연속적인 이차 가중치를 사용한다.

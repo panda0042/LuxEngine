@@ -214,6 +214,71 @@ void PointLightRoundTrip() {
     Check(!scene.DeserializeFromString(source.dump()), "a point light requires a transform");
 }
 
+void LocalLightRoundTrip() {
+    Scene scene;
+    const PointLight legacy{{1, 2, 3}, {1, 1, 1}, 2, 10, false};
+    Check(legacy.units == LocalLightUnits::Relative && legacy.outerConeDegrees == 0,
+          "existing point lights retain omnidirectional relative intensity");
+    auto settings = scene.GetSettings();
+    settings.render3D.localLights = {{{1234567.25, 7, -20},
+                                      {1, .8, .6},
+                                      800,
+                                      20,
+                                      true,
+                                      LocalLightUnits::Candela,
+                                      {0, -1, 0},
+                                      15,
+                                      35},
+                                     legacy};
+    std::string saved;
+    Scene loaded;
+    Check(scene.SetSettings(settings) && scene.SerializeToString(saved) &&
+              loaded.DeserializeFromString(saved) &&
+              loaded.GetSettings().render3D.localLights == settings.render3D.localLights &&
+              loaded.GetSettings().render3D.localLights.front().castsShadow,
+          "scene preserves spotlight photometry, shadow flag and world coordinates");
+    auto changed = settings;
+    changed.render3D.localLights.front().castsShadow = false;
+    Check(changed.render3D.localLights != settings.render3D.localLights,
+          "shadow flag alone changes the authored light");
+    auto invalid = settings;
+    invalid.render3D.localLights.front().innerConeDegrees = 45;
+    Check(!scene.SetSettings(invalid) &&
+              scene.GetSettings().render3D.localLights == settings.render3D.localLights,
+          "invalid inner cone leaves authored lights unchanged");
+    invalid = settings;
+    invalid.render3D.localLights.resize(Renderer3D::MaxPointLights + 1);
+    Check(!scene.SetSettings(invalid) && scene.SetSettings(changed) &&
+              !scene.GetSettings().render3D.localLights.front().castsShadow,
+          "reject excess scene lights and allow a corrected update");
+
+    auto doc = Json::parse(saved);
+    auto& render = doc["settings"]["render3d"];
+    auto& lamp = render.at("local_lights").at(0);
+    const auto valid = lamp;
+    const Json malformed{{"inner_cone_degrees", 36},
+                         {"outer_cone_degrees", 91},
+                         {"direction", {0, 0, 0}},
+                         {"candela", 1},
+                         {"casts_shadow", 1}};
+    for (const auto& [field, value] : malformed.items()) {
+        const auto unsaved = loaded.CreateEntity("Unsaved");
+        std::string before, after;
+        lamp[field] = value;
+        Check(loaded.SerializeToString(before) && !loaded.DeserializeFromString(doc.dump()) &&
+                  unsaved.IsValid() && loaded.SerializeToString(after) && after == before,
+              "invalid local light preserves unsaved edits and live entities");
+        lamp = valid;
+        Check(loaded.DeserializeFromString(doc.dump()) &&
+                  loaded.GetSettings().render3D.localLights == settings.render3D.localLights,
+              "corrected local lights reload once without duplication");
+    }
+    render.erase("local_lights");
+    Check(loaded.DeserializeFromString(doc.dump()) &&
+              loaded.GetSettings().render3D.localLights.empty(),
+          "older scene files default to no authored lights");
+}
+
 void PointLightHierarchy() {
     Scene scene;
     auto car = scene.CreateEntity("Taxi");
@@ -1062,6 +1127,7 @@ int main() {
         PhysicsSaveValidation();
         RenderOptionsRoundTrip();
         PointLightRoundTrip();
+        LocalLightRoundTrip();
         PointLightHierarchy();
         SceneRenderViewMatchesScene();
         Test();

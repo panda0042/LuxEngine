@@ -74,6 +74,19 @@ bool ValidateRender3DSettings(const Render3DSettings& s) {
     const auto color = [&](Vec3 v) {
         return bounded(v.x, 0, 65504) && bounded(v.y, 0, 65504) && bounded(v.z, 0, 65504);
     };
+    if (s.localLights.size() > MaxSceneLocalLights)
+        return false;
+    for (const auto& light : s.localLights) {
+        if (!std::isfinite(light.position.x) || !std::isfinite(light.position.y) ||
+            !std::isfinite(light.position.z) || !color(light.color) ||
+            !bounded(light.intensity, 0, 1e9) || !bounded(light.radius, .001, 1e7) ||
+            (light.units != LocalLightUnits::Relative && light.units != LocalLightUnits::Candela) ||
+            !bounded(light.direction.x, -1e4, 1e4) || !bounded(light.direction.y, -1e4, 1e4) ||
+            !bounded(light.direction.z, -1e4, 1e4) || !bounded(light.outerConeDegrees, 0, 90) ||
+            !bounded(light.innerConeDegrees, 0, light.outerConeDegrees) ||
+            (light.outerConeDegrees > 0 && light.direction.Dot(light.direction) <= 1e-10))
+            return false;
+    }
     return (s.mode == Render3DMode::Legacy || s.mode == Render3DMode::Pbr) &&
            bounded(s.sun.direction.x, -1e4f, 1e4f) && bounded(s.sun.direction.y, -1e4f, 1e4f) &&
            bounded(s.sun.direction.z, -1e4f, 1e4f) &&
@@ -238,7 +251,7 @@ bool IsDefaultRender3DSettings(const Render3DSettings& s) {
             v.dynamicAtmosphere, v.dynamicSkyLighting, v.cloudShadowStrength,
             v.atmosphereSolarIrradiance, v.aerosolDensity, v.cloudCoverage, v.rainfall,
             v.surfaceWetness, v.weatherTime, v.foliageInteractions, v.windVelocity.x,
-            v.windVelocity.y);
+            v.windVelocity.y, v.localLights);
     };
     return fields(s) == fields(d);
 }

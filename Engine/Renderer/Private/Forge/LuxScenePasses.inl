@@ -43,7 +43,9 @@ bool CompatibleDiffuseLights(const LuxForgeDevice& device, const LuxForgeScene& 
     for (uint32_t i = 0; i < current.count; ++i) {
         const auto& a = previous.lights[i];
         const auto& b = current.lights[i];
-        if (a.castsShadow != b.castsShadow || changed(a.radius, b.radius))
+        if (a.castsShadow != b.castsShadow || changed(a.radius, b.radius) ||
+            !std::equal(a.directionOuter, a.directionOuter + 4, b.directionOuter) ||
+            !std::equal(a.photometry, a.photometry + 2, b.photometry))
             return false;
         double distanceSquared = 0;
         for (unsigned axis = 0; axis < 3; ++axis) {

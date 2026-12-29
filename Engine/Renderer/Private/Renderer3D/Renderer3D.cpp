@@ -1441,27 +1441,44 @@ void Renderer3D::Context::BeginScene(const PerspectiveCamera& camera, const Scen
     impl_->stats = {};
     impl_->shadowDraws = 0;
     impl_->shadowPointCount = 0;
-    impl_->stats.droppedPointLights = points.size() - std::min(points.size(), MaxPointLights);
+    const size_t frameCount = std::min(points.size(), MaxPointLights);
+    const size_t localCount = std::min(settings.localLights.size(), MaxPointLights - frameCount);
+    const size_t count = frameCount + localCount;
+    impl_->stats.droppedPointLights =
+        points.size() - frameCount + (settings.localLights.size() - localCount);
     if (impl_->stats.droppedPointLights)
         Log::Warn("Renderer3D uses the first " + std::to_string(MaxPointLights) + " of " +
-                  std::to_string(points.size()) + " point lights");
+                  std::to_string(points.size() + settings.localLights.size()) + " point lights");
     if (impl_->LockValidState()) {
         const auto finite = [](Vec3 v) {
             return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
         };
         const bool pointRaysSupported = impl_->device->GetInfo().rayTracing;
         std::array<GpuPointLight, MaxPointLights> gpuPoints{};
-        const auto count = std::min(points.size(), MaxPointLights);
         for (size_t i = 0; i < count; ++i) {
-            const auto& p = points[i];
-            gpuPoints[i] = {finite(p.position) ? p.position : Vec3{},
-                            std::isfinite(p.radius) ? std::max(0.f, p.radius) : 0.f,
-                            finite(p.color) ? p.color : Vec3{},
-                            std::isfinite(p.intensity) ? std::max(0.f, p.intensity) : 0.f,
-                            p.castsShadow};
-            if (pointRaysSupported && gpuPoints[i].castsShadow && gpuPoints[i].radius > 0 &&
-                gpuPoints[i].intensity > 0)
-                impl_->shadowPoints[impl_->shadowPointCount++] = gpuPoints[i];
+            const auto& p = i < frameCount ? points[i] : settings.localLights[i - frameCount];
+            auto& light = gpuPoints[i];
+            light = {finite(p.position) ? p.position : Vec3{},
+                     std::isfinite(p.radius) ? std::max(0.f, p.radius) : 0.f,
+                     finite(p.color) ? p.color : Vec3{},
+                     std::isfinite(p.intensity) ? std::max(0.f, p.intensity) : 0.f, p.castsShadow};
+            light.inverseSquare = p.units == LocalLightUnits::Candela;
+            if (light.inverseSquare)
+                light.intensity /= settings.physicalCamera.luminanceScale;
+            if (p.outerConeDegrees != 0 || p.innerConeDegrees != 0) {
+                const double lengthSquared = p.direction.Dot(p.direction);
+                if (!(p.outerConeDegrees > 0 && p.outerConeDegrees <= 90 &&
+                      p.innerConeDegrees >= 0 && p.innerConeDegrees <= p.outerConeDegrees &&
+                      std::isfinite(lengthSquared) && lengthSquared > 1e-10)) {
+                    light.intensity = 0;
+                    continue;
+                }
+                light.direction = p.direction * (1. / std::sqrt(lengthSquared));
+                light.innerConeCos = static_cast<float>(std::cos(ToRadians(p.innerConeDegrees)));
+                light.outerConeCos = static_cast<float>(std::cos(ToRadians(p.outerConeDegrees)));
+            }
+            if (pointRaysSupported && light.castsShadow && light.radius > 0 && light.intensity > 0)
+                impl_->shadowPoints[impl_->shadowPointCount++] = light;
         }
         impl_->device->SetLighting({settings.sun.direction, settings.sun.color,
                                     settings.sun.intensity, std::span(gpuPoints.data(), count),

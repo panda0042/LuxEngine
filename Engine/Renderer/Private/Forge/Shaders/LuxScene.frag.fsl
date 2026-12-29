@@ -1,4 +1,5 @@
 #include "LuxSceneResources.h"
+#include "LuxLightAttenuation.h"
 
 STRUCT(MeshOutput)
 {
@@ -1063,9 +1064,10 @@ float3 WaterSurface(MeshOutput In, float3 normal, float3 waveNormal, float3 tint
         const float3 towardLight = delta / distance;
         if (dot(n, towardLight) <= 0.0f)
             continue;
-        const float fade = 1.0f - distance / source.w;
+        const float attenuation = LocalLightAttenuation(delta, source.w,
+                    gLights.pointDirectionOuter[i], gLights.pointPhotometry[i]);
         glint += BrdfWithDielectricF0(float3(0, 0, 0), 0.0f, localRoughness, n, v,
-                                    towardLight, f0) * radiance.rgb * radiance.w * fade * fade;
+                                    towardLight, f0) * radiance.rgb * radiance.w * attenuation;
     }
     const float3 foamNormal = coastalWater ? SafeDirection(faceWave + float3(capSlope.x,0,capSlope.y),faceWave) : n;
     const float foamSun = saturate(dot(foamNormal, -gLights.direction.xyz)) *
@@ -1494,9 +1496,9 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
             const float4 source = gLights.pointPositionRadius[i];
             const float4 sourceColor = gLights.pointColorIntensity[i];
             const float3 delta = source.xyz - In.world;
-            const float distance = length(delta);
-            const float falloff = saturate(1.0f - distance / max(source.w, 1e-5f));
-            if (falloff <= 0.0f || sourceColor.w <= 0.0f)
+            const float attenuation = LocalLightAttenuation(delta, source.w,
+                    gLights.pointDirectionOuter[i], gLights.pointPhotometry[i]);
+            if (attenuation <= 0.0f || sourceColor.w <= 0.0f)
                 continue;
             const float3 l = SafeDirection(delta, normal);
             // Hair, transmission, subsurface and a separate coat normal can respond from behind.
@@ -1511,7 +1513,7 @@ float4 ShadeScene(MeshOutput In, bool frontFacing
             float3 response = PrincipledLighting(color.rgb, metal, rough, normal, v, l, surfaceTangent, coatNormal, thickness, geometric, skinFraction, snow);
             if (scattering)
                 response += SubsurfaceDiffuse(color.rgb, metal, normal, l, curvature, thickness) * skinFraction;
-            result += response * sourceColor.rgb * max(sourceColor.w, 0.0f) * falloff * falloff;
+            result += response * sourceColor.rgb * max(sourceColor.w, 0.0f) * attenuation;
         }
     const float materialAO = (maps & 8u) != 0u ? lerp(1.0f, (triplanar ? SampleTriplanar(gOcclusionTexture, projection) : SampleMaterial(gOcclusionTexture, materialUV)).r, gDraw.materialOptions.y) : 1.0f;
     if (debug == LUX_DEBUG_MATERIAL_AO)

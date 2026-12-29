@@ -1,6 +1,6 @@
 // Compiled inside LuxForge.cpp alongside the scene and device resource helpers.
 
-constexpr uint32_t kFogUniformStride = 1536;
+constexpr uint32_t kFogUniformStride = 1792;
 constexpr ResourceState kFogVolumeSample = RESOURCE_STATE_SHADER_RESOURCE;
 constexpr ResourceState kFogVolumeWrite = RESOURCE_STATE_UNORDERED_ACCESS;
 
@@ -19,10 +19,12 @@ struct FogConstants {
     uint32_t virtualShadowPages[4];
     float media[4], local[8][4], localInverseRadii[8][4], localAlbedo[8][4], noiseOrigin[4];
     float cloud[4], previousViewProjection[16], displacement[4];
-    float pointPosition[16][4], pointRadiance[16][4];
+    float pointPositionRadius[16][4], pointColorIntensity[16][4];
+    float pointDirectionOuter[16][4], pointPhotometry[16][4];
 };
 
-static_assert(sizeof(FogConstants) == 1264 && sizeof(FogConstants) <= kFogUniformStride);
+static_assert(sizeof(FogConstants) == 1776 && sizeof(FogConstants) <= kFogUniformStride);
+static_assert(kFogUniformStride % 256 == 0);
 
 void ShutdownFog(LuxForgeDevice* device) {
     auto* fog = device->fog;
@@ -196,18 +198,14 @@ void FillFogConstants(LuxForgeDevice* device, const LuxForgeScene& scene, bool s
     fog.composite[2] = scene.camera[3];
     fog.composite[3] = float(uint32_t(scene.options[2]) & 1u);
 
-    const auto* lights = reinterpret_cast<const float*>(
-        static_cast<const uint8_t*>(device->lightBuffers[device->frameSlot]->pCpuMappedAddress) +
-        static_cast<size_t>(device->currentLight) * LuxForgeDevice::kLightStride);
-    uint32_t pointCount = 0;
-    std::memcpy(&pointCount, lights + 8, sizeof(pointCount));
-    pointCount = std::min(pointCount, 16u);
+    const auto pointCount = device->pointLighting.count;
     fog.noiseOrigin[3] = static_cast<float>(pointCount);
-    std::memcpy(fog.pointPosition, lights + 16, pointCount * sizeof(float[4]));
-    std::memcpy(fog.pointRadiance, lights + 80, pointCount * sizeof(float[4]));
+    for (uint32_t i = 0; i < pointCount; ++i)
+        WritePointLight(fog, i, device->pointLighting.lights[i]);
+    const auto& sun = device->sun;
     for (uint32_t axis = 0; axis < 3; ++axis) {
-        fog.lightDirection[axis] = -lights[axis];
-        fog.lightRadiance[axis] = std::max(lights[axis + 4], 0.f) * std::max(lights[7], 0.f);
+        fog.lightDirection[axis] = -sun[axis];
+        fog.lightRadiance[axis] = std::max(sun[axis + 3], 0.f) * std::max(sun[6], 0.f);
         fog.ambientRadiance[axis] = scene.environment[axis] * scene.environment[3];
     }
 }

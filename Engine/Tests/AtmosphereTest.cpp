@@ -36,6 +36,9 @@ void CheckSolarLighting() {
     const auto night = SolarDirection({45, 0, 80, 0});
     Check(morning.x > .8 && afternoon.x < -.8 && noon.z > .65 && night.y < 0,
           "northern equinox sun rises east, crosses south and sets west");
+    Check(noon.y > morning.y && noon.y > afternoon.y &&
+              SolarDirection({45, 30, 80, 10}).Dot(noon) > .9999,
+          "east longitude advances local solar noon");
     const SolarLocation seoul{37.5665, 126.978, 172, 3.5};
     const auto sun = SolarDirection(seoul);
     Check(std::abs(sun.Dot(sun) - 1.) < 1e-12 && std::abs(sun.x - .013364) < 1e-6 &&

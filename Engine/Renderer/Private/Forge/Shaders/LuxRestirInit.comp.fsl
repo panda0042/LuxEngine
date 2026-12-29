@@ -51,12 +51,13 @@ float3 RestirSecondaryLighting(RestirSurface surface, float limit, bool addSky) 
         const float4 color = gLights.pointColorIntensity[i];
         const float3 delta = light.xyz - surface.position;
         const float range = length(delta);
-        const float falloff = saturate(1.0f - range / max(light.w, 1e-5f));
+        const float attenuation = LocalLightAttenuation(delta, light.w,
+                    gLights.pointDirectionOuter[i], gLights.pointPhotometry[i]);
         const float3 direction = SafeDirection(delta, surface.normal);
         const float cosine = saturate(dot(surface.normal, direction));
-        if (falloff > 0.0f && cosine > 0.0f && color.w > 0.0f &&
+        if (attenuation > 0.0f && cosine > 0.0f && color.w > 0.0f &&
             (range < 0.01f || !RayOccluded(origin, direction, max(range - 0.006f, 0.0011f))))
-            irradiance += color.rgb * color.w * falloff * falloff * cosine *
+            irradiance += color.rgb * color.w * attenuation * cosine *
                           (1.0f / 3.141592653589793f);
     }
     return diffuse * irradiance;

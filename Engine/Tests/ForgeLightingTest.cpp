@@ -2,6 +2,60 @@
 
 namespace ForgeTests {
 
+void LocalPhotometricLights() {
+    GpuDeviceConfig config;
+    config.vsync = false;
+    Session session(96, 96, config);
+    if (!session.ok)
+        return Check(false, "session for photometric lights");
+    Renderer3D::Context context(&session.gpu);
+    PerspectiveCamera camera(ToRadians(60), 1, .1, 20);
+    camera.SetPosition({0, 0, 4});
+    camera.SetTarget({0, 0, 0});
+    Render3DSettings settings;
+    settings.sun.intensity = 0;
+    settings.environmentIntensity = 0;
+    settings.environmentColor = {};
+    settings.imageBasedLighting = false;
+    settings.toneMapping = false;
+    settings.shadows = false;
+    settings.localLights = {
+        {{0, 0, 1.1}, {1, 1, 1}, 1, 12, false, LocalLightUnits::Candela, {0, 0, -1}, 15, 30}};
+    auto& lamp = settings.localLights.front();
+    const auto sample = [&](std::span<const PointLight> points = {}) {
+        GpuFrameCapture frame;
+        const bool captured = CaptureFrame(session, frame, [&] {
+            if (!session.gpu.Clear(0, 0, 0, 1))
+                return false;
+            context.BeginScene(camera, SceneRenderView(settings, 1, points));
+            Material3D material;
+            material.albedoColor = {.7f, .7f, .7f, 1};
+            context.DrawCube({0, 0, -.4}, {1, 1, 1}, material);
+            context.EndScene();
+            return context.GetLastAssetError().empty();
+        });
+        Check(captured, "capture photometric receiver");
+        return captured ? At(frame, .5f, .5f)[0] : 0;
+    };
+    const int closeLight = sample();
+    lamp.position.z += 1;
+    const int distant = sample();
+    lamp.direction = {1, 0, 0};
+    const int outside = sample();
+    Check(closeLight > distant + 16 && distant > outside + 16 && outside < 5,
+          "candela spotlight falls with distance and excludes its side");
+    lamp.direction = {0, 0, -1};
+    std::array<PointLight, Renderer3D::MaxPointLights> points{};
+    for (auto& point : points)
+        point.intensity = 0;
+    Check(Near(sample(points), outside) && context.GetStats().droppedPointLights == 1,
+          "per-frame lights occupy all slots before scene lights");
+    Check(Near(sample(std::span(points).first(points.size() - 1)), distant) &&
+              context.GetStats().droppedPointLights == 0,
+          "authored spotlight returns when the final slot is available");
+    Check(session.gpu.GetCounters().validationErrors == 0, "photometric frames validate");
+}
+
 void RayTracedLighting() {
     std::printf("[ray_traced_lighting]\n");
     GpuDeviceConfig config;

@@ -111,6 +111,7 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     Section sections[] = {
         {"environment_quality", EnvironmentQuality},
+        {"local_photometric_lights", LocalPhotometricLights},
         {"diagnostics", Diagnostics},
         {"basics", Basics},
         {"misuse", Misuse},
